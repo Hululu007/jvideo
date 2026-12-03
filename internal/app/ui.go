@@ -252,8 +252,10 @@ func (a *app) view(c *ui.Context) {
 	if a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox) {
 		a.neteaseSearchList(c)
 	}
+	a.downloadProgressOverlay(c)
 	a.brandMenu(c, a.brandMenuLeft())
 	a.settingsDialog(c)
+	a.downloadConfirmDialog(c)
 	a.closePromptDialog(c)
 	a.updateDialog(c)
 	a.picViewerDialog(c) // comment pictures, of whichever mode
@@ -2510,7 +2512,7 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 					b.Disabled(true).Opacity(0.4)
 				} else if b.Clicked() {
 					a.shareOpen = false
-					a.save(s)
+					a.requestDownload(s, downloadVideo)
 				}
 				if square("web", iconGlobe, "在浏览器中打开").Clicked() {
 					a.shareOpen = false
@@ -2529,15 +2531,18 @@ func canSave(s *slot) bool {
 	return (s.vp != nil || s.v.IsAlbum()) && s.saved != "保存中…"
 }
 
-// saveButton is the bottom bar's one-click download button for videos and 图文
-// posts, mirroring the state shown in the right-click and 更多 menus.
+// saveButton is the bottom bar's download button for videos and 图文 posts,
+// mirroring the state shown in the right-click and 更多 menus.
 func (a *app) saveButton(c *ui.Context, s *slot) {
 	ic, color := iconDownload, white
 	label := onOff(s.v.IsAlbum(), "保存全部图片", "下载")
-	tip := onOff(s.v.IsAlbum(), "保存全部图片到「下载」", "下载到「下载」文件夹")
+	tip := a.downloadMenuLabel(s.v.IsAlbum())
 	switch {
 	case s.saved == "保存中…":
 		label, tip = "保存中…", "保存中…"
+		if t := a.activeDownloadFor(s); t != nil {
+			tip = t.tooltipSummary(a.downloadNow())
+		}
 	case strings.HasPrefix(s.saved, "已存到"):
 		ic, color = iconCheck, vid.accent
 		label, tip = "已下载", "已下载，点击重新下载"
@@ -2546,11 +2551,11 @@ func (a *app) saveButton(c *ui.Context, s *slot) {
 	if !canSave(s) {
 		b.Disabled(true).Opacity(0.4)
 	} else if b.Clicked() {
-		a.save(s)
+		a.requestDownload(s, downloadVideo)
 	}
 }
 
-// moreMenu drops from the rail's 更多: saving the video to Downloads,
+// moreMenu drops from the rail's 更多: saving the video to the download folder,
 // copying its link, and opening it on the web.
 func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 	ui.PopoverBase(c.Key("more-menu"), anchor, &a.moreOpen, func(panel ui.Element) {
@@ -2558,7 +2563,7 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			Radius(12).Background(ui.Hex("#2b2b2e")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label("更多").
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.96}, Exit: &ui.Motion{Scale: 0.98}})
-		label, ic := onOff(s.v.IsAlbum(), "保存全部图片到「下载」", "下载到「下载」文件夹"), iconDownload
+		label, ic := a.downloadMenuLabel(s.v.IsAlbum()), iconDownload
 		if s.v.Live != nil { // a stream has no file to keep
 			label = ""
 		}
@@ -2573,7 +2578,7 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 				b.Disabled(true).Opacity(0.4)
 			} else if b.Clicked() {
 				a.moreOpen = false
-				a.save(s)
+				a.requestDownload(s, downloadVideo)
 			}
 		}
 		if len(s.photos()) > 1 {
@@ -2581,7 +2586,7 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 				b.Disabled(true).Opacity(0.4)
 			} else if b.Clicked() {
 				a.moreOpen = false
-				a.savePhotos(s, false)
+				a.requestDownload(s, downloadAlbumCurrent)
 			}
 		}
 		if ph, _ := s.photoAt(); ph.IsLive() {
@@ -2589,7 +2594,7 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 				b.Disabled(true).Opacity(0.4)
 			} else if b.Clicked() {
 				a.moreOpen = false
-				a.saveLiveClip(s)
+				a.requestDownload(s, downloadLiveClip)
 			}
 		}
 		if menuItem(c, iconLink, "复制链接").Clicked() {

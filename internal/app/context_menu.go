@@ -109,7 +109,7 @@ func (a *app) stageContextMenu(m *ui.Menu, p *page, s *slot) {
 	}
 	if s.v.Live == nil {
 		m.Separator()
-		saveLabel := onOff(s.v.IsAlbum(), "保存全部图片到「下载」", "下载到「下载」文件夹")
+		saveLabel := a.downloadMenuLabel(s.v.IsAlbum())
 		switch {
 		case s.saved == "保存中…":
 			saveLabel = "保存中…"
@@ -117,7 +117,7 @@ func (a *app) stageContextMenu(m *ui.Menu, p *page, s *slot) {
 			saveLabel = "已下载"
 		}
 		if m.Item(saveLabel).Disabled(!canSave(s)).Chosen() {
-			a.save(s)
+			a.requestDownload(s, downloadVideo)
 		}
 	}
 	m.Separator()

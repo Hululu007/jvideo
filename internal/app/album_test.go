@@ -452,6 +452,13 @@ func TestSaveAlbumPhotos(t *testing.T) {
 	if err := tt.Click("保存全部图片"); err != nil {
 		t.Fatalf("album bar missing 保存全部图片 button: %v", err)
 	}
+	tt.Frame()
+	if a.dlConfirm == nil {
+		t.Fatal("expected download confirmation dialog for album")
+	}
+	if err := tt.Click("开始下载"); err != nil {
+		t.Fatalf("confirm dialog missing 开始下载 button: %v", err)
+	}
 	waitFor(t, a, tt, func() bool { return strings.HasPrefix(s.saved, "已存到") })
 	if _, ok := tt.Find("已下载"); !ok {
 		t.Fatalf("album bar button did not switch to 已下载")
@@ -960,6 +967,13 @@ func TestSaveLiveClip(t *testing.T) {
 	tt.Frame()
 	if err := tt.Click("保存实况视频"); err != nil {
 		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.dlConfirm == nil {
+		t.Fatal("expected download confirmation dialog for live clip")
+	}
+	if err := tt.Click("开始下载"); err != nil {
+		t.Fatalf("confirm dialog missing 开始下载 button: %v", err)
 	}
 	waitFor(t, a, tt, func() bool { return strings.HasPrefix(s.saved, "已存到") })
 	got, err := os.ReadFile(filepath.Join(home, "Downloads", "抖音-作者-p", "02.mp4"))

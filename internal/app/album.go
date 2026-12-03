@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -709,90 +708,22 @@ func photoName(n, i int, ext string) string {
 	return fmt.Sprintf("%0*d%s", width, i+1, ext)
 }
 
-// savePhotos downloads s's pictures to Downloads/抖音-<author>-<id>/: all of
+// savePhotos downloads s's pictures to <downloadDir>/抖音-<author>-<id>/: all of
 // them, or only the one shown.
 func (a *app) savePhotos(s *slot, all bool) {
-	if s.saved == "保存中…" || !s.v.IsAlbum() {
-		return
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		s.saved = "下载失败：" + err.Error()
-		return
-	}
-	dir := filepath.Join(home, "Downloads", albumDir("抖音", s.v))
-	ps := s.photos()
-	n, from := len(ps), 0
+	kind := downloadAlbumAll
+	idx := 0
 	if !all {
-		_, from = s.photoAt()
-		ps = ps[from : from+1]
+		kind = downloadAlbumCurrent
+		_, idx = s.photoAt()
 	}
-	fetch := a.fetchImage
-	s.saved = "保存中…"
-	go func() {
-		err := os.MkdirAll(dir, 0o755)
-		saved := 0
-		for i, ph := range ps {
-			if err != nil {
-				break
-			}
-			var data []byte
-			var used string
-			for _, candidate := range []string{photoSource(ph), ph.FallbackURL, ph.URL} {
-				if candidate == "" || candidate == used {
-					continue
-				}
-				used = candidate
-				if data, err = fetch(candidate); err == nil {
-					break
-				}
-			}
-			if err == nil {
-				err = os.WriteFile(filepath.Join(dir, photoName(n, from+i, guessImageExt(used, data))), data, 0o644)
-			}
-			if err == nil {
-				saved++
-			}
-		}
-		a.post(func() {
-			if err != nil {
-				log.Printf("douyin: saved %d of %d pictures of %s: %v", saved, len(ps), s.v.ID, err)
-				s.saved = "下载失败：" + err.Error()
-			} else {
-				s.saved = fmt.Sprintf("已存到 下载/%s（%d 张）", filepath.Base(dir), saved)
-			}
-			a.toast = s.saved
-		})
-	}()
+	a.startDownload(s, kind, "", idx)
 }
 
 // saveLiveClip downloads the 实况 clip of s's picture shown to its post's
-// folder in Downloads, beside the picture as savePhotos names it: 02.mp4
-// by 02.jpeg.
+// folder in the download directory, beside the picture as savePhotos names it:
+// 02.mp4 by 02.jpeg.
 func (a *app) saveLiveClip(s *slot) {
-	ph, i := s.photoAt()
-	if s.saved == "保存中…" || !ph.IsLive() || a.c == nil {
-		return
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		s.saved = "下载失败：" + err.Error()
-		return
-	}
-	dir := filepath.Join(home, "Downloads", albumDir("抖音", s.v))
-	dst := filepath.Join(dir, photoName(len(s.photos()), i, ".mp4"))
-	download := a.c.Download
-	s.saved = "保存中…"
-	go func() {
-		err := download(ph.LiveVideoURL, dst)
-		a.post(func() {
-			if err != nil {
-				log.Printf("douyin: 实况 clip %d of %s: %v", i+1, s.v.ID, err)
-				s.saved = "下载失败：" + err.Error()
-			} else {
-				s.saved = "已存到 下载/" + filepath.Base(dir) + "/" + filepath.Base(dst)
-			}
-			a.toast = s.saved
-		})
-	}()
+	_, idx := s.photoAt()
+	a.startDownload(s, downloadLiveClip, "", idx)
 }
