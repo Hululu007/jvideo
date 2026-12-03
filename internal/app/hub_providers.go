@@ -1,0 +1,240 @@
+package app
+
+import (
+	"context"
+	"strconv"
+	"strings"
+
+	"douyin/internal/bili"
+	"douyin/internal/dy"
+	"douyin/internal/hg"
+	"douyin/internal/hub"
+)
+
+// hubEnsure sets up src's mode without entering it, so the hub can search it
+// and load its covers, as entering it the first time would.
+func (a *app) hubEnsure(src hub.Source) {
+	switch src {
+	case hub.Hongguo:
+		a.ensureHG()
+	case hub.Bili:
+		a.ensureBili()
+	}
+}
+
+// hubProviders are the modes that can answer right now: their client is up,
+// and for a history, signed in. Search works signed out on every site.
+func (a *app) hubProviders() []hub.Provider {
+	var ps []hub.Provider
+	if a.c != nil {
+		ps = append(ps, dyHubProvider{a: a})
+	}
+	if a.hg != nil && a.hg.svc != nil {
+		ps = append(ps, hgHubProvider{a: a, h: a.hg})
+	}
+	if a.bili != nil && a.bili.svc != nil {
+		ps = append(ps, biliHubProvider{a: a, b: a.bili})
+	}
+	return ps
+}
+
+// hubHistoryNow merges the local watch log with every server history ready,
+// newest first. Local always wins on time; a server copy adds metadata.
+func (a *app) hubHistoryNow(ctx context.Context) []hub.Item {
+	var local []hub.Item
+	if a.hub != nil {
+		local = a.hub.Recent(0)
+	}
+	server, _ := hub.RecentAll(ctx, a.hubProviders())
+	return a.hub.Visible(hub.Merge(local, server))
+}
+
+// dyHubProvider is Douyin's way into the hub.
+type dyHubProvider struct{ a *app }
+
+func (p dyHubProvider) Source() hub.Source { return hub.Douyin }
+
+func (p dyHubProvider) Recent(context.Context) ([]hub.Item, error) {
+	c := p.a.c
+	if c == nil || !p.a.signedIn {
+		return nil, nil
+	}
+	vs, err := c.History()()
+	if err != nil {
+		return nil, err
+	}
+	// 观看历史 carries no watch time: its items stay undated, so they fill in
+	// metadata and follow the timed ones rather than pass for just watched.
+	return dyHubItems(vs, hub.Douyin), nil
+}
+
+func (p dyHubProvider) Search(_ context.Context, q string) ([]hub.Item, error) {
+	c := p.a.c
+	if c == nil {
+		return nil, nil
+	}
+	vs, err := c.Search(q)()
+	if err != nil {
+		return nil, err
+	}
+	return dyHubItems(vs, hub.Douyin), nil
+}
+
+func dyHubItems(vs []dy.Video, src hub.Source) []hub.Item {
+	out := make([]hub.Item, 0, len(vs))
+	for _, v := range vs {
+		if v.ID == "" {
+			continue
+		}
+		out = append(out, hub.Item{
+			Source:   src,
+			ID:       v.ID,
+			Title:    v.Desc,
+			Author:   v.Author,
+			UID:      v.AuthorUID,
+			Cover:    v.Cover,
+			Live:     v.Live != nil,
+			Duration: v.Duration,
+		})
+	}
+	return out
+}
+
+// hgHubProvider serves Hongguo. Its history is local already, so Recent
+// just reads the same store the 追剧 tab does.
+type hgHubProvider struct {
+	a *app
+	h *hgApp
+}
+
+func (p hgHubProvider) Source() hub.Source { return hub.Hongguo }
+
+func (p hgHubProvider) Recent(context.Context) ([]hub.Item, error) {
+	if p.h.hist == nil {
+		return nil, nil
+	}
+	entries := p.h.hist.Recent()
+	out := make([]hub.Item, 0, len(entries))
+	for _, e := range entries {
+		out = append(out, hgHubItem(e))
+	}
+	return out, nil
+}
+
+func hgHubItem(e hg.WatchEntry) hub.Item {
+	return hub.Item{
+		Source:    hub.Hongguo,
+		ID:        e.SeriesID,
+		Episode:   e.EpisodeIndex,
+		Title:     e.Title,
+		Author:    "",
+		Cover:     e.CoverURL,
+		Duration:  0,
+		Progress:  e.Position,
+		WatchedAt: e.UpdatedAt,
+	}
+}
+
+func (p hgHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error) {
+	page, err := p.h.svc.Search(ctx, q, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]hub.Item, 0, len(page.Items))
+	for _, s := range page.Items {
+		if s.ID == "" {
+			continue
+		}
+		out = append(out, hub.Item{
+			Source: hub.Hongguo,
+			ID:     s.ID,
+			Title:  s.Title,
+			Author: strings.Join(s.Actors, " "),
+			Cover:  s.CoverURL,
+		})
+	}
+	return out, nil
+}
+
+// biliHubProvider serves Bilibili: its search, and its history when signed in.
+// A Bangumi episode goes on the timeline as its season, with the episode in
+// Ref, so the card reopens it in the Bangumi player.
+type biliHubProvider struct {
+	a *app
+	b *biliApp
+}
+
+func (p biliHubProvider) Source() hub.Source { return hub.Bili }
+
+func (p biliHubProvider) Recent(ctx context.Context) ([]hub.Item, error) {
+	if !p.b.signedIn {
+		return nil, nil
+	}
+	page, err := p.b.svc.History(ctx, bili.HistoryCursor{})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]hub.Item, 0, len(page.Items))
+	for _, it := range page.Items {
+		pos := it.Progress
+		if pos < 0 { // finished
+			pos = it.Video.Duration
+		}
+		item := hub.Item{
+			Source:    hub.Bili,
+			ID:        it.Video.BVID,
+			Title:     it.Video.Title,
+			Author:    it.Video.Owner.Name,
+			Cover:     it.Video.Cover,
+			Duration:  it.Video.Duration,
+			Progress:  pos,
+			WatchedAt: it.ViewAt,
+		}
+		if it.Business == "pgc" {
+			if it.SeasonID <= 0 {
+				continue
+			}
+			item.ID, item.Ref, item.Author = biliSeasonID(it.SeasonID), it.EPID, ""
+		}
+		if item.ID == "" {
+			continue
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+// biliSeasonID is a Bangumi season's id on the timeline, one entry for the
+// whole season as for a drama: "ss" and the number, as the player names it.
+func biliSeasonID(season int64) string { return "ss" + strconv.FormatInt(season, 10) }
+
+// biliSeasonOf reads a season back from biliSeasonID, 0 for a plain video.
+func biliSeasonOf(id string) int64 {
+	if !strings.HasPrefix(id, "ss") {
+		return 0
+	}
+	n, _ := strconv.ParseInt(id[2:], 10, 64)
+	return n
+}
+
+func (p biliHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error) {
+	vs, _, err := p.b.svc.Search(ctx, q, 1)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]hub.Item, 0, len(vs))
+	for _, v := range vs {
+		if v.BVID == "" {
+			continue
+		}
+		out = append(out, hub.Item{
+			Source:   hub.Bili,
+			ID:       v.BVID,
+			Title:    v.Title,
+			Author:   v.Owner.Name,
+			Cover:    v.Cover,
+			Duration: v.Duration,
+		})
+	}
+	return out, nil
+}

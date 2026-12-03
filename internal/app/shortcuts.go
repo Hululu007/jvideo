@@ -1,0 +1,749 @@
+package app
+
+import (
+	"fmt"
+	"math"
+	"runtime"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+// The players' keys are Douyin's web player's, as its list under ? has them
+// (2026-11). Each can be bound to other keys in 设置 → 快捷键: keyActions is
+// both what the players register and what 快捷键 lists.
+
+// keyCombo is a key with the modifiers held with it.
+type keyCombo struct {
+	mods ui.Modifiers
+	key  ui.Key
+}
+
+// keyScope is where an action's keys work. Two actions can share a key only
+// where their scopes do not overlap, as 抖音's X and 红果's.
+type keyScope uint8
+
+const (
+	scopePlayer keyScope = iota // every player
+	scopeDouyin                 // 抖音 and TikTok's short videos
+	scopeHG                     // 红果短剧's episodes
+)
+
+func (s keyScope) overlaps(o keyScope) bool { return s == o || s == scopePlayer || o == scopePlayer }
+
+type keyActionID int
+
+const (
+	actPlayPause keyActionID = iota
+	actSeekBack
+	actSeekForward
+	actClear
+	actFullscreen
+	actTheater
+	actVolumeUp
+	actVolumeDown
+	actSpeedUp
+	actSpeedDown
+	actSpeedReset
+	actLike
+	actComments
+	actCollect
+	actAuthor
+	actFollow
+	actLater
+	actAutoNext
+	actDanmaku
+	actHGComments
+	actCount
+	actNone keyActionID = -1
+)
+
+// keyAction is what a key does, and the keys that do it by default. run is
+// nil for the keys playerKeys and view handle themselves: play/pause and the
+// seeks.
+type keyAction struct {
+	id    string // as settings.KeyBindings saves it
+	scope keyScope
+	what  string
+	keys  []keyCombo
+	run   func(a *app, s *slot) // s is the short video showing, nil elsewhere
+}
+
+func key1(k ui.Key) []keyCombo { return []keyCombo{{0, k}} }
+
+var keyActions = [actCount]keyAction{
+	actPlayPause:   {"playPause", scopePlayer, "播放/暂停", key1(ui.KeySpace), nil},
+	actSeekBack:    {"seekBack", scopePlayer, "后退 5 秒，按住连续后退", []keyCombo{{0, ui.KeyLeft}, {0, ui.KeyA}}, nil},
+	actSeekForward: {"seekForward", scopePlayer, "前进 5 秒，按住 2 倍速播放", []keyCombo{{0, ui.KeyRight}, {0, ui.KeyD}}, nil},
+	actClear:       {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) { a.clear = !a.clear }},
+	actFullscreen:  {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
+	actTheater:     {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
+	actVolumeUp:    {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(0.1) }},
+	actVolumeDown:  {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-0.1) }},
+	actSpeedUp:     {"speedUp", scopePlayer, "加速", key1(ui.KeyBracketRight), func(a *app, _ *slot) { a.nudgeSpeed(1) }},
+	actSpeedDown:   {"speedDown", scopePlayer, "减速", key1(ui.KeyBracketLeft), func(a *app, _ *slot) { a.nudgeSpeed(-1) }},
+	actSpeedReset:  {"speedReset", scopePlayer, "恢复 1 倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
+
+	actLike: {"like", scopeDouyin, "点赞", key1(ui.KeyZ), func(a *app, s *slot) {
+		if s.v.Live == nil && !s.liking {
+			a.like(s)
+		}
+	}},
+	actComments: {"comments", scopeDouyin, "打开/关闭评论", key1(ui.KeyX), func(a *app, s *slot) {
+		switch {
+		case s.v.Live != nil:
+		case a.sheet != nil:
+			a.sheet = nil
+		default:
+			a.comments(s)
+		}
+	}},
+	actCollect: {"collect", scopeDouyin, "收藏", key1(ui.KeyC), func(a *app, s *slot) {
+		if s.v.Live == nil && !s.saving {
+			a.collect(s)
+		}
+	}},
+	actAuthor: {"author", scopeDouyin, "进入作者主页", key1(ui.KeyF), func(a *app, s *slot) { a.openAuthor(a.cur(), s.v.Author, s.v.AuthorID) }},
+	actFollow: {"follow", scopeDouyin, "关注/取消关注", key1(ui.KeyG), func(a *app, s *slot) {
+		a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
+	}},
+	actLater: {"later", scopeDouyin, "稍后再看", key1(ui.KeyL), func(a *app, s *slot) { a.toggleLater(s.v) }},
+	actAutoNext: {"autoNext", scopeDouyin, "自动连播", key1(ui.KeyK), func(a *app, _ *slot) {
+		a.autoNext = !a.autoNext
+		a.toast = onOff(a.autoNext, "已开启连播", "已关闭连播")
+	}},
+	actDanmaku: {"danmaku", scopeDouyin, "开启/关闭弹幕", key1(ui.KeyB), func(a *app, s *slot) {
+		if s.v.IsAlbum() {
+			a.indicate("图文不支持弹幕", "")
+			return
+		}
+		a.dmOff = !a.dmOff
+		if s.v.Live != nil {
+			s.clearDanmaku()
+		}
+		a.toast = onOff(a.dmOff, "已关闭弹幕", "已开启弹幕")
+	}},
+
+	actHGComments: {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
+}
+
+// fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
+// takes itself, or the window's.
+type fixedKey struct{ name, what string }
+
+// reservedKey names what keeps k, which no action can be bound to.
+func reservedKey(k keyCombo) (string, bool) {
+	switch {
+	case k.mods&ui.Cmd != 0:
+		return "窗口快捷键", true
+	case k.mods == 0 && (k.key == ui.KeyUp || k.key == ui.KeyDown || k.key == ui.KeyW || k.key == ui.KeyS):
+		return "上一个/下一个", true
+	case k.mods == ui.Shift && k.key == ui.KeySlash:
+		return "快捷键列表", true
+	}
+	return "", false
+}
+
+// The window's own keys, which view registers, named as this OS has them.
+var (
+	pinKeyName        = onOff(runtime.GOOS == "darwin", "⌘⇧T", "Ctrl + Shift + T")
+	seeThroughKeyName = onOff(runtime.GOOS == "darwin", "⌘⇧[ / ⌘⇧]", "Ctrl + Shift + [ / ]")
+	zoomKeyName       = onOff(runtime.GOOS == "darwin", "⌘= / ⌘- / ⌘0", "Ctrl + = / - / 0")
+)
+
+// keyGroups are 快捷键's lists: the keys that cannot be bound, then the
+// actions whose keys can.
+var keyGroups = []struct {
+	title string
+	fixed []fixedKey
+	acts  []keyActionID
+}{
+	{"播放", []fixedKey{
+		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集）"},
+		{"?", "快捷键列表"},
+	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset}},
+	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku}},
+	{"红果短剧", nil, []keyActionID{actHGComments}},
+	{"窗口", []fixedKey{
+		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3", "Ctrl + 1 / 2 / 3"), "切换抖音 / 红果短剧 / 哔哩哔哩"},
+		{pinKeyName, "窗口置顶"},
+		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
+		{zoomKeyName, "放大 / 缩小 / 还原界面"},
+	}, nil},
+}
+
+// keyName is a key a shortcut can be bound to: id as settings save it,
+// label as 快捷键 shows it.
+type keyName struct {
+	key       ui.Key
+	id, label string
+}
+
+var keyNames = func() []keyName {
+	ns := []keyName{
+		{ui.KeySpace, "Space", "空格"}, {ui.KeyEnter, "Enter", "回车"},
+		{ui.KeyLeft, "Left", "←"}, {ui.KeyRight, "Right", "→"}, {ui.KeyUp, "Up", "↑"}, {ui.KeyDown, "Down", "↓"},
+		{ui.KeyHome, "Home", "Home"}, {ui.KeyEnd, "End", "End"}, {ui.KeyPageUp, "PageUp", "PageUp"}, {ui.KeyPageDown, "PageDown", "PageDown"},
+		{ui.KeyDelete, "Delete", "Delete"}, {ui.KeyInsert, "Insert", "Insert"},
+		{ui.KeyMinus, "Minus", "-"}, {ui.KeyEqual, "Equal", "="}, {ui.KeyComma, "Comma", ","}, {ui.KeyPeriod, "Period", "."},
+		{ui.KeySlash, "Slash", "/"}, {ui.KeySemicolon, "Semicolon", ";"}, {ui.KeyQuote, "Quote", "'"},
+		{ui.KeyBracketLeft, "BracketLeft", "["}, {ui.KeyBracketRight, "BracketRight", "]"},
+		{ui.KeyBackslash, "Backslash", "\\"}, {ui.KeyBackquote, "Backquote", "`"},
+	}
+	for k := ui.KeyA; k <= ui.KeyZ; k++ {
+		s := string(rune('A' + k - ui.KeyA))
+		ns = append(ns, keyName{k, s, s})
+	}
+	for k := ui.Key0; k <= ui.Key9; k++ {
+		s := string(rune('0' + k - ui.Key0))
+		ns = append(ns, keyName{k, s, s})
+	}
+	for k := ui.KeyF1; k <= ui.KeyF12; k++ {
+		s := fmt.Sprintf("F%d", k-ui.KeyF1+1)
+		ns = append(ns, keyName{k, s, s})
+	}
+	return ns
+}()
+
+type modName struct {
+	mod       ui.Modifiers
+	id, label string
+}
+
+// modNames are the modifiers in the order a combo names them.
+var modNames = []modName{
+	{ui.Ctrl, "Ctrl", "Ctrl"},
+	{ui.Alt, "Alt", onOff(runtime.GOOS == "darwin", "Option", "Alt")},
+	{ui.Shift, "Shift", "Shift"},
+	{ui.Super, "Super", onOff(runtime.GOOS == "darwin", "⌘", "Win")},
+}
+
+func lookupKey(k ui.Key) (keyName, bool) {
+	i := slices.IndexFunc(keyNames, func(n keyName) bool { return n.key == k })
+	if i < 0 {
+		return keyName{}, false
+	}
+	return keyNames[i], true
+}
+
+// String is k as settings save it, as "Shift+Equal".
+func (k keyCombo) String() string {
+	var b strings.Builder
+	for _, m := range modNames {
+		if k.mods&m.mod != 0 {
+			b.WriteString(m.id + "+")
+		}
+	}
+	n, _ := lookupKey(k.key)
+	return b.String() + n.id
+}
+
+// label is k as 快捷键 shows it, as "Shift + =".
+func (k keyCombo) label() string {
+	var parts []string
+	for _, m := range modNames {
+		if k.mods&m.mod != 0 {
+			parts = append(parts, m.label)
+		}
+	}
+	n, _ := lookupKey(k.key)
+	return strings.Join(append(parts, n.label), " + ")
+}
+
+// parseCombos reads keys as formatCombos writes them; "" is no key.
+func parseCombos(s string) ([]keyCombo, bool) {
+	combos := []keyCombo{}
+	if s == "" {
+		return combos, true
+	}
+	for one := range strings.SplitSeq(s, ",") {
+		var k keyCombo
+		parts := strings.Split(one, "+")
+		for _, p := range parts[:len(parts)-1] {
+			i := slices.IndexFunc(modNames, func(m modName) bool { return m.id == p })
+			if i < 0 {
+				return nil, false
+			}
+			k.mods |= modNames[i].mod
+		}
+		i := slices.IndexFunc(keyNames, func(n keyName) bool { return n.id == parts[len(parts)-1] })
+		if i < 0 {
+			return nil, false
+		}
+		k.key = keyNames[i].key
+		combos = append(combos, k)
+	}
+	return combos, true
+}
+
+func formatCombos(combos []keyCombo) string {
+	ids := make([]string, len(combos))
+	for i, k := range combos {
+		ids[i] = k.String()
+	}
+	return strings.Join(ids, ",")
+}
+
+// boundKeys are an action's keys as bound, and their name as 快捷键 shows it.
+type boundKeys struct {
+	combos []keyCombo // nil until resolved
+	name   string
+}
+
+// keyBindings are every action's keys, resolved as the settings load and
+// as a key is bound, so that frames only read them.
+type keyBindings [actCount]boundKeys
+
+func bind(combos []keyCombo) boundKeys {
+	names := make([]string, len(combos))
+	for i, k := range combos {
+		names[i] = k.label()
+	}
+	return boundKeys{combos: combos, name: onOff(len(combos) == 0, "未设置", strings.Join(names, "  或  "))}
+}
+
+// resolveKeys binds each action to its keys in overrides, or to its default
+// ones where overrides has none or none that parse.
+func resolveKeys(overrides map[string]string) (b keyBindings) {
+	for id, act := range keyActions {
+		combos := act.keys
+		if s, ok := overrides[act.id]; ok {
+			if cs, ok := parseCombos(s); ok {
+				combos = cs
+			}
+		}
+		b[id] = bind(combos)
+	}
+	return b
+}
+
+var defaultBindings = resolveKeys(nil)
+
+// bound is the keys of action id, the defaults before any settings load.
+func (a *app) bound(id keyActionID) *boundKeys {
+	if a.keys[id].combos == nil {
+		return &defaultBindings[id]
+	}
+	return &a.keys[id]
+}
+
+// setKeyBindings puts b in place, and keeps the keys that are not the
+// defaults for the settings to save.
+func (a *app) setKeyBindings(b keyBindings) {
+	overrides := map[string]string{}
+	for id, act := range keyActions {
+		if !slices.Equal(b[id].combos, act.keys) {
+			overrides[act.id] = formatCombos(b[id].combos)
+		}
+	}
+	if len(overrides) == 0 {
+		overrides = nil
+	}
+	a.keys, a.keyOverrides = b, overrides
+}
+
+// keyOwners returns every action other than id (and skip) that k triggers
+// where id's keys work.
+func keyOwners(b *keyBindings, id, skip keyActionID, k keyCombo) []keyActionID {
+	var out []keyActionID
+	for other := range actCount {
+		if other != id && other != skip && keyActions[other].scope.overlaps(keyActions[id].scope) && slices.Contains(b[other].combos, k) {
+			out = append(out, other)
+		}
+	}
+	return out
+}
+
+func (a *app) snapshotBindings() (b keyBindings) {
+	for i := range actCount {
+		b[i] = *a.bound(i)
+	}
+	return b
+}
+
+// bindKey binds action id to k alone. Every overlapping action k triggered
+// yields k and takes id's old keys that do not clash in its scope: 交换.
+func (a *app) bindKey(id keyActionID, k keyCombo) {
+	b := a.snapshotBindings()
+	oldKeys := b[id].combos
+	b[id] = bind([]keyCombo{k})
+	for _, other := range keyOwners(&b, id, actNone, k) {
+		rest := slices.DeleteFunc(slices.Clone(b[other].combos), func(c keyCombo) bool { return c == k })
+		for _, old := range oldKeys {
+			if len(keyOwners(&b, other, id, old)) == 0 && !slices.Contains(rest, old) {
+				rest = append(rest, old)
+			}
+		}
+		b[other] = bind(rest)
+	}
+	a.setKeyBindings(b)
+	a.toast = "「" + keyActions[id].what + "」改用 " + k.label()
+}
+
+// keyRecording is 快捷键 waiting for the key of action id, or, once a key
+// another action has came, for 交换 or 取消.
+type keyRecording struct {
+	id    keyActionID
+	focus bool // the recorder takes the keyboard focus as it shows
+	combo keyCombo
+	other keyActionID // first conflicting action, actNone before one came
+	note  string
+}
+
+// recordKey takes the key pressed while 快捷键 records: a key no other action
+// has binds; one another has asks to 交换. A modifier alone, Escape and the
+// keys the app keeps do not.
+func (a *app) recordKey(ev ui.InputEvent) {
+	r := a.keyRec
+	if r == nil || ev.Kind != ui.InputKeyDown || ev.Repeat || r.other != actNone {
+		return
+	}
+	k := keyCombo{ev.Mods, ev.Key}
+	if _, ok := lookupKey(k.key); !ok {
+		return
+	}
+	if what, ok := reservedKey(k); ok {
+		r.note = k.label() + " 留给了「" + what + "」，换一个键"
+		return
+	}
+	b := a.snapshotBindings()
+	if owners := keyOwners(&b, r.id, actNone, k); len(owners) > 0 {
+		r.combo, r.other = k, owners[0]
+		if len(owners) == 1 {
+			r.note = k.label() + " 已用于「" + keyActions[owners[0]].what + "」，交换后它改用 " + a.bound(r.id).name
+		} else {
+			r.note = fmt.Sprintf("%s 已用于「%s」等 %d 项，交换后它们改用 %s", k.label(), keyActions[owners[0]].what, len(owners), a.bound(r.id).name)
+		}
+		return
+	}
+	a.bindKey(r.id, k)
+	a.keyRec = nil
+}
+
+// resetKeys binds every action to its default keys again.
+func (a *app) resetKeys() {
+	a.setKeyBindings(defaultBindings)
+	a.keyRec = nil
+	a.toast = "已恢复默认快捷键"
+}
+
+// anyKeyDown reports whether a key of combos is held.
+func anyKeyDown(c *ui.Context, combos []keyCombo) bool {
+	for _, k := range combos {
+		if c.KeyDown(k.key) {
+			return true
+		}
+	}
+	return false
+}
+
+// wasd are the letters Douyin's web player takes as ↑ and ↓, though its list
+// under ? leaves them out.
+var wasd = map[ui.Key]ui.Key{ui.KeyUp: ui.KeyW, ui.KeyDown: ui.KeyS}
+
+// onArrow runs f on arrow, and on its letter in wasd too when typing cannot
+// take the letter.
+func onArrow(c *ui.Context, arrow ui.Key, letters bool, f func()) {
+	c.OnShortcut(0, arrow, f)
+	if letters {
+		c.OnShortcut(0, wasd[arrow], f)
+	}
+}
+
+// boostRate is what a held → plays at.
+const boostRate = 2
+
+// forward is a key of 前进 (→ or D by default) held: let go of before the
+// keyboard repeats it, the video goes on 5 s; held on, it plays at boostRate
+// until let go of, as Douyin's.
+type forward struct {
+	held, boosted bool
+	backAt        time.Time // ← held repeats a step back at most every backEvery
+}
+
+const backEvery = 200 * time.Millisecond
+
+// rate is what the videos play at: the speed chosen, or boostRate while →
+// is held.
+func (a *app) rate() float64 {
+	if a.fwd.boosted {
+		return boostRate
+	}
+	return a.playSpeed()
+}
+
+// shownVideo is the short video the player shows, nil over covers.
+func (a *app) shownVideo() *slot {
+	if a.mode != modeDouyin || len(a.pages) == 0 {
+		return nil
+	}
+	p := a.cur()
+	if !p.plays() || p.idx >= len(p.list) {
+		return nil
+	}
+	return p.list[p.idx]
+}
+
+// seekBy moves the video showing d on; nil without one that seeks.
+func (a *app) seekBy() func(d time.Duration) {
+	switch a.mode {
+	case modeDouyin:
+		if s := a.shownVideo(); s != nil && s.v.Live == nil && !s.v.IsAlbum() {
+			return func(d time.Duration) { a.seek(s, s.at()+d) }
+		}
+	case modeHongguo:
+		if a.hgPlaying() && a.hg.player != nil {
+			hp := a.hg.player
+			return func(d time.Duration) { a.hgSeek(hp, hp.at()+d) }
+		}
+	case modeBili:
+		if a.biliPlaying() {
+			return a.biliSeekRelative
+		}
+	}
+	return nil
+}
+
+// playerKeys registers the keys of the player showing unless blocked, as by
+// a dialog or a text field, and ends a held → once it is let go of.
+func (a *app) playerKeys(c *ui.Context, blocked bool) {
+	seek := a.seekBy()
+	if a.fwd.held && !anyKeyDown(c, a.bound(actSeekForward).combos) {
+		switch {
+		case a.fwd.boosted:
+			a.fwd.boosted = false
+			a.applyRate()
+		case seek != nil:
+			seek(5 * time.Second)
+		}
+		a.fwd.held = false
+	}
+	if blocked {
+		return
+	}
+	scope := scopePlayer // the players without keys of their own
+	s := a.shownVideo()
+	switch {
+	case a.hgPlaying() && a.hg.player != nil:
+		scope = scopeHG
+	case a.biliPlaying() || a.biliLivePlaying():
+	case s != nil:
+		scope = scopeDouyin
+	default:
+		return
+	}
+	c.OnShortcut(ui.Shift, ui.KeySlash, func() { a.openSettings(settingsKeys) })
+	if s != nil && len(s.photos()) > 1 { // the seek keys go through a 图文 post's pictures
+		for id, d := range map[keyActionID]int{actSeekBack: -1, actSeekForward: 1} {
+			for _, k := range a.bound(id).combos {
+				c.OnShortcut(k.mods, k.key, func() { a.stepPhoto(s, d) })
+			}
+		}
+	}
+	for id := range actCount {
+		run, in := keyActions[id].run, keyActions[id].scope
+		if run == nil || in != scopePlayer && in != scope {
+			continue
+		}
+		for _, k := range a.bound(id).combos {
+			c.OnShortcut(k.mods, k.key, func() {
+				if !c.ShortcutRepeated() {
+					run(a, s)
+				}
+			})
+		}
+	}
+	if seek == nil {
+		return
+	}
+	back := func() {
+		if now := time.Now(); !c.ShortcutRepeated() || now.Sub(a.fwd.backAt) >= backEvery {
+			a.fwd.backAt = now
+			seek(-5 * time.Second)
+		}
+	}
+	for _, k := range a.bound(actSeekBack).combos {
+		c.OnShortcut(k.mods, k.key, back)
+	}
+	forward := func() {
+		switch {
+		case !c.ShortcutRepeated():
+			a.fwd.held = true
+		case a.fwd.held && !a.fwd.boosted:
+			a.fwd.boosted = true
+			a.applyRate()
+		}
+	}
+	for _, k := range a.bound(actSeekForward).combos {
+		c.OnShortcut(k.mods, k.key, forward)
+	}
+}
+
+// playPause is what the 播放/暂停 keys do in the player showing, nil without
+// one that takes them now.
+func (a *app) playPause(blocked, shortVideoBlocked bool) func() {
+	switch {
+	case a.isShortVideo():
+		if !shortVideoBlocked {
+			return a.toggle
+		}
+	case blocked:
+	case a.hgPlaying():
+		return a.hgTogglePlay
+	case a.biliPlaying():
+		return a.biliTogglePlay
+	case a.biliLivePlaying():
+		return a.biliToggleLivePlay
+	}
+	return nil
+}
+
+// boostBadge shows over the video while a held → plays it at boostRate.
+func (a *app) boostBadge(c *ui.Context) {
+	if !a.fwd.boosted {
+		return
+	}
+	ui.Row(c.Key("boost")).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
+		ui.Row(c).Height(30).PaddingX(14).Radius(15).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
+			ui.Text(c, fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate))).FontSize(13).FontWeight(600).TextColor(white)
+		})
+	})
+}
+
+// speedSteps are the choices of 调速步进; the first launch's is 0.25.
+var speedSteps = []float64{0.1, 0.25, 0.5}
+
+// playSpeedStep is how much the speed keys change the speed.
+func (a *app) playSpeedStep() float64 {
+	if slices.Contains(speedSteps, a.speedStep) {
+		return a.speedStep
+	}
+	return 0.25
+}
+
+// liveShowing reports whether the player showing plays a live stream, which
+// keeps to 1x whatever the speed.
+func (a *app) liveShowing() bool {
+	if s := a.shownVideo(); s != nil && s.v.Live != nil {
+		return true
+	}
+	return a.biliLivePlaying()
+}
+
+// albumShowing reports whether the player showing shows a 图文 post,
+// which has no speed.
+func (a *app) albumShowing() bool {
+	s := a.shownVideo()
+	return s != nil && s.v.IsAlbum()
+}
+
+// noSpeed says why the speed keys do nothing here, if they do nothing.
+func (a *app) noSpeed() bool {
+	switch {
+	case a.liveShowing():
+		a.indicate("直播不能调倍速", "")
+	case a.albumShowing():
+		a.indicate("图文不能调倍速", "")
+	default:
+		return false
+	}
+	return true
+}
+
+// nudgeSpeed plays a 调速步进 faster (sign 1) or slower (-1).
+func (a *app) nudgeSpeed(sign int) {
+	if a.noSpeed() {
+		return
+	}
+	a.keySpeed(max(minSpeed, a.playSpeed()+float64(sign)*a.playSpeedStep()))
+	a.indicate("倍速", fmt.Sprintf("%gx", a.playSpeed()))
+}
+
+// resetSpeed plays at 1x again.
+func (a *app) resetSpeed() {
+	if a.noSpeed() {
+		return
+	}
+	a.keySpeed(1)
+	a.indicate("倍速", "1x")
+}
+
+// nudgeVolume turns the sound up or down by d, unmuted.
+func (a *app) nudgeVolume(d float64) {
+	a.setVolume(a.loudness()+d, false)
+	a.indicate("音量", fmt.Sprintf("%d%%", int(math.Round(a.loudness()*100))))
+}
+
+// indicatorFade is how long the stage's indicator takes to fade out.
+const indicatorFade = time.Second
+
+// indicator is a value a key just set, shown at the stage's top left as
+// Global Speed shows a page's video speed, fading out as it grows a little
+// (#26). Pressing again shows the new value from the start.
+type indicator struct {
+	label, value string    // as "倍速" "1.25x"; a message has no value
+	at           time.Time // when a stage first drew it; zero before
+	fresh        bool      // set since the last frame
+	drawn        bool      // a stage drew it this frame
+}
+
+func (a *app) indicate(label, value string) {
+	a.indicator = indicator{label: label, value: value, fresh: true}
+}
+
+// stageIndicator draws the indicator at the top left of the stage it is
+// called in, below the stage's top bar and the window's buttons, where it
+// keeps off the subject of the picture.
+func (a *app) stageIndicator(c *ui.Context) {
+	in := &a.indicator
+	if in.label == "" {
+		return
+	}
+	in.drawn = true
+	if in.at.IsZero() {
+		in.at = c.Now()
+	}
+	p := float32(c.Now().Sub(in.at)) / float32(indicatorFade)
+	if p >= 1 {
+		*in = indicator{}
+		return
+	}
+	c.AnimationFrame()
+	p *= p // ease in: slow to start fading, as Global Speed's
+	ui.Row(c.Key("stage-indicator")).Absolute().Top(56).Left(20).PassThrough().ZIndex(20).Children(func() {
+		// About the size of boostBadge's pill, so it says the value without
+		// taking the eye from the video.
+		ui.Row(c).AlignItems(ui.Baseline).Gap(6).PaddingY(6).PaddingX(14).Radius(100).
+			Background(ui.RGBA(0, 0, 0, 0.65)).Border(1, white.Alpha(0.2)). // over a white picture, 4.8:1 for the label
+			Opacity(1-p).Scale(0.97+0.06*p, 0.97+0.06*p).TransformOrigin(0, 0.5).Children(func() {
+			if in.value == "" {
+				ui.Text(c, in.label).FontSize(13).FontWeight(600).TextColor(white)
+				return
+			}
+			ui.Text(c, in.label).FontSize(12).TextColor(white.Alpha(0.75))
+			ui.Text(c, in.value).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(white)
+		})
+	})
+}
+
+// indicatorElsewhere says a value a key set this frame in a toast where no
+// stage shows it, as over the covers of a grid. Run after the stages.
+func (a *app) indicatorElsewhere(c *ui.Context) {
+	in := &a.indicator
+	if in.fresh && !in.drawn {
+		c.AddToast(ui.Toast{ID: "indicator", Title: strings.TrimSpace(in.label + " " + in.value)})
+		*in = indicator{}
+	}
+	in.fresh, in.drawn = false, false
+}
+
+// toggleTheater fills the window with the video (网页全屏), or not; out of
+// full screen either way.
+func (a *app) toggleTheater() {
+	if a.fullScreen() {
+		a.win.SetFullScreen(false)
+	}
+	a.theater = !a.theater || a.fullScreen()
+}
