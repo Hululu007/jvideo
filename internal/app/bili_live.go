@@ -80,8 +80,9 @@ type biliLivePlayer struct {
 	loading bool
 	cancel  context.CancelFunc
 	loadGen int
-	errMsg  string
-	paused  bool
+	errMsg       string
+	paused       bool
+	resumePaused bool
 
 	hud            hgStageHUD
 	qualityOpen    bool
@@ -94,10 +95,12 @@ type biliLivePlayer struct {
 	followBusy bool
 
 	// Real-time WebSocket danmaku & live chat
-	startedAt  time.Time
-	wsStop     func()
-	wsGen      int
-	wsOnline   bool
+	startedAt    time.Time
+	wsStop       func()
+	wsGen        int
+	wsOnline     bool
+	wsConnecting bool
+	wsFailed     bool
 	msgSeq     int64
 	messages   []biliLiveMsg
 	screenDMs  []bili.Danmaku // live bullets fed to GPU danmakuLayer
@@ -133,6 +136,8 @@ func (lp *biliLivePlayer) closeAll() {
 		lp.wsStop = nil
 	}
 	lp.wsOnline = false
+	lp.wsConnecting = false
+	lp.wsFailed = false
 }
 
 func (lp *biliLivePlayer) applyVolume(gain float64, muted bool) {
@@ -240,6 +245,20 @@ func (a *app) biliOpenLive(room bili.LiveRoom) {
 	a.biliLoadLiveInfo(lp, p)
 	a.biliLoadLiveStream(lp)
 	a.biliConnectLiveWS(lp)
+}
+
+func (a *app) biliEnsureLiveResumed() {
+	b := a.bili
+	if b == nil || b.live == nil {
+		return
+	}
+	lp := b.live
+	if lp.pl.vp == nil && !lp.loading && lp.errMsg == "" {
+		a.biliLoadLiveStream(lp)
+	}
+	if lp.wsStop == nil && !lp.wsConnecting && !lp.wsFailed && lp.room.RoomID > 0 {
+		a.biliConnectLiveWS(lp)
+	}
 }
 
 func (a *app) biliLoadLiveInfo(lp *biliLivePlayer, p *biliPage) {
@@ -413,12 +432,21 @@ func (a *app) biliLoadLiveStream(lp *biliLivePlayer) {
 			lp.pb = pb
 			lp.pl = pl
 			lp.errMsg = ""
-			lp.paused = false
 			volumeNow.Store(a.loudness())
-			lp.pl.vp.Play()
 			lp.applyVolume(a.loudness(), a.muted)
-			if lp.pl.live != nil {
-				lp.pl.live.Play()
+			if lp.resumePaused {
+				lp.resumePaused = false
+				lp.paused = true
+				lp.pl.vp.Pause()
+				if lp.pl.live != nil {
+					lp.pl.live.Pause()
+				}
+			} else {
+				lp.paused = false
+				lp.pl.vp.Play()
+				if lp.pl.live != nil {
+					lp.pl.live.Play()
+				}
 			}
 		})
 	}()
@@ -434,6 +462,9 @@ func (a *app) biliConnectLiveWS(lp *biliLivePlayer) {
 		lp.wsStop = nil
 	}
 	lp.wsGen++
+	lp.wsOnline = false
+	lp.wsConnecting = true
+	lp.wsFailed = false
 	gen, roomID, svc := lp.wsGen, lp.room.RoomID, b.svc
 
 	go func() {
@@ -454,7 +485,9 @@ func (a *app) biliConnectLiveWS(lp *biliLivePlayer) {
 				}
 				return
 			}
+			lp.wsConnecting = false
 			if err != nil {
+				lp.wsFailed = true
 				return
 			}
 			lp.wsStop = stopFn

@@ -164,8 +164,9 @@ type biliPlayer struct {
 	cancel   context.CancelFunc
 	loadGen  int
 	errMsg   string
-	paused   bool
-	resume   time.Duration
+	paused       bool
+	resumePaused bool
+	resume       time.Duration
 	lastAt   time.Duration
 	seekTo   time.Duration
 	seeking  bool
@@ -901,8 +902,22 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 				bp.resume = 0
 			}
 			volumeNow.Store(a.loudness())
-			bp.paused = false
-			bp.playMedia(a.loudness(), a.muted)
+			if bp.resumePaused {
+				bp.resumePaused = false
+				bp.paused = true
+				bp.pauseMedia()
+				if bp.pl.live != nil {
+					bp.pl.live.SetMuted(a.muted)
+					bp.pl.live.SetVolume(a.loudness())
+				}
+				if cp, ok := bp.pl.vp.(hgClockPlayer); ok {
+					cp.SetMuted(a.muted)
+					cp.SetVolume(a.loudness())
+				}
+			} else {
+				bp.paused = false
+				bp.playMedia(a.loudness(), a.muted)
+			}
 		})
 	}()
 }
@@ -1301,8 +1316,22 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 				bp.seekMedia(resume)
 			}
 			volumeNow.Store(a.loudness())
-			bp.paused = false
-			bp.playMedia(a.loudness(), a.muted)
+			if bp.resumePaused {
+				bp.resumePaused = false
+				bp.paused = true
+				bp.pauseMedia()
+				if bp.pl.live != nil {
+					bp.pl.live.SetMuted(a.muted)
+					bp.pl.live.SetVolume(a.loudness())
+				}
+				if cp, ok := bp.pl.vp.(hgClockPlayer); ok {
+					cp.SetMuted(a.muted)
+					cp.SetVolume(a.loudness())
+				}
+			} else {
+				bp.paused = false
+				bp.playMedia(a.loudness(), a.muted)
+			}
 		})
 	}()
 }

@@ -46,7 +46,8 @@ type settings struct {
 	HGSignerToken string  `json:"hgSignerToken,omitempty"`
 	SubtitleSize  float32 `json:"subtitleSize,omitempty"` // 字幕大小, a scale of subSizes; 0 for 标准
 	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
-	CloseToTray   bool    `json:"closeToTray,omitempty"`  // 关闭窗口时缩到托盘 rather than quit
+	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
+	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
 	UIScale       float32 `json:"uiScale,omitempty"`      // 界面大小, one of uiScales; 0 for 100%
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
@@ -98,6 +99,7 @@ func (s settings) equal(other settings) bool {
 		s.HGSignerToken == other.HGSignerToken &&
 		s.SubtitleSize == other.SubtitleSize &&
 		s.SeeThrough == other.SeeThrough &&
+		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
 		s.UIScale == other.UIScale &&
 		maps.Equal(s.KeyBindings, other.KeyBindings)
@@ -156,7 +158,14 @@ func (a *app) loadSettings(file string) {
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
 	a.subSize = s.SubtitleSize
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
-	a.closeToTray = s.CloseToTray
+	switch {
+	case strings.TrimSpace(s.CloseAction) != "":
+		a.setCloseAction(parseCloseAction(s.CloseAction))
+	case s.CloseToTray:
+		a.setCloseAction(closeActionTray)
+	default:
+		a.setCloseAction(closeActionAsk)
+	}
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
 	}
@@ -199,7 +208,8 @@ func (a *app) current() settings {
 		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
 		SubtitleSize:   a.subSize,
 		SeeThrough:     a.seeThrough,
-		CloseToTray:    a.closeToTray,
+		CloseAction:    onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
+		CloseToTray:    a.closeAction == closeActionTray,
 		UIScale:        onOff(a.uiScale == 1, 0, a.uiScale),
 		KeyBindings:    a.keyOverrides,
 	}
@@ -461,8 +471,11 @@ func (a *app) settingsBody(c *ui.Context) {
 					ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(a.seeThrough*100)))).FontSize(13).TextColor(pal.muted).Width(36)
 				})
 			})
-			row("关闭窗口时缩到托盘", "视频会先暂停；点托盘图标重新打开，右键托盘图标退出", func() {
-				ui.Switch(c.Key("closeToTray"), &a.closeToTray).Label("关闭窗口时缩到托盘")
+			row("关闭主窗口时", "保留到后台会释放播放器、网页内核与缓存，保持极低占用；点托盘图标恢复，右键退出", func() {
+				label := a.closeAction.label()
+				if ui.Select(c.Key("closeAction"), &label, closeActionLabels).Width(120).Label("关闭主窗口时行为").Changed() {
+					a.setCloseAction(closeActionForLabel(label))
+				}
 			})
 		})
 	case settingsDanmaku:

@@ -145,26 +145,32 @@ func TestControls(t *testing.T) {
 	}
 }
 
-// Closing the window quits, unless 关闭窗口时缩到托盘 is on: then it pauses
-// the video and the app stays in the tray, though a quit still closes it.
+// Closing the window respects the configured close action (ask / tray / quit),
+// and an explicit quit always lets the window close.
 func TestCloseToTray(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
 	tt := newTester(a)
 	tt.Frame()
-	if a.paused || a.keepInTray() {
-		t.Fatalf("off: paused %v, kept", a.paused)
+	if a.paused || !a.onWindowCloseRequest() || !a.closePromptOpen {
+		t.Fatalf("ask default: paused=%v prompt=%v", a.paused, a.closePromptOpen)
 	}
-	a.closeToTray = true
-	if !a.keepInTray() || !a.paused {
-		t.Fatalf("on: not kept or still playing (paused %v)", a.paused)
+	a.closePromptOpen = false
+	a.setCloseAction(closeActionQuit)
+	if a.onWindowCloseRequest() {
+		t.Fatal("quit action was prevented")
 	}
-	if !a.keepInTray() || !a.paused {
-		t.Fatal("a second close played the paused video again")
+	a.setCloseAction(closeActionTray)
+	if !a.onWindowCloseRequest() || !a.paused || !a.inTray {
+		t.Fatalf("tray action: paused=%v inTray=%v", a.paused, a.inTray)
+	}
+	if !a.onWindowCloseRequest() || !a.paused || !a.inTray {
+		t.Fatal("a second close unpaused or left tray")
 	}
 	a.quitting = true
-	if a.keepInTray() {
+	if a.onWindowCloseRequest() {
 		t.Fatal("a quit was kept in the tray")
 	}
+	a.cancelTrayMemoryTrim()
 }
 
 // ⌘= and ⌘- step 界面大小 up and down, ⌘0 puts it back, and the view lays

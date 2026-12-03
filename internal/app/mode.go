@@ -217,6 +217,9 @@ func (a *app) hgSuspend() {
 		a.hg.closeStackPrefetch()
 		if a.hg.player != nil {
 			hp := a.hg.player
+			if hp.pl.vp != nil && !hp.finished {
+				hp.resume = hp.currentPos()
+			}
 			a.hgCheckpoint(true)
 			hp.releasePlayer()
 			hp.closePrefetch()

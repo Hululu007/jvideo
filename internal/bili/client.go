@@ -1620,6 +1620,20 @@ func (c *Client) MediaClient() *http.Client {
 	return c.mediaHTTP
 }
 
+// CloseIdleConnections closes idle keep-alive connections held by Bilibili's
+// API and media HTTP clients.
+func (c *Client) CloseIdleConnections() {
+	if c == nil {
+		return
+	}
+	if c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+	if c.mediaHTTP != nil && c.mediaHTTP != c.http {
+		c.mediaHTTP.CloseIdleConnections()
+	}
+}
+
 // --- JSON decoding helpers ---
 
 type rawAuthor struct {

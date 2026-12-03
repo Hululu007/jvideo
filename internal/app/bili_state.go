@@ -313,8 +313,11 @@ func (a *app) biliEnsureActiveLoaded() {
 		a.biliLoadHotSearch()
 	}
 	if top := b.top(); top != nil {
-		if top.kind == biliPagePlayer {
+		switch top.kind {
+		case biliPagePlayer:
 			a.biliEnsurePlayerResumed()
+		case biliPageLive:
+			a.biliEnsureLiveResumed()
 		}
 		return
 	}

@@ -636,6 +636,13 @@ func New() (*Client, error) {
 	return c, err
 }
 
+// CloseIdleConnections closes idle keep-alive sockets held by the HTTP client.
+func (c *Client) CloseIdleConnections() {
+	if c != nil && c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+}
+
 // cookieFile is where the login's cookies are kept, as the app's page has them.
 func cookieFile() (string, error) {
 	dir, err := os.UserConfigDir()
