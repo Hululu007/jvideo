@@ -880,7 +880,7 @@ func TestBiliOriginalHomepagePartitionsRefreshPopularRankSearch(t *testing.T) {
 	}
 
 	// Render cleanly in dark theme as well.
-	a.orbit.theme = "dark"
+	a.theme = "dark"
 	tt.Frame()
 }
 
@@ -2084,4 +2084,264 @@ func TestBiliDrawerShowsUploaderFansForGuest(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUntil(t, a, tt, "uploader fans shown", func() bool { return tt.HasText("粉丝 1900.0万") })
+}
+
+func TestBiliVideoPipBrowseAndRestore(t *testing.T) {
+	up := bili.Author{MID: 9, Name: "讲师甲"}
+	v1 := bili.Video{AID: 501, BVID: "BV1pip000001", CID: 5001, Title: "小窗测试视频", Duration: 3 * time.Minute, Owner: up}
+	v2 := bili.Video{AID: 502, BVID: "BV1pip000002", CID: 5002, Title: "另一个视频", Duration: 2 * time.Minute, Owner: up}
+	svc := &stubBiliService{
+		recommendFn: func(context.Context, int) ([]bili.Video, error) {
+			return []bili.Video{v1, v2}, nil
+		},
+		popularFn: func(context.Context, int) ([]bili.Video, bool, error) {
+			return []bili.Video{v2}, false, nil
+		},
+		searchFn: func(context.Context, string, int) ([]bili.Video, bool, error) {
+			return []bili.Video{v2}, false, nil
+		},
+		detailFn: func(_ context.Context, bvid string) (bili.VideoDetail, error) {
+			v := v1
+			if bvid == v2.BVID {
+				v = v2
+			}
+			return bili.VideoDetail{
+				Video: v,
+				Pages: []bili.Page{{CID: v.CID, Index: 1, Part: "正片", Duration: v.Duration}},
+			}, nil
+		},
+		spaceProfileFn: func(_ context.Context, mid int64) (bili.SpaceProfile, error) {
+			return bili.SpaceProfile{MID: mid, Name: up.Name, Sign: "UP 简介"}, nil
+		},
+		spaceVideosFn: func(context.Context, int64, int, string, string) ([]bili.Video, bool, bool, error) {
+			return []bili.Video{v1, v2}, false, false, nil
+		},
+	}
+
+	a, tt, opened := newBiliTestApp(t, svc)
+	a.switchMode(modeBili)
+	tt.Frame()
+	waitUntil(t, a, tt, "home loaded", func() bool { return a.bili.homeList(0).loaded })
+
+	if err := tt.Click("小窗测试视频"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "player ready", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil && a.bili.player.detailLoaded
+	})
+	if opened.len() != 1 {
+		t.Fatalf("expected 1 stream open, got %d", opened.len())
+	}
+
+	// Move pointer over stage to reveal controls, then click 小窗.
+	tt.Move(360, 320)
+	tt.Frame()
+	if err := tt.Click("小窗"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.pipOn || !tt.HasText("小窗播放中") {
+		t.Fatalf("expected bili PiP active, pipOn=%v texts=%q", a.pipOn, tt.Texts())
+	}
+
+	pt := ui.NewTester(a.pipView, 480, 270)
+	pt.Move(240, 135)
+	pt.Frame()
+	if !pt.HasText("小窗测试视频") {
+		t.Fatalf("pip view missing video title: %q", pt.Texts())
+	}
+
+	// Navigate away while 小窗 is active: back -> popular -> search -> space.
+	a.biliPop()
+	tt.Frame()
+	if a.biliPlaying() || len(a.bili.stack) != 0 {
+		t.Fatalf("expected popped back to home, playing=%v stack=%d", a.biliPlaying(), len(a.bili.stack))
+	}
+	if !a.pipOn || a.bili.player == nil || a.bili.player.pl.vp == nil {
+		t.Fatal("popping back with PiP active should keep video playing")
+	}
+
+	a.biliSelectRoot(biliRootPopular)
+	tt.Frame()
+	a.biliSearch("猫猫")
+	tt.Frame()
+	a.biliOpenSpace(up.MID, up.Name, "")
+	tt.Frame()
+	if !a.pipOn || a.bili.player == nil || a.bili.player.pl.vp == nil || opened.len() != 1 {
+		t.Fatalf("browsing other Bili pages broke PiP playback: pipOn=%v player=%v opens=%d", a.pipOn, a.bili.player != nil, opened.len())
+	}
+
+	// Pause and resume from 小窗.
+	pt.Move(240, 135)
+	pt.Frame()
+	if err := pt.Click("暂停"); err != nil {
+		t.Fatal(err)
+	}
+	pt.Frame()
+	if !a.bili.player.paused {
+		t.Fatal("clicking pause in PiP did not pause Bili player")
+	}
+	if err := pt.Click("播放"); err != nil {
+		t.Fatal(err)
+	}
+	pt.Frame()
+	if a.bili.player.paused {
+		t.Fatal("clicking play in PiP did not resume Bili player")
+	}
+
+	// Click 回到播放页 in 小窗: restores watch page with zero stream reload.
+	if err := pt.Click("回到播放页"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.pipOn || !a.biliPlaying() || a.bili.player == nil || opened.len() != 1 {
+		t.Fatalf("restore from PiP failed: pipOn=%v playing=%v opens=%d", a.pipOn, a.biliPlaying(), opened.len())
+	}
+
+	// Enter 小窗 again, browse home, click the same video -> restores without reloading.
+	a.biliSetPip(true)
+	a.biliSelectRoot(biliRootHome)
+	tt.Frame()
+	if err := tt.Click("小窗测试视频"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.pipOn || !a.biliPlaying() || opened.len() != 1 {
+		t.Fatalf("re-clicking same video should restore from PiP without reload: pipOn=%v playing=%v opens=%d", a.pipOn, a.biliPlaying(), opened.len())
+	}
+
+	// Enter 小窗, stay on watch page, click 关闭小窗 -> keeps playing on main stage.
+	a.biliSetPip(true)
+	tt.Frame()
+	pt.Move(240, 135)
+	pt.Frame()
+	if err := pt.Click("关闭小窗"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.pipOn || !a.biliPlaying() || a.bili.player == nil || a.bili.player.pl.vp == nil {
+		t.Fatalf("closing PiP while on watch page should keep playing in main window: pipOn=%v playing=%v", a.pipOn, a.biliPlaying())
+	}
+
+	// Enter 小窗, open UP space over watch page, click 关闭小窗 -> stops detached player & cleans buried player page.
+	a.biliSetPip(true)
+	a.biliOpenSpace(up.MID, up.Name, "")
+	tt.Frame()
+	pt.Move(240, 135)
+	pt.Frame()
+	if err := pt.Click("关闭小窗"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.pipOn || a.bili.player != nil {
+		t.Fatalf("closing detached PiP should stop player: pipOn=%v player=%v", a.pipOn, a.bili.player != nil)
+	}
+	for _, p := range a.bili.stack {
+		if p.kind == biliPagePlayer {
+			t.Fatal("stale buried biliPagePlayer should be cleaned after stopping detached PiP")
+		}
+	}
+
+	// Open v1 again, enter 小窗, browse home, click v2 -> closes PiP and opens v2 on main watch page.
+	a.biliSelectRoot(biliRootHome)
+	waitUntil(t, a, tt, "home loaded again", func() bool { return a.bili.homeList(0).loaded })
+	if err := tt.Click("小窗测试视频"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "v1 playing again", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil && a.bili.player.video.BVID == v1.BVID
+	})
+	a.biliSetPip(true)
+	a.biliSelectRoot(biliRootHome)
+	waitUntil(t, a, tt, "home loaded with v2", func() bool { return a.bili.homeList(0).loaded })
+	if err := tt.Click("另一个视频"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "v2 playing on main watch page", func() bool {
+		return !a.pipOn && a.biliPlaying() && a.bili.player != nil && a.bili.player.video.BVID == v2.BVID && a.bili.player.pl.vp != nil
+	})
+
+	// Switching away from Bilibili closes PiP.
+	a.biliSetPip(true)
+	a.switchMode(modeDouyin)
+	if a.pipOn {
+		t.Fatal("switching mode out of Bilibili should close PiP")
+	}
+}
+
+func TestBiliLivePipBrowseAndRestore(t *testing.T) {
+	room := bili.LiveRoom{RoomID: 7777, UID: 88, UName: "测试主播", Title: "小窗测试直播间", AreaName: "科技"}
+	svc := &stubBiliService{
+		recommendFn: func(context.Context, int) ([]bili.Video, error) {
+			return []bili.Video{{AID: 601, BVID: "BV1home00001", CID: 6001, Title: "首页视频"}}, nil
+		},
+		liveRoomInfoFn: func(context.Context, int64) (bili.LiveRoom, error) {
+			return room, nil
+		},
+		livePlayURLFn: func(_ context.Context, roomID int64, _ int) (bili.LivePlayback, error) {
+			return bili.LivePlayback{
+				RoomID:          roomID,
+				LiveStatus:      1,
+				URLs:            []string{"https://live.example.com/7777.m3u8"},
+				Quality:         10000,
+				QualityLabel:    "原画",
+				AcceptQualities: []bili.LiveQuality{{QN: 10000, Label: "原画"}},
+			}, nil
+		},
+	}
+
+	a, tt, opened := newBiliTestApp(t, svc)
+	a.switchMode(modeBili)
+	tt.Frame()
+	a.biliOpenLive(room)
+	waitUntil(t, a, tt, "live playing", func() bool {
+		return a.bili.live != nil && a.bili.live.pl.vp != nil
+	})
+	if opened.len() != 1 {
+		t.Fatalf("expected 1 live open, got %d", opened.len())
+	}
+
+	tt.Move(360, 320)
+	tt.Frame()
+	if err := tt.Click("小窗"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.pipOn || !tt.HasText("小窗播放中") {
+		t.Fatalf("expected live PiP active, pipOn=%v texts=%q", a.pipOn, tt.Texts())
+	}
+
+	a.biliSelectRoot(biliRootHome)
+	tt.Frame()
+	if a.biliLivePlaying() || a.bili.live == nil || !a.pipOn {
+		t.Fatalf("browsing home should keep live playing in PiP: livePlaying=%v live=%v pipOn=%v", a.biliLivePlaying(), a.bili.live != nil, a.pipOn)
+	}
+
+	pt := ui.NewTester(a.pipView, 480, 270)
+	pt.Move(240, 135)
+	pt.Frame()
+	if !pt.HasText("小窗测试直播间") {
+		t.Fatalf("live PiP missing title: %q", pt.Texts())
+	}
+	if err := pt.Click("回到直播间"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.pipOn || !a.biliLivePlaying() || a.bili.live == nil || opened.len() != 1 {
+		t.Fatalf("restore live from PiP failed: pipOn=%v livePlaying=%v opens=%d", a.pipOn, a.biliLivePlaying(), opened.len())
+	}
+
+	// Detached close stops live room cleanly.
+	a.biliSetPip(true)
+	a.biliSelectRoot(biliRootHome)
+	tt.Frame()
+	pt.Move(240, 135)
+	pt.Frame()
+	if err := pt.Click("关闭小窗"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.pipOn || a.bili.live != nil {
+		t.Fatalf("closing detached live PiP should stop live: pipOn=%v live=%v", a.pipOn, a.bili.live != nil)
+	}
 }

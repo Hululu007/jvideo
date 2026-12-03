@@ -25,10 +25,17 @@ try {
     Expand-Archive (Join-Path $work 'source.zip') $source
     Push-Location $source
     try {
-        $buildArgs = @('tool','mygo','build','-platform','windows/amd64','-o',$OutDir)
-        if ($SkipInstaller) { $buildArgs += '-skip-installer' }
+        $mygoCfg = Get-Content mygo.json -Raw -Encoding utf8 | ConvertFrom-Json
+        $version = if ($mygoCfg.version) { $mygoCfg.version } else { '0.1.0' }
+        $buildArgs = @('tool','mygo','build','-platform','windows/amd64','-skip-installer','-o',$OutDir)
         & go @buildArgs
         if ($LASTEXITCODE -ne 0) { throw 'Windows build failed.' }
+        if (-not $SkipInstaller) {
+            $stageDir = Join-Path $OutDir 'windows-amd64'
+            $setupExe = Join-Path $stageDir "jvideo-setup-$version-amd64.exe"
+            & go run ./cmd/pack-installer -stage $stageDir -version $version -arch amd64 -out $setupExe
+            if ($LASTEXITCODE -ne 0) { throw 'Windows installer packaging failed.' }
+        }
     } finally { Pop-Location }
     $succeeded = $true
     if ($managedOut) {

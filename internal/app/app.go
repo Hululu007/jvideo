@@ -14,7 +14,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -186,12 +185,6 @@ type page struct {
 
 	restart func() dy.Pager[dy.Video] // a root's list from the top, as refresh takes it; nil goes on with next
 
-	// A video played from 引力场 plays over its source's list, which fetches
-	// for both (playFromOrbit); fromGen is the source's gen then: refreshed
-	// since, its list is another.
-	from    *page
-	fromGen int
-
 	user  *dy.User  // an author's page: their profile atop the videos, once loaded
 	users []dy.User // a search's: the accounts found, atop the videos
 
@@ -271,14 +264,12 @@ type app struct {
 	followMsg string    // why they did not load
 
 	dySync    accountSync    // when Douyin's account and follows were last fetched (platform.go)
-	relations relationDialog // the 关注 / 粉丝 lists, opened from the counts (orbit.go)
+	relations relationDialog // the 关注 / 粉丝 lists, opened from the counts (chrome.go)
 
-	picks, feed *page      // the roots: 精选's covers, 推荐's videos one by one
-	home        *page      // 引力场: centered search with orbiting covers
-	orbitPicks  *page      // 引力场's own deduplicated, infinitely refreshable 精选 stream
-	picksIDs    sync.Map   // video IDs already shown in sidebar 精选 (race-free lookup from orbit pager)
-	orbit       orbitState // 引力场 state (orbit.go)
-	winBg       string     // the window's background color, as last set (view)
+	picks, feed *page  // the roots: 精选's covers, 推荐's videos one by one
+	theme       string // "", "light", or "dark"; "" follows system appearance
+	startPage   string // Douyin startup page key ("" = 推荐)
+	winBg       string // the window's background color, as last set (view)
 	img         *images    // covers and avatars
 	emoji        map[string]string        // Douyin's emoji by name, as [微笑], once a text asked for them (emojiSpans)
 	emojiList    []dy.Emoji               // Douyin's emojis in official order for the picker
@@ -342,7 +333,7 @@ type app struct {
 	theaterPrev bool    // theater as it was when full screen came on, which leaving it by toggle restores (#24)
 	topLeftEnd  float32 // the top bar's left group's right edge, as laid out last (searchField)
 	topRightX   float32 // the top-right buttons' left edge, as laid out last
-	accountRect ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (orbit.go)
+	accountRect ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (chrome.go)
 	accountMute bool    // a press put the account card away until the pointer leaves the picture
 	autoTheater bool    // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
 	wasSmall    bool    // the window was smaller than the regular layout needs, as last laid out
@@ -1002,6 +993,7 @@ func (a *app) setPip(on bool) {
 			a.pip = nil
 			w.Close()
 		}
+		a.stopDetachedBiliPip()
 		a.redraw()
 		return
 	}
@@ -1026,6 +1018,7 @@ func (a *app) setPip(on bool) {
 		if a.pip == w { // closed from its own window
 			a.pipVideo.hide()
 			a.pip, a.pipOn = nil, false
+			a.stopDetachedBiliPip()
 			a.redraw()
 		}
 	})
@@ -1692,10 +1685,6 @@ func (a *app) escape() {
 				return
 			}
 		}
-		if a.hg != nil && a.hg.root == hgRootOrbit && len(a.hg.stack) == 0 && a.hg.orbit.hotOpen {
-			a.hg.orbit.hotOpen = false
-			return
-		}
 		a.hgPop()
 		return
 	}
@@ -1767,21 +1756,47 @@ func (a *app) escape() {
 		a.sheet, a.notes, a.dms = nil, nil, nil
 		return
 	}
-	if a.isHome(a.cur()) && a.orbit.hotOpen {
-		a.orbit.hotOpen = false
-		return
-	}
 	a.back()
 }
 
 func (a *app) cur() *page { return a.pages[len(a.pages)-1] }
 
+// initialPage returns the Douyin root page configured for startup.
+func (a *app) initialPage() *page {
+	switch a.startPage {
+	case "picks":
+		if a.picks != nil {
+			return a.picks
+		}
+	case "follow":
+		if a.follow != nil {
+			return a.follow
+		}
+	case "friends":
+		if a.friends != nil {
+			return a.friends
+		}
+	case "live":
+		if a.live != nil {
+			return a.live
+		}
+	case "drama":
+		if a.drama != nil {
+			return a.drama
+		}
+	}
+	if a.feed != nil {
+		return a.feed
+	}
+	return a.picks
+}
+
 // plays reports whether p shows a video rather than its covers.
 func (p *page) plays() bool { return !p.grid || p.playing }
 
-// isLiveOnly reports whether p (or its orbit source) is a dedicated live tab.
+// isLiveOnly reports whether p is a dedicated live tab.
 func (p *page) isLiveOnly() bool {
-	return p != nil && (p.liveOnly || (p.from != nil && p.from.liveOnly))
+	return p != nil && p.liveOnly
 }
 
 // skipsLive reports whether live rooms should be filtered out of p.
@@ -1801,8 +1816,6 @@ func (a *app) setSkipLive(on bool) {
 		cur = a.cur()
 	}
 	curTouched := false
-	orbitTouched := false
-	orbitSrc := a.orbitSourcePage(a.orbit.source)
 	seen := map[*page]bool{}
 	var prune func(p *page)
 	prune = func(p *page) {
@@ -1810,9 +1823,6 @@ func (a *app) setSkipLive(on bool) {
 			return
 		}
 		seen[p] = true
-		if p.from != nil {
-			prune(p.from)
-		}
 		if !a.skipsLive(p) {
 			return
 		}
@@ -1853,12 +1863,6 @@ func (a *app) setSkipLive(on bool) {
 				p.idx = len(p.list)
 			}
 		}
-		if p == orbitSrc {
-			if a.orbit.offset >= len(p.list) {
-				a.orbit.offset = 0
-			}
-			orbitTouched = true
-		}
 		if p == cur {
 			if oldCurWasLive {
 				a.sheet = nil
@@ -1876,7 +1880,7 @@ func (a *app) setSkipLive(on bool) {
 			prune(p)
 		}
 	}
-	for _, p := range []*page{a.feed, a.picks, a.orbitPicks, a.follow, a.friends, a.drama} {
+	for _, p := range []*page{a.feed, a.picks, a.follow, a.friends, a.drama} {
 		prune(p)
 	}
 	for _, p := range a.tabPages {
@@ -1889,8 +1893,6 @@ func (a *app) setSkipLive(on bool) {
 	if curTouched && len(a.pages) > 0 {
 		a.fill()
 		a.syncLiveRoom(a.cur())
-	} else if orbitTouched && cur != nil && a.isHome(cur) {
-		a.ensureOrbitLoaded()
 	}
 }
 
@@ -1915,9 +1917,6 @@ func (a *app) post(fn func()) {
 
 // more fetches the next page of p's list.
 func (a *app) more(p *page) {
-	if p.from != nil {
-		p = p.from
-	}
 	if p.fetching || p.done || (a.skipsLive(p) && p.emptyBatches >= maxEmptySkipBatches) {
 		return
 	}
@@ -1959,9 +1958,6 @@ func (a *app) more(p *page) {
 				}
 				if v.ID != "" {
 					existing[v.ID] = true
-					if p == a.picks {
-						a.picksIDs.Store(v.ID, struct{}{})
-					}
 				}
 				p.list = append(p.list, &slot{v: v})
 				added++
@@ -1969,7 +1965,6 @@ func (a *app) more(p *page) {
 			if added > 0 {
 				p.emptyBatches = 0
 			}
-			a.onOrbitSourceLoaded(p, added)
 			var c *page
 			if len(a.pages) > 0 {
 				c = a.cur()
@@ -1979,11 +1974,11 @@ func (a *app) more(p *page) {
 				if p.emptyBatches == maxEmptySkipBatches {
 					p.msg = "接连几批都是直播，已先停下。再点一次左侧栏可刷新"
 				}
-				if p.emptyBatches < maxEmptySkipBatches && (c == p || (c != nil && c.from == p) || (c != nil && a.isHome(c) && p == a.orbitSourcePage(a.orbit.source))) {
+				if p.emptyBatches < maxEmptySkipBatches && c == p {
 					a.more(p)
 				}
 			}
-			if c == p || (c != nil && c.from == p) { // a page opened over p while it loaded prepares nothing of p
+			if c == p { // a page opened over p while it loaded prepares nothing of p
 				a.fill()
 			}
 		})
@@ -1997,22 +1992,8 @@ func (a *app) fill() {
 		return
 	}
 	p := a.cur()
-	if f := p.from; f != nil {
-		if f.gen == p.fromGen {
-			if len(p.list) < len(f.list) {
-				p.list = append(p.list, f.list[len(p.list):]...)
-			}
-		} else {
-			p.from, p.done = nil, true
-		}
-	}
 	defer a.preloadNextVideo(p)
 	if !p.plays() { // covers, the grid asking for more as it scrolls; only 精选's first plays
-		if a.isHome(p) {
-			a.ensureOrbitLoaded()
-			a.sync()
-			return
-		}
 		for i, s := range p.list {
 			if i == 0 && p == a.picks && !s.v.IsAlbum() { // a 图文 post's card shows its cover
 				a.prepare(s)
@@ -2727,10 +2708,10 @@ func (a *app) syncAwake() {
 	case a.hgPlaying() && a.hg.player != nil:
 		vp := a.hg.player.pl.vp
 		on, display = vp != nil && vp.Playing(), true
-	case a.biliPlaying() && a.bili.player != nil:
+	case (a.biliPlaying() || a.biliHasVideoInPip()) && a.bili.player != nil:
 		vp := a.bili.player.pl.vp
 		on, display = vp != nil && vp.Playing(), true
-	case a.biliLivePlaying() && a.bili.live != nil:
+	case (a.biliLivePlaying() || a.biliHasLiveInPip()) && a.bili.live != nil:
 		vp := a.bili.live.pl.vp
 		on, display = vp != nil && vp.Playing(), true
 	}
@@ -2814,9 +2795,6 @@ func (a *app) step(d int) {
 		a.slide = &slide{n: a.slides, from: p.list[p.idx].v.Poster, to: p.list[i], dir: d}
 	}
 	p.idx, p.emptyBatches, a.paused = i, 0, false
-	if p.from != nil {
-		p.from.emptyBatches = 0
-	}
 	if prev != nil {
 		a.followSheet(p.list[i], prev)
 		if a.sheet == nil { // a live room, which has no panel
@@ -3004,10 +2982,6 @@ func (a *app) startDouyinServices() {
 		return
 	}
 	a.douyinStarted = true
-	if len(a.pages) > 0 && a.isHome(a.cur()) {
-		a.prefetchOrbitCovers()
-		a.ensureOrbitLoaded()
-	}
 	a.startLogin()
 	go func() {
 		if hot, err := a.c.HotSearch(); err == nil {
@@ -3052,15 +3026,11 @@ func Run() error {
 	activeApp = a
 	a.picks = picksPage(c, "精选", 0)
 	a.tabPages[0] = a.picks
-	a.home = &page{title: "引力场", grid: true}
-	a.orbitPicks = a.orbitPicksPage(c)
-	a.orbit = orbitState{source: orbitPicks}
-	a.loadOrbitCache()
 	a.follow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
 	a.friends = &page{title: "朋友", next: c.FriendFeed(), grid: true, restart: c.FriendFeed}
 	a.live = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
 	a.drama = picksPage(c, "短剧", 300214) // 精选's 小剧场: Douyin's own 短剧 page comes rendered, with no list to read
-	a.pages = []*page{a.home}
+	a.pages = []*page{a.feed}
 	a.img = newImages(a.fetchImage, a.post)
 	a.img.cacheDir = a.coverCacheDir()
 	a.img.releasePixels = true
@@ -3084,6 +3054,7 @@ func Run() error {
 	a.web.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	a.pages = []*page{a.initialPage()}
 	a.openHubLog()
 	os.RemoveAll(a.dir) // leftovers of a crashed run
 	if os.Getenv("DY_LIVE_WRITE") != "" {
@@ -3119,7 +3090,7 @@ func Run() error {
 			TitleBarStyle:        mygo.TitleBarHidden,
 			TitleBarHeight:       topBarHeight,
 			TrafficLightPosition: &mygo.Point{X: 18, Y: 18},
-			BackgroundColor:      onOff(a.orbit.theme == "dark" || a.orbit.theme == "" && mygo.Theme.IsDark(), darkPal.bgHex, lightPal.bgHex),
+			BackgroundColor:      onOff(a.theme == "dark" || a.theme == "" && mygo.Theme.IsDark(), darkPal.bgHex, lightPal.bgHex),
 			Content:              ui.View(a.view),
 		})
 		stopReleases := a.hgWatchReleases()

@@ -39,7 +39,8 @@ type settings struct {
 	SpeedStep      float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
 	Muted          bool     `json:"muted"`
 	AutoUpdate     bool     `json:"autoUpdate"`
-	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
+	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
+	StartPage      string   `json:"startPage,omitempty"` // "" (推荐), "picks", "follow", "friends", "live", "drama"
 	Mode           string   `json:"mode,omitempty"`
 	HGDirect      *bool   `json:"hgDirect,omitempty"`
 	HGSignerURL   string  `json:"hgSignerURL,omitempty"`
@@ -93,6 +94,7 @@ func (s settings) equal(other settings) bool {
 		s.Muted == other.Muted &&
 		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
+		s.StartPage == other.StartPage &&
 		s.Mode == other.Mode &&
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
@@ -144,7 +146,8 @@ func (a *app) loadSettings(file string) {
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
 	a.setDanmakuBlock(s.DanmakuBlock)
-	a.orbit.theme = s.Theme
+	a.theme = s.Theme
+	a.startPage = parseStartPage(s.StartPage)
 	a.mode = parseAppMode(s.Mode)
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
@@ -201,7 +204,8 @@ func (a *app) current() settings {
 		SpeedStep:      a.playSpeedStep(),
 		Muted:          a.muted,
 		AutoUpdate:     a.upd.auto,
-		Theme:          a.orbit.theme,
+		Theme:          a.theme,
+		StartPage:      a.startPage,
 		Mode:           a.mode.String(),
 		HGDirect:       &hgDirect,
 		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
@@ -238,6 +242,39 @@ func (a *app) saveSettings() {
 
 // qualityChoices are the settings dialog's definitions, Douyin's pick first.
 var qualityChoices = []string{"智能", "4K", "2K", "1080P", "720P", "540P"}
+
+type startPageSpec struct {
+	key   string
+	label string
+}
+
+// douyinStartPages lists the selectable opening pages for Douyin mode.
+// The empty key defaults to 推荐, which immediately plays the first video.
+var douyinStartPages = []startPageSpec{
+	{key: "", label: "推荐"},
+	{key: "picks", label: "精选"},
+	{key: "follow", label: "关注"},
+	{key: "friends", label: "朋友"},
+	{key: "live", label: "直播"},
+	{key: "drama", label: "短剧"},
+}
+
+func parseStartPage(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "picks":
+		return "picks"
+	case "follow":
+		return "follow"
+	case "friends":
+		return "friends"
+	case "live":
+		return "live"
+	case "drama":
+		return "drama"
+	default:
+		return ""
+	}
+}
 
 // settingsPage is a page of the settings, which the dialog's side lists.
 type settingsPage int
@@ -388,6 +425,19 @@ func (a *app) settingsBody(c *ui.Context) {
 			q = "智能"
 		}
 		group("", func() {
+			row("启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", func() {
+				labels := make([]string, len(douyinStartPages))
+				label := douyinStartPages[0].label
+				for i, sp := range douyinStartPages {
+					labels[i] = sp.label
+					if sp.key == a.startPage {
+						label = sp.label
+					}
+				}
+				if ui.Select(c.Key("startPage"), &label, labels).Width(120).Label("启动默认页选择").Changed() {
+					a.startPage = douyinStartPages[slices.Index(labels, label)].key
+				}
+			})
 			row("连播", "播完自动下一个", func() { ui.Switch(c.Key("autoNext"), &a.autoNext).Label("连播开关") })
 			row("跳过直播", "推荐、关注等视频流自动跳过直播间（「直播」页不受影响）", func() {
 				on := a.skipLive

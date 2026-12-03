@@ -89,6 +89,7 @@ func (w *web) open(url string) error {
 		return err
 	}
 	v.Page().SetAudioMuted(true)
+	w.a.attachWebContextMenu(v.Page())
 	w.v = v
 	w.signOnly = false
 	return nil

@@ -1188,16 +1188,14 @@ func TestMine(t *testing.T) {
 	}
 }
 
-// Each root comes back as it was left: a video played from 引力场, a page
+// Each root comes back as it was left: a video played from 精选, a page
 // opened over 精选. Pressed with pages over it, a root shows itself.
 func TestRootsKeepWhatWasOpen(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, me: dy.User{ID: "me", Name: "我自己"}})
 	for i, s := range a.picks.list {
 		s.v.ID, s.v.Desc = fmt.Sprint("p", i), fmt.Sprint("精选视频", i)
 	}
-	a.home = &page{title: "引力场", grid: true}
-	a.orbit.source = orbitPicks
-	a.pages = []*page{a.home}
+	a.pages = []*page{a.picks}
 	a.mine = map[string]*page{}
 	for _, n := range mineTabs {
 		a.mine[n] = stub(n, 1)
@@ -1219,20 +1217,20 @@ func TestRootsKeepWhatWasOpen(t *testing.T) {
 		return ""
 	}
 
-	click("精选视频2")
+	a.play(a.picks, 2)
+	tt.Frame()
 	click("我的")
-	click("引力场")
+	click("精选")
 	if playing() != "p2" {
-		t.Fatalf("引力场 again: %q playing, %d pages", playing(), len(a.pages))
+		t.Fatalf("精选 again: %q playing, %d pages", playing(), len(a.pages))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if a.cur() != a.home {
-		t.Fatal("Escape did not go back to 引力场")
+	if a.cur() != a.picks || a.picks.playing {
+		t.Fatal("Escape did not go back to 精选 grid")
 	}
 
 	author := stub("作者", 1)
-	a.root(a.picks) // 引力场's own 精选 pill would take the click
 	a.open(author)
 	click("我的")
 	click("精选")

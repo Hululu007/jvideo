@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <clipPath id="sqClip">
+      <rect x="0" y="0" width="1024" height="1024" rx="236" />
+    </clipPath>
+    <linearGradient id="bgGrad" x1="0.16" y1="0" x2="0.84" y2="1">
+      <stop offset="0%" stop-color="#FDFBF7" />
+      <stop offset="52%" stop-color="#F4F0E8" />
+      <stop offset="100%" stop-color="#E6DFD2" />
+    </linearGradient>
+    <radialGradient id="topGlow" cx="0.5" cy="0.14" r="0.62">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="fruitGrad" x1="0.2" y1="0.06" x2="0.82" y2="0.96">
+      <stop offset="0%" stop-color="#FF6B47" />
+      <stop offset="48%" stop-color="#F0412B" />
+      <stop offset="100%" stop-color="#C8281E" />
+    </linearGradient>
+    <linearGradient id="leafLeft" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3E4B45" />
+      <stop offset="100%" stop-color="#1E2421" />
+    </linearGradient>
+    <linearGradient id="leafRight" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1B211E" />
+      <stop offset="100%" stop-color="#394840" />
+    </linearGradient>
+    <linearGradient id="rimStroke" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#211D19" stop-opacity="0.18" />
+    </linearGradient>
+    <filter id="fruitDrop" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="22" stdDeviation="24" flood-color="#C8281E" flood-opacity="0.26" />
+    </filter>
+  </defs>
+  <g clip-path="url(#sqClip)">
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#bgGrad)" />
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#topGlow)" />
+
+    <!-- 舒展黛墨双叶 -->
+    <path d="M 500 326 C 428 290, 368 232, 344 176 C 414 182, 476 232, 504 316 Z" fill="url(#leafLeft)" />
+    <path d="M 510 326 C 546 218, 624 164, 706 156 C 686 244, 616 306, 514 330 Z" fill="url(#leafRight)" />
+
+    <!-- 丝缎红果主身 -->
+    <g filter="url(#fruitDrop)">
+      <path d="M 512 322 C 668 322, 792 434, 792 588 C 792 746, 668 866, 512 866 C 356 866, 232 746, 232 588 C 232 434, 356 322, 512 322 Z" fill="url(#fruitGrad)" />
+      <!-- 顶部柔和丝绸高光弧 -->
+      <ellipse cx="448" cy="436" rx="134" ry="62" transform="rotate(-18 448 436)" fill="#FFFFFF" opacity="0.18" />
+    </g>
+
+    <!-- 洁白圆角播放棱 -->
+    <path d="M 454 504 C 454 486, 474 475, 490 484 L 618 558 C 634 567, 634 591, 618 600 L 490 674 C 474 683, 454 672, 454 654 Z" fill="#FFFDF9" />
+  </g>
+  <rect x="5" y="5" width="1014" height="1014" rx="231" fill="none" stroke="url(#rimStroke)" stroke-width="10" />
+</svg>

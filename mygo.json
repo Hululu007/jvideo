@@ -2,5 +2,9 @@
   "name": "Jvideo",
   "identifier": "dev.deepfry.jvideo",
   "version": "0.1.0",
-  "out": "build.noindex"
+  "out": "build.noindex",
+  "i18n": {
+    "dir": "locales",
+    "source": "zh-Hans"
+  }
 }

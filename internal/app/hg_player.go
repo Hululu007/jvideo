@@ -1564,6 +1564,8 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			picture.Cursor(ui.CursorNone)
 		}
 
+		a.contextMenu(picture, func(m *ui.Menu) { a.hgStageContextMenu(m, hp) })
+
 		picture.Children(func() {
 			if hp.pl.vp != nil {
 				a.mainVideo.video(c, hp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)

@@ -15,7 +15,7 @@ import (
 	"douyin/internal/media"
 )
 
-// tray.png is logo.png at 32 pixels, the size a tray icon is drawn at.
+// tray.png is the Jvideo app icon at 32 pixels, the size a tray icon is drawn at.
 //
 //go:embed tray.png
 var trayPNG []byte
@@ -226,12 +226,12 @@ func (a *app) pausePlayback() {
 		if hp := a.hg.player; hp != nil && !hp.paused && !hp.finished {
 			a.hgTogglePlay()
 		}
-	case a.biliPlaying():
-		if bp := a.bili.player; bp != nil && !bp.paused && !bp.finished {
+	case a.mode == modeBili && a.bili != nil && a.bili.player != nil:
+		if bp := a.bili.player; !bp.paused && !bp.finished {
 			a.biliTogglePlay()
 		}
-	case a.biliLivePlaying():
-		if lp := a.bili.live; lp != nil && !lp.paused {
+	case a.mode == modeBili && a.bili != nil && a.bili.live != nil:
+		if lp := a.bili.live; !lp.paused {
 			a.biliToggleLivePlay()
 		}
 	}
@@ -258,7 +258,7 @@ func (a *app) releaseAllDouyinSlots() {
 	for _, p := range a.pages {
 		releasePage(p)
 	}
-	for _, p := range []*page{a.feed, a.picks, a.home, a.orbitPicks, a.follow, a.friends, a.live, a.drama} {
+	for _, p := range []*page{a.feed, a.picks, a.follow, a.friends, a.live, a.drama} {
 		releasePage(p)
 	}
 	for _, p := range a.tabPages {
@@ -325,7 +325,6 @@ func (a *app) hibernateForTray() {
 	}
 	a.brandMenuOpen = false
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
-	a.orbit.hotOpen = false
 	a.loginOpen = false
 
 	// Release Douyin decoders, preloads, live chat/WebView, and live photo clips.

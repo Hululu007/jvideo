@@ -131,8 +131,20 @@ func (a *app) biliOpenPGCAt(seasonID, epID int64, title, cover string, resume ti
 		return
 	}
 	b := a.ensureBili()
+	if a.pipOn && b.player != nil && (b.player.pgc != nil || b.player.pgcSeasonID > 0) && resume == 0 {
+		sameSeason := seasonID > 0 && (b.player.pgcSeasonID == seasonID || (b.player.pgc != nil && b.player.pgc.SeasonID == seasonID))
+		curEP, hasEP := b.player.currentPGCEpisode()
+		sameEP := epID == 0 || (hasEP && curEP.EPID == epID) || b.player.pgcWantEPID == epID
+		if (sameSeason && sameEP) || (seasonID == 0 && epID > 0 && sameEP) {
+			a.biliRestoreFromPip()
+			return
+		}
+	}
 	a.biliStopPlayer()
 	a.biliStopLive()
+	if a.pipOn {
+		a.setPip(false)
+	}
 
 	v := bili.Video{
 		BVID:  fmt.Sprintf("ss%d", seasonID),

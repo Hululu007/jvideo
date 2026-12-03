@@ -360,8 +360,10 @@ func (a *app) biliSelectRoot(root biliRootKind) {
 		return
 	}
 	if len(b.stack) > 0 {
-		a.biliStopPlayer()
-		a.biliStopLive()
+		if !a.pipOn {
+			a.biliStopPlayer()
+			a.biliStopLive()
+		}
 		b.stack = nil
 	}
 	if b.root == root {
@@ -403,8 +405,10 @@ func (a *app) biliOpenMineTab(tab int) {
 	}
 	sameTab := len(b.stack) == 0 && b.root == biliRootMine && b.mine.tab == tab
 	if len(b.stack) > 0 {
-		a.biliStopPlayer()
-		a.biliStopLive()
+		if !a.pipOn {
+			a.biliStopPlayer()
+			a.biliStopLive()
+		}
 		b.stack = nil
 	}
 	b.root = biliRootMine
@@ -777,8 +781,10 @@ func (a *app) biliSearch(raw string) {
 	}
 
 	if top := b.top(); top != nil && (top.kind == biliPagePlayer || top.kind == biliPageLive) {
-		a.biliStopPlayer()
-		a.biliStopLive()
+		if !a.pipOn {
+			a.biliStopPlayer()
+			a.biliStopLive()
+		}
 		b.stack = b.stack[:len(b.stack)-1]
 	}
 	if top := b.top(); top != nil && top.kind == biliPageSearch {
@@ -814,8 +820,10 @@ func (a *app) biliSearchWord(q string) {
 	if b == nil || strings.TrimSpace(q) == "" {
 		return
 	}
-	a.biliHidePlayer()
-	a.biliStopLive()
+	if !a.pipOn {
+		a.biliHidePlayer()
+		a.biliStopLive()
+	}
 	a.biliPushSearch(b, strings.TrimSpace(q))
 }
 
@@ -1005,10 +1013,12 @@ func (a *app) biliPop() {
 		return
 	}
 	top := b.stack[len(b.stack)-1]
-	if top.kind == biliPagePlayer {
-		a.biliStopPlayer()
-	} else if top.kind == biliPageLive {
-		a.biliStopLive()
+	if !a.pipOn {
+		if top.kind == biliPagePlayer {
+			a.biliStopPlayer()
+		} else if top.kind == biliPageLive {
+			a.biliStopLive()
+		}
 	}
 	b.stack = b.stack[:len(b.stack)-1]
 	a.biliEnsureActiveLoaded()

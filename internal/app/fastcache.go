@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"douyin/internal/dy"
 	"douyin/internal/hg"
 )
 
@@ -19,26 +18,13 @@ const (
 	fastCacheTTL        = 24 * time.Hour
 	coverCacheMaxFiles  = 96
 	coverCachePruneStep = 24
-	orbitCacheMaxItems  = orbitRing
 	hgCacheMaxItems     = 16
 )
-
-type orbitSnapshot struct {
-	SavedAt time.Time  `json:"savedAt"`
-	Videos  []dy.Video `json:"videos"`
-}
 
 type hgDiscoverSnapshot struct {
 	SavedAt time.Time   `json:"savedAt"`
 	Channel string      `json:"channel"`
 	Items   []hg.Series `json:"items"`
-}
-
-func (a *app) orbitCachePath() string {
-	if a.cacheDir == "" {
-		return ""
-	}
-	return filepath.Join(a.cacheDir, "orbit-picks.json")
 }
 
 func (a *app) hgDiscoverCachePath(channel string) string {
@@ -62,64 +48,6 @@ func (a *app) coverCacheDir() string {
 		return ""
 	}
 	return filepath.Join(a.cacheDir, "covers")
-}
-
-// loadOrbitCache seeds 引力场's 精选 ring from the last session's unseen videos
-// so the opening frame renders immediately while a fresh batch fetches in parallel.
-func (a *app) loadOrbitCache() {
-	path := a.orbitCachePath()
-	if path == "" || a.orbitPicks == nil || len(a.orbitPicks.list) > 0 {
-		return
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var snap orbitSnapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return
-	}
-	if len(snap.Videos) == 0 || snap.SavedAt.IsZero() || time.Since(snap.SavedAt) > fastCacheTTL {
-		return
-	}
-	n := min(len(snap.Videos), orbitCacheMaxItems)
-	for _, v := range snap.Videos[:n] {
-		if v.Live != nil {
-			continue
-		}
-		a.orbitPicks.list = append(a.orbitPicks.list, &slot{v: v, cached: true})
-	}
-}
-
-// saveOrbitCache persists the next unseen ring of 引力场 精选 so the next
-// launch opens immediately on fresh, unseen covers.
-func (a *app) saveOrbitCache() {
-	path := a.orbitCachePath()
-	if path == "" || a.orbitPicks == nil || len(a.orbitPicks.list) == 0 {
-		return
-	}
-	start := a.orbit.offset + orbitRing
-	if start >= len(a.orbitPicks.list) {
-		start = a.orbit.offset
-	}
-	if start >= len(a.orbitPicks.list) {
-		start = 0
-	}
-	var vs []dy.Video
-	for _, s := range a.orbitPicks.list[start:] {
-		if s.v.Live != nil {
-			continue
-		}
-		vs = append(vs, s.v)
-		if len(vs) >= orbitCacheMaxItems {
-			break
-		}
-	}
-	if len(vs) == 0 {
-		return
-	}
-	snap := orbitSnapshot{SavedAt: time.Now(), Videos: vs}
-	go writeJSONAtomic(path, snap)
 }
 
 // loadHGDiscoverCache seeds a MyHongguo discover channel from disk so the

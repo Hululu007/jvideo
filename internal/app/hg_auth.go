@@ -163,7 +163,7 @@ func hgCloudSummary(au *hgAuth) string {
 // hgAccountSettingsRow is the 红果账号 row of the settings.
 func (a *app) hgAccountSettingsRow(c *ui.Context, row func(label, note string, control func())) {
 	if a.hg == nil {
-		row("红果账号", "进入 MyHongguo 后可扫码登录", func() {})
+		row("红果账号", "进入红果短剧后可扫码登录", func() {})
 		return
 	}
 	if a.hgAccount() == nil {
