@@ -92,11 +92,13 @@ type proxyRoute struct {
 
 	// Optional one-shot cached playlist from preflight probe so the first
 	// Media Foundation request does not fetch the .m3u8 a second time.
-	mu         sync.Mutex
-	hevcRemux  *tsFMP4Plan
-	cachedBody []byte
-	cachedType string
-	cachedAt   time.Time
+	mu              sync.Mutex
+	hevcRemux       *tsFMP4Plan
+	cachedBody      []byte
+	cachedType      string
+	cachedAt        time.Time
+	allowedURLs     map[string]struct{}
+	allowedURLOrder []string
 
 	// Optional cached head bytes from VOD preflight so HEAD and initial Range
 	// reads respond immediately from RAM instead of paying another network RTT.
@@ -111,6 +113,42 @@ type proxyRoute struct {
 	// It waits as long as the route lives: a preloaded video's turn may come
 	// minutes later. Guarded by mu; whoever takes it closes it.
 	headRest io.ReadCloser
+}
+
+const maxAllowedSubURLs = 4096
+
+func (r *proxyRoute) allowURL(raw string) {
+	if raw == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.allowedURLs == nil {
+		r.allowedURLs = make(map[string]struct{})
+	}
+	if _, ok := r.allowedURLs[raw]; ok {
+		return
+	}
+	if len(r.allowedURLOrder) >= maxAllowedSubURLs {
+		evict := r.allowedURLOrder[0]
+		r.allowedURLOrder = r.allowedURLOrder[1:]
+		delete(r.allowedURLs, evict)
+	}
+	r.allowedURLOrder = append(r.allowedURLOrder, raw)
+	r.allowedURLs[raw] = struct{}{}
+}
+
+func (r *proxyRoute) isAllowedSubURL(raw string) bool {
+	if raw == "" {
+		return false
+	}
+	if raw == r.source {
+		return true
+	}
+	r.mu.Lock()
+	_, ok := r.allowedURLs[raw]
+	r.mu.Unlock()
+	return ok
 }
 
 func (r *proxyRoute) takeHeadRest() io.ReadCloser {
@@ -285,7 +323,11 @@ func (p *streamProxy) ensureStarted() error {
 			return
 		}
 		p.addr = ln.Addr().String()
-		srv := &http.Server{Handler: p}
+		srv := &http.Server{
+			Handler:           p,
+			ReadHeaderTimeout: 10 * time.Second,
+			IdleTimeout:       60 * time.Second,
+		}
 		go func() { _ = srv.Serve(ln) }()
 	})
 	return p.err
@@ -816,6 +858,10 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		target = string(raw)
+		if !route.isAllowedSubURL(target) {
+			http.Error(w, "forbidden target", http.StatusForbidden)
+			return
+		}
 	}
 
 	u, err := url.Parse(target)
@@ -1256,15 +1302,27 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 		upReq.Header.Set(k, v)
 	}
 	upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, end))
+	if route.headETag != "" && !strings.HasPrefix(route.headETag, "W/") {
+		upReq.Header.Set("If-Range", route.headETag)
+	}
 	resp, err := fetch(route.client, upReq)
 	if err != nil {
 		return true
 	}
 	defer resp.Body.Close()
 	tailFirst = time.Since(t0)
+	if respETag := resp.Header.Get("ETag"); route.headETag != "" && respETag != "" && respETag != route.headETag {
+		return true
+	}
 	if resp.StatusCode == http.StatusPartialContent {
+		if !validTailContentRange(resp.Header.Get("Content-Range"), pos, route.headTotal) {
+			return true
+		}
 		fromFallback, _ = io.CopyN(out, resp.Body, end-pos+1)
 	} else if resp.StatusCode == http.StatusOK {
+		if resp.ContentLength >= 0 && route.headTotal > 0 && resp.ContentLength != route.headTotal {
+			return true
+		}
 		if _, err := io.CopyN(io.Discard, resp.Body, pos); err == nil {
 			fromFallback, _ = io.CopyN(out, resp.Body, end-pos+1)
 		}
@@ -1272,7 +1330,43 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 	return true
 }
 
+func validTailContentRange(cr string, wantStart, wantTotal int64) bool {
+	cr = strings.TrimSpace(cr)
+	if !strings.HasPrefix(cr, "bytes ") {
+		return false
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(cr, "bytes "))
+	rangePart, totalPart, ok := strings.Cut(spec, "/")
+	if !ok {
+		return false
+	}
+	startStr, endStr, ok := strings.Cut(rangePart, "-")
+	if !ok {
+		return false
+	}
+	first, err1 := strconv.ParseInt(strings.TrimSpace(startStr), 10, 64)
+	last, err2 := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	if err1 != nil || err2 != nil || first != wantStart || last < first {
+		return false
+	}
+	totalPart = strings.TrimSpace(totalPart)
+	if totalPart != "*" {
+		total, err := strconv.ParseInt(totalPart, 10, 64)
+		if err != nil || total <= 0 {
+			return false
+		}
+		if wantTotal > 0 && total != wantTotal {
+			return false
+		}
+	}
+	return true
+}
+
 func rewriteM3U8(body string, base *url.URL, proxyAddr, token string) string {
+	return rewriteM3U8WithAllow(body, base, proxyAddr, token, nil)
+}
+
+func rewriteM3U8WithAllow(body string, base *url.URL, proxyAddr, token string, allow func(string)) string {
 	rewriteURL := func(raw string) string {
 		ref, err := url.Parse(strings.TrimSpace(raw))
 		if err != nil {
@@ -1282,8 +1376,12 @@ func rewriteM3U8(body string, base *url.URL, proxyAddr, token string) string {
 		if abs.Scheme != "http" && abs.Scheme != "https" {
 			return raw
 		}
-		ext := urlExt(abs.String(), ".ts")
-		enc := base64.RawURLEncoding.EncodeToString([]byte(abs.String()))
+		absStr := abs.String()
+		if allow != nil {
+			allow(absStr)
+		}
+		ext := urlExt(absStr, ".ts")
+		enc := base64.RawURLEncoding.EncodeToString([]byte(absStr))
 		return fmt.Sprintf("http://%s/s/%s/seg%s?u=%s", proxyAddr, token, ext, enc)
 	}
 
