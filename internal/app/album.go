@@ -620,6 +620,9 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 			if fits(39) && iconButton(c.Key("photo-full"), iconZoomIn, 17, white, "查看原图").Clicked() {
 				a.openPhotoViewer(s)
 			}
+			if fits(39) {
+				a.saveButton(c, s)
+			}
 			if fits(39) && iconButton(c.Key("pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 				a.setPip(!a.pipOn)
 			}
