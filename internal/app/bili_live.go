@@ -870,6 +870,8 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		}
 		alpha := box.AnimateTo("bili-live-ctrl-alpha", onOff(wantControls, float32(1), float32(0)), ui.Animation{Duration: 200 * time.Millisecond})
 
+		a.contextMenu(picture, func(m *ui.Menu) { a.biliLiveStageContextMenu(m, lp) })
+
 		picture.Children(func() {
 			if lp.pl.vp != nil {
 				a.mainVideo.video(c, lp.pl.vp, true, ui.Element{}, radius).Fill().Fit(ui.Contain)

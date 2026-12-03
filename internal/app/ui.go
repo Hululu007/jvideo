@@ -94,6 +94,8 @@ func (a *app) view(c *ui.Context) {
 	t.Selection = pal.accent.Alpha(0.35)
 	t.Font = appFont
 	c.SetTheme(&t)
+	c.SetMenuPresentation(ui.PopoverMenus)
+	mt := a.menuTheme(t)
 	defer a.img.sweep()
 	defer a.photos.sweep()
 	defer a.saveSettings()
@@ -140,19 +142,20 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1) }) // ⌘+ where + takes Shift
 	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1) })
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
-	root := ui.Box(c).Fill()
-	shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.dialogOpen || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
-	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
-		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
-		// around everything it comes before a button the pointer focused,
-		// which would take Space as a click; on the window, as nothing has
-		// the focus.
-		for _, k := range a.bound(actPlayPause).combos {
-			root.OnShortcut(k.mods, k.key, toggle)
-			c.OnShortcut(k.mods, k.key, toggle)
+	ui.Themed(c, &mt).Background(ui.Transparent).Fill().Children(func() {
+		root := ui.Box(c).Fill()
+		shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.dialogOpen || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
+			// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
+			// around everything it comes before a button the pointer focused,
+			// which would take Space as a click; on the window, as nothing has
+			// the focus.
+			for _, k := range a.bound(actPlayPause).combos {
+				root.OnShortcut(k.mods, k.key, toggle)
+				c.OnWindowShortcut(k.mods, k.key, toggle)
+			}
 		}
-	}
-	root.Children(func() {
+		root.Children(func() {
 		if a.mode == modeHongguo {
 			a.hgView(c)
 			return
@@ -249,8 +252,9 @@ func (a *app) view(c *ui.Context) {
 		a.biliAccountDialog(c)
 		a.biliFavDialog(c)
 	}
-	a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
-	a.indicatorElsewhere(c)
+		a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
+		a.indicatorElsewhere(c)
+	})
 	a.settleSpeed(c)
 	if a.toast != "" {
 		c.Toast(a.toast)
@@ -973,6 +977,8 @@ func (a *app) stage(c *ui.Context, p *page) {
 			box.Cursor(ui.CursorNone)
 			picture.Cursor(ui.CursorNone)
 		}
+
+		a.contextMenu(picture, func(m *ui.Menu) { a.stageContextMenu(m, p, s) })
 
 		picture.Children(func() {
 			if s.opened() && a.listen { // 听抖音: the sound goes on, the picture gives way to the cover

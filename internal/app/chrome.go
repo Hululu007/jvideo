@@ -51,7 +51,7 @@ func (a *app) pinButton(c *ui.Context) ui.Element {
 		bg = ui.RGBA(128, 128, 128, 0.2)
 	}
 	b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 120 * time.Millisecond}))
-	b.ContextMenu(func(m *ui.Menu) { // 透明度 at a click, the keys' steps (#15)
+	a.contextMenu(b, func(m *ui.Menu) { // 透明度 at a click, the keys' steps (#15)
 		for _, v := range seeThroughSteps {
 			if m.Item(seeThroughLabel(v)).Radio(a.seeThrough == v).Chosen() {
 				a.pickSeeThrough(v)

@@ -1574,6 +1574,8 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			picture.Cursor(ui.CursorNone)
 		}
 
+		a.contextMenu(picture, func(m *ui.Menu) { a.biliStageContextMenu(m, bp) })
+
 		picture.Children(func() {
 			if bp.pl.vp != nil {
 				a.mainVideo.video(c, bp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
