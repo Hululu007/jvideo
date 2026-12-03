@@ -44,6 +44,29 @@ var (
 	errQRRedirect            = errors.New("扫码登录的授权地址无效")
 )
 
+type transientError struct{ err error }
+
+func (e transientError) Error() string { return e.err.Error() }
+func (e transientError) Unwrap() error { return e.err }
+
+// IsTransientQRError reports whether err came from a temporary network or
+// gateway failure during QR polling rather than a rejected login or captcha.
+func IsTransientQRError(err error) bool {
+	var te transientError
+	return errors.As(err, &te)
+}
+
+// HasAuthSession reports whether cookies contain at least one valid Hongguo
+// passport session cookie.
+func HasAuthSession(cookies map[string]string) bool {
+	for _, name := range sessionCookieNames {
+		if validHeaderToken(cookies[name]) {
+			return true
+		}
+	}
+	return false
+}
+
 // passportTrustedHosts are the only hosts a confirmed QR login may redirect to.
 var passportTrustedHosts = map[string]bool{
 	"hongguoduanju.com":     true,
@@ -433,6 +456,67 @@ func (s *AccountService) QRComplete(ctx context.Context, attemptID string) (Acco
 	return acc, nil
 }
 
+// LoginWithCookies verifies a session obtained from the official Hongguo web
+// login (SMS verification code, QR scan, or Douyin OAuth) against the app API
+// and saves it on success.
+func (s *AccountService) LoginWithCookies(ctx context.Context, cookies map[string]string, token string) (Account, error) {
+	if s.sessionPath == "" {
+		return Account{}, ErrNoProfileDir
+	}
+	cand, err := buildAccountSession(cookies, token)
+	if err != nil {
+		return Account{}, err
+	}
+	s.mu.Lock()
+	gen := s.gen
+	s.mu.Unlock()
+	acc, err := s.fetchProfile(ctx, cand)
+	if err != nil {
+		return Account{}, err
+	}
+	cand.Account = acc
+	cand.SavedAt = s.now().Unix()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen != gen {
+		return Account{}, errors.New("账号状态已变化，已取消这次登录")
+	}
+	if err := writeSessionFile(s.sessionPath, cand); err != nil {
+		return Account{}, fmt.Errorf("保存红果登录状态失败：%w", err)
+	}
+	s.session = cand
+	s.gen++
+	s.cooldownUntil = time.Time{}
+	return acc, nil
+}
+
+// buildAccountSession keeps only allowlisted auth cookies and a valid token.
+func buildAccountSession(raw map[string]string, token string) (*accountSession, error) {
+	if !validHeaderToken(token) {
+		token = ""
+	}
+	cookies := map[string]string{}
+	for name, val := range raw {
+		if authCookieNames[name] && val != "" && validHeaderToken(val) {
+			cookies[name] = val
+		}
+	}
+	hasSession := slices.ContainsFunc(sessionCookieNames, func(n string) bool { return cookies[n] != "" })
+	if token == "" && !hasSession {
+		return nil, errors.New("官网尚未下发登录态，请重新完成登录")
+	}
+	names := make([]string, 0, len(cookies))
+	for n := range cookies {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	parts := make([]string, len(names))
+	for i, n := range names {
+		parts[i] = n + "=" + cookies[n]
+	}
+	return &accountSession{Cookie: strings.Join(parts, "; "), Token: token}, nil
+}
+
 // collectCredentials follows the confirmation redirect inside the allowlist
 // and keeps only the auth cookies and x-tt-token it hands out.
 func (s *AccountService) collectCredentials(ctx context.Context, attempt *qrAttempt, redirect string) (*accountSession, error) {
@@ -489,20 +573,11 @@ func (s *AccountService) collectCredentials(ctx context.Context, attempt *qrAtte
 			}
 		}
 	}
-	hasSession := slices.ContainsFunc(sessionCookieNames, func(n string) bool { return cookies[n] != "" })
-	if token == "" && !hasSession {
+	sess, err := buildAccountSession(cookies, token)
+	if err != nil {
 		return nil, errors.New("官网尚未下发登录态，请在手机上重新确认登录")
 	}
-	names := make([]string, 0, len(cookies))
-	for n := range cookies {
-		names = append(names, n)
-	}
-	sort.Strings(names)
-	parts := make([]string, len(names))
-	for i, n := range names {
-		parts[i] = n + "=" + cookies[n]
-	}
-	return &accountSession{Cookie: strings.Join(parts, "; "), Token: token}, nil
+	return sess, nil
 }
 
 func (s *AccountService) trustedRedirect(from *url.URL, raw string) (*url.URL, error) {
@@ -559,12 +634,12 @@ func (s *AccountService) passportGET(ctx context.Context, attempt *qrAttempt, pa
 	resp, err := attempt.client.Do(req)
 	if err != nil {
 		// The error text would carry the polling token in its URL.
-		return nil, errors.New("暂时无法连接红果扫码登录服务，请稍后重试")
+		return nil, transientError{errors.New("暂时无法连接红果扫码登录服务，请稍后重试")}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxPassportBytes+1))
 	if err != nil || resp.StatusCode != http.StatusOK || len(body) > maxPassportBytes {
-		return nil, errors.New("暂时无法连接红果扫码登录服务，请稍后重试")
+		return nil, transientError{errors.New("暂时无法连接红果扫码登录服务，请稍后重试")}
 	}
 	obj, err := decodeJSONObject(body)
 	if err != nil {
@@ -575,7 +650,7 @@ func (s *AccountService) passportGET(ctx context.Context, attempt *qrAttempt, pa
 		return nil, errors.New("扫码登录服务返回异常，请刷新二维码")
 	}
 	if c, ok := data["captcha"]; ok && c != nil && c != "" && c != false {
-		return nil, errors.New("官网要求额外安全验证，请稍后刷新二维码")
+		return nil, errors.New("官网要求额外安全验证，请改用短信/网页登录")
 	}
 	code := jsonInt(data, "error_code")
 	if code == 0 {

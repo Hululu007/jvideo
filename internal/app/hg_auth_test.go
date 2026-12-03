@@ -21,9 +21,13 @@ type fakeHGAccount struct {
 	mu        sync.Mutex
 	loggedIn  bool
 	account   hg.Account
-	polls     []hg.QRPollResult
-	cancelled []string
-	logouts   int
+	polls       []hg.QRPollResult
+	pollErr     error
+	cancelled   []string
+	logouts     int
+	cookieCalls int
+	cookieErr   error
+	cookieAcc   hg.Account
 
 	hist      []hg.CloudProgress
 	singleErr error // book_type=4 history fails
@@ -69,6 +73,11 @@ func (f *fakeHGAccount) QRGenerate(context.Context) (hg.QRCode, error) {
 func (f *fakeHGAccount) QRPoll(context.Context, string) (hg.QRPollResult, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.pollErr != nil {
+		err := f.pollErr
+		f.pollErr = nil
+		return hg.QRPollResult{}, err
+	}
 	if len(f.polls) == 0 {
 		return hg.QRPollResult{Status: hg.QRWaiting}, nil
 	}
@@ -82,6 +91,24 @@ func (f *fakeHGAccount) QRComplete(context.Context, string) (hg.Account, error) 
 	f.loggedIn = true
 	f.account = hg.Account{BizUserID: "7001", Name: "追剧达人"}
 	return f.account, nil
+}
+func (f *fakeHGAccount) LoginWithCookies(_ context.Context, cookies map[string]string, _ string) (hg.Account, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cookieCalls++
+	if f.cookieErr != nil {
+		return hg.Account{}, f.cookieErr
+	}
+	if !hg.HasAuthSession(cookies) {
+		return hg.Account{}, errors.New("官网尚未下发登录态，请重新完成登录")
+	}
+	f.loggedIn = true
+	acc := f.cookieAcc
+	if acc.BizUserID == "" {
+		acc = hg.Account{BizUserID: "7002", Name: "短信追剧用户"}
+	}
+	f.account = acc
+	return acc, nil
 }
 func (f *fakeHGAccount) QRCancel(id string) {
 	f.mu.Lock()
@@ -539,5 +566,127 @@ func TestHGFavoriteToggleSyncsAccount(t *testing.T) {
 	}
 	if a.hg.hist.IsFavorited(s.ID) {
 		t.Fatal("local favorite does not follow the user's toggle")
+	}
+}
+
+func TestHGWebSMSLoginSignsIn(t *testing.T) {
+	oldQR, oldWeb := hgQRPollInterval, hgWebPollInterval
+	hgQRPollInterval = 5 * time.Millisecond
+	hgWebPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() {
+		hgQRPollInterval = oldQR
+		hgWebPollInterval = oldWeb
+	})
+
+	acct := &fakeHGAccount{}
+	a, tt := newHGAuthTestApp(t, acct)
+
+	var cmu sync.Mutex
+	cookies := map[string]string{}
+	cleared := false
+	a.hg.auth.webCookies = func() (map[string]string, error) {
+		cmu.Lock()
+		defer cmu.Unlock()
+		out := make(map[string]string, len(cookies))
+		for k, v := range cookies {
+			out[k] = v
+		}
+		return out, nil
+	}
+	a.hg.auth.clearWebState = func() {
+		cmu.Lock()
+		cleared = true
+		cookies = map[string]string{}
+		cmu.Unlock()
+	}
+
+	if err := tt.Click("登录"); err != nil {
+		t.Fatalf("登录 pill: %v", err)
+	}
+	tt.Frame()
+	if err := tt.Click("短信 / 网页登录"); err != nil {
+		t.Fatalf("短信 / 网页登录 button: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.hg.auth.webMode || !tt.HasText("短信 / 网页登录红果短剧") {
+		t.Fatalf("web login mode not open: webMode=%v texts=%q", a.hg.auth.webMode, tt.Texts())
+	}
+	waitUntil(t, a, tt, "stale cookies cleared", func() bool {
+		cmu.Lock()
+		defer cmu.Unlock()
+		return cleared
+	})
+
+	cmu.Lock()
+	cookies["sessionid"] = "sms-session-123"
+	cmu.Unlock()
+
+	waitUntil(t, a, tt, "signed in via web SMS", func() bool { return a.hg.auth.signedIn })
+	tt.Frame()
+	if a.hg.auth.loginOpen || a.hg.auth.webMode || !tt.HasText("已登录红果账号：短信追剧用户") {
+		t.Fatalf("after SMS login: open=%v webMode=%v texts=%q", a.hg.auth.loginOpen, a.hg.auth.webMode, tt.Texts())
+	}
+}
+
+func TestHGWebSMSLoginShowsErrorAndAllowsFreshSession(t *testing.T) {
+	oldWeb := hgWebPollInterval
+	hgWebPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { hgWebPollInterval = oldWeb })
+
+	acct := &fakeHGAccount{cookieErr: hg.ErrAccountNotProvisioned}
+	a, tt := newHGAuthTestApp(t, acct)
+
+	var cmu sync.Mutex
+	cookies := map[string]string{"sessionid": "unprovisioned-sess"}
+	a.hg.auth.webCookies = func() (map[string]string, error) {
+		cmu.Lock()
+		defer cmu.Unlock()
+		out := make(map[string]string, len(cookies))
+		for k, v := range cookies {
+			out[k] = v
+		}
+		return out, nil
+	}
+	// Do not clear so the initial session triggers immediately after start.
+	a.hg.auth.clearWebState = func() {}
+	a.hgOpenWebLogin()
+
+	// Seed a fresh cookie after prevSig is captured.
+	waitUntil(t, a, tt, "web login ready", func() bool { return a.hg.auth.webStatus == "支持手机号短信验证码、红果 App 或抖音扫码登录" })
+	cmu.Lock()
+	cookies["sessionid"] = "unprovisioned-sess-2"
+	cmu.Unlock()
+	waitUntil(t, a, tt, "unprovisioned error shown", func() bool {
+		return a.hg.auth.webErr == hg.ErrAccountNotProvisioned.Error()
+	})
+	time.Sleep(25 * time.Millisecond)
+	acct.mu.Lock()
+	callsAfterFail := acct.cookieCalls
+	acct.cookieErr = nil
+	acct.mu.Unlock()
+	if callsAfterFail != 1 {
+		t.Fatalf("cookieCalls = %d, want 1 (should not spin on same failed session)", callsAfterFail)
+	}
+
+	cmu.Lock()
+	cookies["sessionid"] = "provisioned-sess-3"
+	cmu.Unlock()
+	waitUntil(t, a, tt, "signed in with fresh session", func() bool { return a.hg.auth.signedIn })
+}
+
+func TestHGQRNonTransientErrorSurfaced(t *testing.T) {
+	oldQR := hgQRPollInterval
+	hgQRPollInterval = 5 * time.Millisecond
+	t.Cleanup(func() { hgQRPollInterval = oldQR })
+
+	acct := &fakeHGAccount{pollErr: errors.New("官网要求额外安全验证，请改用短信/网页登录")}
+	a, tt := newHGAuthTestApp(t, acct)
+	a.hgOpenLogin()
+	waitUntil(t, a, tt, "qr error surfaced", func() bool {
+		return a.hg.auth.qrErr == "官网要求额外安全验证，请改用短信/网页登录"
+	})
+	tt.Frame()
+	if !tt.HasText("官网要求额外安全验证，请改用短信/网页登录") {
+		t.Fatalf("QR poll error not visible in UI: %q", tt.Texts())
 	}
 }

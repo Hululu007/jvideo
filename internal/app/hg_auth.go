@@ -41,7 +41,7 @@ func (a *app) hgAccountCapsule(c *ui.Context, nameW float32) {
 	}
 }
 
-// hgLoginDialog is the official QR scan login.
+// hgLoginDialog is the official QR scan and embedded SMS/web login.
 func (a *app) hgLoginDialog(c *ui.Context) {
 	h := a.hg
 	if h == nil || !h.auth.loginOpen {
@@ -50,7 +50,59 @@ func (a *app) hgLoginDialog(c *ui.Context) {
 	au := &h.auth
 	dlg := ui.DialogBase(c.Key("hg-login"), &au.loginOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.56))
-		panel.Width(356).Padding(22, 24).Gap(14).Radius(18).
+		if au.webMode {
+			w, ht := c.Size()
+			panel.Width(min(920, max(560, w-48))).Height(min(640, max(440, ht-48))).
+				Radius(16).Clip().Background(pal.popover).Border(1, pal.popoverBd).
+				Shadow(0, 20, 48, -12, pal.cardShadow).Label("短信 / 网页登录红果短剧")
+			ui.Row(c).FillWidth().Padding(12, 18).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					if hongguoLogo != nil {
+						ui.Image(c, hongguoLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
+					}
+					ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Text(c, "短信 / 网页登录红果短剧").FontSize(14.5).FontWeight(700).TextColor(pal.strong).SingleLine()
+						if au.webErr != "" {
+							ui.Text(c, au.webErr).FontSize(12).FontWeight(500).TextColor(pal.accent).MaxLines(2)
+						} else if au.webStatus != "" {
+							ui.Text(c, au.webStatus).FontSize(12).TextColor(pal.muted).SingleLine()
+						}
+					})
+				})
+				if ui.Button(c.Key("hg-web-reload"), "重新加载").Disabled(au.webVerifying).Clicked() {
+					a.hgStartWebLogin()
+				}
+				if ui.Button(c.Key("hg-web-to-qr"), "切换扫码").Disabled(au.webVerifying).Clicked() {
+					a.hgStartQR()
+				}
+				if iconButton(c.Key("hg-web-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
+					a.hgCloseLogin()
+				}
+			})
+			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+			if au.webView != nil {
+				ui.WebView(c, au.webView).Grow(1)
+			} else {
+				ui.Column(c).Grow(1).FillWidth().Center().Gap(12).Padding(24).Children(func() {
+					if au.webErr != "" {
+						ui.Text(c, au.webErr).FontSize(13).TextColor(pal.accent).TextAlign(ui.Center).MaxLines(4)
+						ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+							if ui.Button(c.Key("hg-web-retry"), "重试").Clicked() {
+								a.hgStartWebLogin()
+							}
+							if ui.Button(c.Key("hg-web-fallback-qr"), "切换扫码登录").Clicked() {
+								a.hgStartQR()
+							}
+						})
+					} else {
+						ui.Spinner(c).TextColor(pal.muted)
+						ui.Text(c, hgFirstNonEmpty(au.webStatus, "正在载入红果官网登录页…")).FontSize(13).TextColor(pal.muted)
+					}
+				})
+			}
+			return
+		}
+		panel.Width(372).Padding(22, 24).Gap(14).Radius(18).
 			AlignItems(ui.Center).Background(pal.popover).Border(1, pal.popoverBd).
 			Shadow(0, 20, 48, -12, pal.cardShadow).Label("扫码登录红果短剧")
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
@@ -100,7 +152,10 @@ func (a *app) hgLoginDialog(c *ui.Context) {
 			}
 			ui.Text(c, au.qrMsg).FontSize(13).FontWeight(onOff(au.qrStatus == hg.QRScanned, 600, 500)).TextColor(col).TextAlign(ui.Center)
 		}
-		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c.Key("hg-qr-sms"), "短信 / 网页登录").Disabled(au.qrStatus == hg.QRConfirmed).Clicked() {
+				a.hgStartWebLogin()
+			}
 			if ui.Button(c.Key("hg-qr-reload"), "刷新二维码").Disabled(au.qrLoading || au.qrStatus == hg.QRConfirmed).Clicked() {
 				a.hgStartQR()
 			}
@@ -163,7 +218,7 @@ func hgCloudSummary(au *hgAuth) string {
 // hgAccountSettingsRow is the 红果账号 row of the settings.
 func (a *app) hgAccountSettingsRow(c *ui.Context, row func(label, note string, control func())) {
 	if a.hg == nil {
-		row("红果账号", "进入红果短剧后可扫码登录", func() {})
+		row("红果账号", "进入红果短剧后可扫码或短信登录", func() {})
 		return
 	}
 	if a.hgAccount() == nil {
@@ -177,10 +232,16 @@ func (a *app) hgAccountSettingsRow(c *ui.Context, row func(label, note string, c
 	}
 	row("红果账号", who, func() {
 		if !au.signedIn {
-			if ui.Button(c.Key("hg-settings-login"), "扫码登录").Clicked() {
-				a.settingsOpen = false
-				a.hgOpenLogin()
-			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if ui.Button(c.Key("hg-settings-sms-login"), "短信登录").Clicked() {
+					a.settingsOpen = false
+					a.hgOpenWebLogin()
+				}
+				if ui.Button(c.Key("hg-settings-login"), "扫码登录").Clicked() {
+					a.settingsOpen = false
+					a.hgOpenLogin()
+				}
+			})
 		} else if ui.Button(c.Key("hg-settings-logout"), "退出登录").Clicked() {
 			a.hgLogout()
 		}

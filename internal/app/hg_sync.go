@@ -7,9 +7,11 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hg"
@@ -20,9 +22,14 @@ const (
 	hgCloudUploadMinDelta = 5 * time.Second
 	hgCloudHistoryPage    = 100
 	hgCloudHistoryCap     = 2000
+	hgWebLoginURL         = "https://hongguoduanju.com/"
+	hgWebCookieDomain     = "hongguoduanju.com"
 )
 
-var hgQRPollInterval = 2 * time.Second
+var (
+	hgQRPollInterval  = 2 * time.Second
+	hgWebPollInterval = 500 * time.Millisecond
+)
 
 // hgAccountAPI is what MyHongguo needs from the signed-in account side;
 // *hg.AccountService implements it.
@@ -35,6 +42,7 @@ type hgAccountAPI interface {
 	QRPoll(ctx context.Context, attemptID string) (hg.QRPollResult, error)
 	QRComplete(ctx context.Context, attemptID string) (hg.Account, error)
 	QRCancel(attemptID string)
+	LoginWithCookies(ctx context.Context, cookies map[string]string, token string) (hg.Account, error)
 	AccountProfile(ctx context.Context) (hg.Account, error)
 	CloudHistory(ctx context.Context, bookType, offset, limit int) (hg.CloudHistoryPage, error)
 	UploadCloudProgress(ctx context.Context, p hg.CloudProgress) error
@@ -63,6 +71,16 @@ type hgAuth struct {
 	qrLoading   bool
 	qrGen       int
 	qrCancel    context.CancelFunc
+
+	webMode       bool
+	webView       *mygo.WebView
+	webStatus     string
+	webErr        string
+	webGen        int
+	webCancel     context.CancelFunc
+	webVerifying  bool
+	webCookies    func() (map[string]string, error)
+	clearWebState func()
 
 	profileLoading bool
 	profileErr     string
@@ -274,8 +292,14 @@ func (a *app) hgLogout() {
 	if h.auth.upCancel != nil {
 		h.auth.upCancel()
 	}
+	clearWeb := h.auth.clearWebState
 	err := h.auth.api.Logout()
 	h.auth = hgAuth{api: h.auth.api, checked: true, gen: h.auth.gen + 1}
+	if clearWeb != nil {
+		go clearWeb()
+	} else if a.win != nil {
+		go clearHGWebCookies()
+	}
 	if err != nil {
 		a.toast = "红果账号退出时没能删除登录文件：" + err.Error()
 		return
@@ -653,6 +677,7 @@ func (a *app) hgStartQR() {
 		return
 	}
 	au := &h.auth
+	a.hgStopWebLogin()
 	a.hgStopQR()
 	ctx, cancel := context.WithCancel(context.Background())
 	au.qrCancel = cancel
@@ -660,7 +685,7 @@ func (a *app) hgStartQR() {
 	gen := au.qrGen
 	au.qrLoading, au.qrErr, au.qrBmp, au.qrStatus = true, "", nil, hg.QRWaiting
 	au.qrMsg = "正在生成登录二维码…"
-	live := func() bool { return a.hg == h && au.qrGen == gen && au.loginOpen }
+	live := func() bool { return a.hg == h && au.qrGen == gen && au.loginOpen && !au.webMode }
 	go func() {
 		gctx, gcancel := context.WithTimeout(ctx, hgRequestTimeout)
 		qr, err := api.QRGenerate(gctx)
@@ -688,6 +713,7 @@ func (a *app) hgStartQR() {
 		}
 		tk := time.NewTicker(hgQRPollInterval)
 		defer tk.Stop()
+		transientFails := 0
 		for {
 			select {
 			case <-ctx.Done():
@@ -702,8 +728,13 @@ func (a *app) hgStartQR() {
 				api.QRCancel(qr.AttemptID)
 				return
 			}
-			if perr != nil && !errors.Is(perr, hg.ErrQRAttemptGone) {
-				continue
+			if perr != nil && hg.IsTransientQRError(perr) {
+				transientFails++
+				if transientFails < 5 {
+					continue
+				}
+			} else {
+				transientFails = 0
 			}
 			refreshed := decodeQRBitmap(res.ImageBytes, nil)
 			var acc hg.Account
@@ -745,7 +776,11 @@ func decodeQRBitmap(img []byte, err error) *ui.Bitmap {
 func (a *app) hgApplyQRPoll(res hg.QRPollResult, perr error, refreshed *ui.Bitmap, acc hg.Account, cerr error) {
 	au := &a.hg.auth
 	if perr != nil {
-		au.qrStatus, au.qrMsg = hg.QRExpired, "二维码已失效，请刷新二维码"
+		if errors.Is(perr, hg.ErrQRAttemptGone) {
+			au.qrStatus, au.qrMsg, au.qrErr = hg.QRExpired, "二维码已失效，请刷新二维码", ""
+		} else {
+			au.qrStatus, au.qrMsg, au.qrErr = hg.QRExpired, "", perr.Error()
+		}
 		return
 	}
 	au.qrStatus = res.Status
@@ -774,6 +809,8 @@ func (a *app) hgApplyQRPoll(res hg.QRPollResult, perr error, refreshed *ui.Bitma
 
 func (a *app) hgOnLoginSuccess(acc hg.Account) {
 	h := a.hg
+	a.hgStopQR()
+	a.hgStopWebLogin()
 	api := h.auth.api
 	h.auth = hgAuth{api: api, checked: true, gen: h.auth.gen + 1, signedIn: true, account: acc}
 	a.toast = "已登录红果账号：" + hgFirstNonEmpty(acc.Name, "红果用户")
@@ -789,6 +826,247 @@ func (a *app) hgOpenLogin() {
 	h.auth.accountOpen = false
 	h.auth.loginOpen = true
 	a.hgStartQR()
+}
+
+// hgOpenWebLogin opens the embedded official Hongguo login page directly (SMS
+// verification code, QR scan, and Douyin OAuth).
+func (a *app) hgOpenWebLogin() {
+	h := a.ensureHG()
+	if a.hgAccount() == nil {
+		a.toast = "红果账号不可用：" + hgFirstNonEmpty(h.err, "没有可写的配置目录")
+		return
+	}
+	h.auth.accountOpen = false
+	h.auth.loginOpen = true
+	a.hgStartWebLogin()
+}
+
+const hgWebAutoOpenLoginJS = `
+if (!location.hostname.endsWith("hongguoduanju.com") || document.readyState !== "complete") return "loading";
+if (document.querySelector('[role="dialog"][aria-label*="登录"], .web-login-mobile-code__mobile-input-wrapper, .web-login-scan-code')) return "dialog";
+if (document.querySelector('.login-user, [aria-label^="已登录"]')) return "signed_in";
+if (!window.__jvHGLoginClicked) {
+	const btns = Array.from(document.querySelectorAll('button, [role="button"]'));
+	const btn = btns.find((b) => {
+		const t = (b.textContent || "").trim();
+		return t === "登录" || t === "登录/注册" || t === "立即登录";
+	});
+	if (btn) {
+		window.__jvHGLoginClicked = true;
+		btn.click();
+		return "clicked";
+	}
+}
+return "ready";
+`
+
+func readHGWebCookies() (map[string]string, error) {
+	list, err := siteCookies(hgWebCookieDomain)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]string, len(list))
+	for _, ck := range list {
+		if ck.Name != "" && ck.Value != "" {
+			if _, dup := out[ck.Name]; !dup {
+				out[ck.Name] = ck.Value
+			}
+		}
+	}
+	return out, nil
+}
+
+func clearHGWebCookies() {
+	if list, err := siteCookies(hgWebCookieDomain); err == nil {
+		for _, ck := range list {
+			_ = mygo.Cookies.Delete(ck)
+		}
+	}
+}
+
+func hgCookieSignature(cookies map[string]string) string {
+	names := make([]string, 0, len(cookies))
+	for name, val := range cookies {
+		if val != "" {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	parts := make([]string, len(names))
+	for i, name := range names {
+		parts[i] = name + "=" + cookies[name]
+	}
+	return strings.Join(parts, ";")
+}
+
+// hgStartWebLogin loads the official Hongguo website in an embedded WebView so
+// users can sign in with SMS verification code (plus ByteDance captcha), QR
+// scan, or Douyin OAuth, then verifies the resulting session cookies against
+// the app account API.
+func (a *app) hgStartWebLogin() {
+	h := a.hg
+	api := a.hgAccount()
+	if h == nil || api == nil {
+		return
+	}
+	au := &h.auth
+	a.hgStopQR()
+	a.hgStopWebLogin()
+	au.webMode = true
+	au.webErr = ""
+	au.webVerifying = false
+	au.webStatus = "正在载入红果官网登录页…"
+	au.webGen++
+	gen := au.webGen
+	ctx, cancel := context.WithCancel(context.Background())
+	au.webCancel = cancel
+
+	readCookies := au.webCookies
+	if readCookies == nil {
+		readCookies = readHGWebCookies
+	}
+	clearCookies := au.clearWebState
+	if clearCookies == nil && a.win != nil {
+		clearCookies = clearHGWebCookies
+	}
+	hasCustomCookies := au.webCookies != nil
+	if a.win == nil && !hasCustomCookies {
+		au.webErr = "窗口尚未就绪，暂时无法打开短信/网页登录"
+		au.webStatus = ""
+		return
+	}
+
+	live := func() bool { return a.hg == h && au.webGen == gen && au.loginOpen && au.webMode }
+	go func() {
+		if clearCookies != nil && !au.signedIn {
+			clearCookies()
+		}
+		var prevSig string
+		if cs, err := readCookies(); err == nil && hg.HasAuthSession(cs) {
+			prevSig = hgCookieSignature(cs)
+		}
+		var openErr error
+		if a.win != nil {
+			a.call(func() {
+				if !live() {
+					return
+				}
+				v, err := a.win.NewWebView(mygo.WebViewOptions{
+					URL:  hgWebLoginURL,
+					Page: mygo.PageOptions{UserAgentSuffix: safariUA},
+				})
+				if err != nil {
+					openErr = err
+					return
+				}
+				v.Page().SetAudioMuted(true)
+				a.attachWebContextMenu(v.Page())
+				au.webView = v
+				au.webStatus = "支持手机号短信验证码、红果 App 或抖音扫码登录"
+			})
+		} else {
+			a.post(func() {
+				if live() {
+					au.webStatus = "支持手机号短信验证码、红果 App 或抖音扫码登录"
+				}
+			})
+		}
+		if openErr != nil {
+			a.post(func() {
+				if live() {
+					au.webErr = "登录页打不开：" + openErr.Error()
+					au.webStatus = ""
+				}
+			})
+			return
+		}
+
+		tk := time.NewTicker(hgWebPollInterval)
+		defer tk.Stop()
+		failedSig := ""
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+			}
+			var page *mygo.Page
+			if a.win != nil {
+				a.call(func() {
+					if live() && au.webView != nil && !au.webVerifying {
+						page = au.webView.Page()
+					}
+				})
+			}
+			if page != nil {
+				ectx, ecancel := context.WithTimeout(ctx, 2*time.Second)
+				_, _ = page.EvalContext(ectx, "return JSON.stringify(await (async () => {\n"+hgWebAutoOpenLoginJS+"\n})())")
+				ecancel()
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			cs, err := readCookies()
+			if err != nil || !hg.HasAuthSession(cs) {
+				continue
+			}
+			sig := hgCookieSignature(cs)
+			if sig == prevSig || sig == failedSig {
+				continue
+			}
+			a.post(func() {
+				if live() {
+					au.webVerifying = true
+					au.webErr = ""
+					au.webStatus = "检测到登录态，正在校验红果账号数据…"
+				}
+			})
+			vctx, vcancel := context.WithTimeout(ctx, hgRequestTimeout)
+			acc, cerr := api.LoginWithCookies(vctx, cs, "")
+			vcancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if cerr != nil {
+				failedSig = sig
+				a.post(func() {
+					if live() {
+						au.webVerifying = false
+						au.webErr = cerr.Error()
+						au.webStatus = "可在下方重新完成登录后重试"
+					}
+				})
+				continue
+			}
+			a.post(func() {
+				if !live() {
+					return
+				}
+				a.hgOnLoginSuccess(acc)
+			})
+			return
+		}
+	}()
+}
+
+func (a *app) hgStopWebLogin() {
+	if a.hg == nil {
+		return
+	}
+	au := &a.hg.auth
+	au.webGen++
+	if au.webCancel != nil {
+		au.webCancel()
+		au.webCancel = nil
+	}
+	if au.webView != nil {
+		au.webView.Destroy()
+		au.webView = nil
+	}
+	au.webMode = false
+	au.webVerifying = false
+	au.webStatus = ""
+	au.webErr = ""
 }
 
 func (a *app) hgStopQR() {
@@ -808,6 +1086,7 @@ func (a *app) hgCloseLogin() {
 	}
 	a.hg.auth.loginOpen = false
 	a.hgStopQR()
+	a.hgStopWebLogin()
 }
 
 // hgCloseAuthDialogs closes the login or account dialog; it reports whether

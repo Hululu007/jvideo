@@ -293,3 +293,93 @@ func TestLogoutDeletesSessionAndDropsAttempts(t *testing.T) {
 		t.Fatalf("account call after logout: %v", err)
 	}
 }
+
+func TestLoginWithCookiesVerifiesFiltersAndSavesSession(t *testing.T) {
+	s, f := newTestAccount(t)
+	f.handle("/reading/user/info/v1/", func(w http.ResponseWriter, r *http.Request) {
+		ck := r.Header.Get("Cookie")
+		if !strings.Contains(ck, "sessionid=sms-sess-1") || !strings.Contains(ck, "uid_tt=u1") {
+			t.Errorf("cookie = %q", ck)
+		}
+		if strings.Contains(ck, "tracking") || strings.Contains(ck, "bad") {
+			t.Errorf("unfiltered cookie leaked: %q", ck)
+		}
+		if r.Header.Get("x-tt-token") != "ttok-sms" || r.Header.Get("x-gorgon") == "" {
+			t.Errorf("token=%q gorgon=%q", r.Header.Get("x-tt-token"), r.Header.Get("x-gorgon"))
+		}
+		profileOK(w, r)
+	})
+
+	acc, err := s.LoginWithCookies(context.Background(), map[string]string{
+		"sessionid": "sms-sess-1",
+		"uid_tt":    "u1",
+		"tracking":  "drop-me",
+		"sid_tt":    "bad;value",
+	}, "ttok-sms")
+	if err != nil || acc.Name != "红果用户甲" || acc.BizUserID != "7001" {
+		t.Fatalf("LoginWithCookies = %+v, %v", acc, err)
+	}
+	if !s.LoggedIn() {
+		t.Fatal("not logged in after LoginWithCookies")
+	}
+	info, err := os.Stat(s.sessionPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("session file %v, %v", info, err)
+	}
+	raw, _ := os.ReadFile(s.sessionPath)
+	if !strings.Contains(string(raw), "sessionid=sms-sess-1") || strings.Contains(string(raw), "tracking") {
+		t.Fatalf("saved session = %s", raw)
+	}
+
+	reloaded := &AccountService{sessionPath: s.sessionPath, attempts: map[string]*qrAttempt{}}
+	reloaded.loadSession()
+	if !reloaded.LoggedIn() || reloaded.CurrentAccount().Name != "红果用户甲" {
+		t.Fatal("saved SMS session did not reload")
+	}
+}
+
+func TestLoginWithCookiesRejectsMissingOrUnprovisioned(t *testing.T) {
+	s, f := newTestAccount(t)
+	f.handle("/reading/user/info/v1/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"user_id": "99", "biz_user_id": ""}})
+	})
+	if HasAuthSession(map[string]string{"passport_csrf_token": "abc"}) {
+		t.Fatal("csrf cookie alone counted as auth session")
+	}
+	if _, err := s.LoginWithCookies(context.Background(), map[string]string{"passport_csrf_token": "abc"}, ""); err == nil {
+		t.Fatal("expected error without session cookie")
+	}
+	if f.count("/reading/user/info/v1/") != 0 {
+		t.Fatal("called profile API without session cookie")
+	}
+	if _, err := s.LoginWithCookies(context.Background(), map[string]string{"sessionid": "s1"}, ""); !errors.Is(err, ErrAccountNotProvisioned) {
+		t.Fatalf("err = %v, want ErrAccountNotProvisioned", err)
+	}
+	if s.LoggedIn() {
+		t.Fatal("unprovisioned session saved")
+	}
+}
+
+func TestQRTransientErrorClassification(t *testing.T) {
+	s, f := newTestAccount(t)
+	f.handle("/passport/web/get_qrcode/", func(w http.ResponseWriter, r *http.Request) { writeJSON(w, qrData("tok")) })
+	f.handle("/passport/web/check_qrconnect/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"data": map[string]any{"captcha": "need-verify"}})
+	})
+	qr, err := s.QRGenerate(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = s.QRPoll(context.Background(), qr.AttemptID)
+	if err == nil || IsTransientQRError(err) {
+		t.Fatalf("captcha err = %v, transient=%v", err, IsTransientQRError(err))
+	}
+
+	f.handle("/passport/web/check_qrconnect/", func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	})
+	_, err = s.QRPoll(context.Background(), qr.AttemptID)
+	if err == nil || !IsTransientQRError(err) {
+		t.Fatalf("502 err = %v, transient=%v", err, IsTransientQRError(err))
+	}
+}
