@@ -1,9 +1,9 @@
 <p align="center">
-  <a href="https://deepfry666.github.io/myvideo/"><img src="website/assets/og.png" width="840" alt="Jvideo：四个平台，一个窗口"></a>
+  <a href="https://jvideo.imfourj.cn/"><img src="website/assets/og.png" width="840" alt="Jvideo：四个平台，一个窗口"></a>
 </p>
 
 <p align="center">
-  <a href="https://deepfry666.github.io/myvideo/"><b>官网</b></a> ·
+  <a href="https://jvideo.imfourj.cn/"><b>官网</b></a> ·
   <a href="https://download.imfourj.cn/jvideo/releases/v0.2.1/jvideo-setup-0.2.1-amd64.exe"><b>下载 Windows 版</b></a> ·
   <a href="CHANGELOG.md">更新说明</a> ·
   <a href="https://github.com/deepfry666/myvideo/issues">反馈问题</a>
@@ -82,7 +82,7 @@ go test ./internal/...
 
 ### 官网
 
-官网源码在 `website/`，合并到 `main` 后由 GitHub Actions 发布到 [deepfry666.github.io/myvideo](https://deepfry666.github.io/myvideo/)。版本号、体积和 SHA-256 在发布时从国内镜像读取，不用手工改。
+主站是 [jvideo.imfourj.cn](https://jvideo.imfourj.cn/)，源码在 `website/`，用 `./scripts/deploy-website.sh` 发布。合并到 `main` 时，GitHub Actions 会同步一份到 [GitHub Pages](https://deepfry666.github.io/myvideo)。版本号、下载地址、体积和 SHA-256 取自国内镜像，不用手工改。
 
 ### 本地打包
 

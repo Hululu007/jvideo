@@ -139,7 +139,7 @@ code { font: 400 .75rem/2.4 ui-monospace, "Cascadia Mono", Consolas, monospace; 
 
 footer { border-top: 1px solid var(--line); padding-block: 36px 56px; display: flex; justify-content: space-between; gap: 48px; font-size: .875rem; color: var(--soft); }
 footer p:first-child { max-width: 46em; }
-.links { display: flex; gap: 24px; white-space: nowrap; }
+.links { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 4px 24px; white-space: nowrap; align-content: flex-start; }
 
 @media (max-width: 1200px) {
   .pitch { max-width: 43%; }
@@ -173,6 +173,7 @@ footer p:first-child { max-width: 46em; }
   .details ul { grid-template-columns: 1fr; gap: 28px; margin-top: 36px; }
   .ways .btn { flex: 1 1 100%; }
   footer { flex-direction: column; gap: 20px; }
+  .links { justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) {
 html { scroll-behavior: auto; }
