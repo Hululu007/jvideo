@@ -20,7 +20,7 @@ import (
 )
 
 // The window is laid out as Douyin's own, with less in it: a floating dock
-// down the left (引力场, 精选, 推荐, 关注…), the search field centered along
+// down the left (推荐, 精选, 关注…), the search field centered along
 // the top, and under it a grid of covers or the video playing. The components
 // are MySpotify's: its buttons, its rows, its type sizes.
 
@@ -62,7 +62,7 @@ var (
 )
 
 func (a *app) view(c *ui.Context) {
-	pal = paletteFor(a.orbitIsDark(), a.mode)
+	pal = paletteFor(a.isDark(), a.mode)
 	t := onOff(pal.dark, baseDark, baseLight)
 	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	if a.win != nil && a.winBg != pal.bgHex { // what shows as the window resizes, before a frame
@@ -180,10 +180,6 @@ func (a *app) view(c *ui.Context) {
 			return
 		}
 		a.chrome(c, p) // first: the focus comes to the dock first; it is drawn over the page
-		if a.isHome(p) {
-			a.orbitView(c)
-			return
-		}
 		ui.Row(c.Key("main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c.Key("main")).Grow(1).Children(func() {
 				a.topBar(c, p)
@@ -223,10 +219,10 @@ func (a *app) view(c *ui.Context) {
 			})
 		})
 	})
-	if a.isShortVideo() && c.Focused(a.searchBox) && !a.isHome(p) {
+	if a.isShortVideo() && c.Focused(a.searchBox) {
 		a.searchList(c)
 	}
-	if a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox) && !a.isHGOrbit() {
+	if a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox) {
 		a.hgSearchList(c)
 	}
 	if a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox) {
@@ -588,7 +584,7 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			}
 			if a.pages[0] != p || p.grid && p.playing {
 				ui.Text(c, p.title).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
-			} else { // a root, which the dock names: the mark, where 引力场 has it
+			} else { // a root, which the dock names: the brand switcher
 				a.brandSwitcher(c)
 			}
 		})
@@ -943,14 +939,11 @@ func (a *app) stage(c *ui.Context, p *page) {
 			return false
 		})
 		if p.idx >= len(p.list) {
-			f, text := p, "载入中…"
-			if p.from != nil { // its source fetches
-				f = p.from
-			}
+			text := "载入中…"
 			switch {
-			case f.msg != "":
-				text = f.msg
-			case f.done:
+			case p.msg != "":
+				text = p.msg
+			case p.done:
 				text = "没有结果"
 			}
 			picture.Center().Children(func() {

@@ -135,7 +135,6 @@ func (a *app) ensureHG() *hgApp {
 	for _, ch := range hgDiscoverChannels {
 		a.loadHGDiscoverCache(h, ch)
 	}
-	a.hgPrefetchOrbitCovers(h)
 	a.hgPrefetchDiscoverCovers(h, hgDiscoverChannels[0])
 	a.hg = h
 	return h
@@ -308,7 +307,6 @@ func (a *app) switchMode(next appMode) {
 	a.sheet, a.notes, a.dms = nil, nil, nil
 	a.sugSeq++
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
-	a.orbit.hotOpen = false
 	a.group.open = false
 	a.picViewer.open = false
 	if a.liveChat != nil {
