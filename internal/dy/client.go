@@ -48,9 +48,19 @@ type Client struct {
 	replyPageUntil atomic.Int64
 	replyCooldown  time.Duration
 	nowFunc        func() time.Time
+	needAnon       atomic.Bool
+	anonMu         sync.Mutex
+	anonNextTry    atomic.Int64
+	anonCooldown   time.Duration
 }
 
-const replyPageCooldown = 10 * time.Minute
+const (
+	replyPageCooldown    = 10 * time.Minute
+	anonRegisterTimeout  = 10 * time.Second
+	anonRegisterCooldown = 5 * time.Second
+)
+
+var errBadCookies = errors.New("dy: corrupt cookies.json")
 
 func (c *Client) now() time.Time {
 	if c.nowFunc != nil {
@@ -630,8 +640,23 @@ func New() (*Client, error) {
 	tr.MaxIdleConnsPerHost = 16
 	c := &Client{http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua)}
 	err := c.ReloadCookies()
+	if err == nil {
+		return c, nil
+	}
 	if errors.Is(err, os.ErrNotExist) {
-		return c, c.anonymous()
+		c.needAnon.Store(true)
+		return c, nil
+	}
+	if errors.Is(err, errBadCookies) {
+		if path, perr := cookieFile(); perr == nil {
+			backup := fmt.Sprintf("%s.%s.bad", path, c.now().Format("20060102-150405"))
+			if _, serr := os.Stat(backup); serr == nil {
+				backup = fmt.Sprintf("%s.%s-%d.bad", path, c.now().Format("20060102-150405"), c.now().UnixNano())
+			}
+			_ = os.Rename(path, backup)
+		}
+		c.needAnon.Store(true)
+		return c, nil
 	}
 	return c, err
 }
@@ -664,28 +689,84 @@ func (c *Client) ReloadCookies() error {
 	}
 	var cookies []Cookie
 	if err := json.Unmarshal(raw, &cookies); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errBadCookies, err)
 	}
 	l := loginFromCookies(cookies)
+	c.cookieSaveMu.Lock()
 	c.login.Store(&l)
+	c.needAnon.Store(false)
+	c.anonNextTry.Store(0)
+	c.cookieSaveMu.Unlock()
 	return nil
 }
 
-// anonymous registers a device cookie (ttwid), which is all a logged-out feed needs.
-func (c *Client) anonymous() error {
-	body := `{"region":"cn","aid":1768,"needFid":false,"service":"www.ixigua.com","migrate_info":{"ticket":"","source":"node"},"cbUrlProtocol":"https","union":true}`
-	resp, err := c.http.Post("https://ttwid.bytedance.com/ttwid/union/register/", "application/json", strings.NewReader(body))
-	if err != nil {
-		return err
+func (c *Client) anonRetryCooldown() time.Duration {
+	if c.anonCooldown > 0 {
+		return c.anonCooldown
 	}
-	resp.Body.Close()
-	for _, ck := range resp.Cookies() {
-		if ck.Name == "ttwid" {
-			c.login.Store(&login{cookie: "ttwid=" + ck.Value})
-			return nil
+	return anonRegisterCooldown
+}
+
+// ensureAnonymous lazily registers an anonymous device cookie (ttwid) on the
+// first API request after New/Logout left the client without cookies.
+func (c *Client) ensureAnonymous() {
+	if !c.needAnon.Load() || c.http == nil {
+		return
+	}
+	c.anonMu.Lock()
+	defer c.anonMu.Unlock()
+	if !c.needAnon.Load() {
+		return
+	}
+	prev := c.login.Load()
+	if prev != nil && prev.cookie != "" {
+		c.needAnon.Store(false)
+		c.anonNextTry.Store(0)
+		return
+	}
+	if nextTry := c.anonNextTry.Load(); nextTry > 0 && c.now().UnixNano() < nextTry {
+		return
+	}
+	anonLogin, err := c.fetchAnonymous()
+	if err != nil {
+		c.anonNextTry.Store(c.now().Add(c.anonRetryCooldown()).UnixNano())
+		return
+	}
+	c.cookieSaveMu.Lock()
+	if c.needAnon.Load() {
+		if c.login.CompareAndSwap(prev, anonLogin) {
+			c.needAnon.Store(false)
+			c.anonNextTry.Store(0)
 		}
 	}
-	return errors.New("dy: no ttwid in response")
+	c.cookieSaveMu.Unlock()
+}
+
+// fetchAnonymous registers a device cookie (ttwid), which is all a logged-out feed needs.
+func (c *Client) fetchAnonymous() (*login, error) {
+	if c.http == nil {
+		return nil, errors.New("dy: nil http client")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), anonRegisterTimeout)
+	defer cancel()
+	body := `{"region":"cn","aid":1768,"needFid":false,"service":"www.ixigua.com","migrate_info":{"ticket":"","source":"node"},"cbUrlProtocol":"https","union":true}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://ttwid.bytedance.com/ttwid/union/register/", strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	for _, ck := range resp.Cookies() {
+		if ck.Name == "ttwid" && ck.Value != "" {
+			return &login{cookie: "ttwid=" + ck.Value}, nil
+		}
+	}
+	return nil, errors.New("dy: no ttwid in response")
 }
 
 func randString(n int, set string) string {
@@ -711,6 +792,7 @@ func (c *Client) Get(path, extra string) ([]byte, error) {
 // call is Get with any method and a form body, which a_bogus signs too, and
 // any headers more.
 func (c *Client) call(method, path, extra, body string, more ...http.Header) ([]byte, error) {
+	c.ensureAnonymous()
 	return c.callWithLogin(c.cookies(), method, path, extra, body, more...)
 }
 
@@ -2212,6 +2294,7 @@ func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Referer", "https://live.douyin.com/"+webRID)
+	c.ensureAnonymous()
 	if ck := c.cookies().cookie; ck != "" {
 		req.Header.Set("Cookie", ck)
 	}

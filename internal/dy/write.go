@@ -77,6 +77,8 @@ func (c *Client) SaveCookies(cs []Cookie) error {
 	c.savedCookies = b
 	l := loginFromCookies(cs)
 	c.login.Store(&l)
+	c.needAnon.Store(false)
+	c.anonNextTry.Store(0)
 	return nil
 }
 
@@ -85,6 +87,9 @@ func (c *Client) SaveCookies(cs []Cookie) error {
 func (c *Client) Logout() error {
 	c.cookieSaveMu.Lock()
 	c.savedCookies = nil
+	c.login.Store(nil)
+	c.needAnon.Store(true)
+	c.anonNextTry.Store(0)
 	c.cookieSaveMu.Unlock()
 	for _, f := range []func() (string, error){cookieFile, guardFile} {
 		if p, err := f(); err == nil {
@@ -93,7 +98,7 @@ func (c *Client) Logout() error {
 			}
 		}
 	}
-	return c.anonymous()
+	return nil
 }
 
 // writePrivate writes a file only the user reads, whole or not at all.
