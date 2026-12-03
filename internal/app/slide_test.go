@@ -63,6 +63,41 @@ func TestStepSlides(t *testing.T) {
 	}
 }
 
+// A frame arriving during the slide replaces the incoming cover in place.
+func TestStepShowsFirstFrameDuringSlide(t *testing.T) {
+	p := stub("推荐", 2)
+	p.list[0].v.Poster = "outgoing"
+	next := p.list[1]
+	next.v.Poster = "incoming"
+	im := newImages(nil, nil)
+	im.m["outgoing"] = solidCover(blue)
+	im.m["incoming"] = solidCover(blue)
+	a := withRoots(&app{pages: []*page{p}, img: im})
+	tt := newTester(a)
+	tt.Frame()
+	tt.Key(0, ui.KeyDown)
+	tt.Advance(80 * time.Millisecond)
+	pixel := func(y int) color.RGBA { return tt.Image().RGBAAt(600, y) }
+	if !isBlue(pixel(450)) {
+		t.Fatalf("waiting for the first frame: %v", pixel(450))
+	}
+
+	vp, err := ui.NewVideoPlayer(&redFrames{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vp.Close()
+	next.vp, next.loading = vp, false
+	tt.Frame()
+	if a.slide == nil || !isBlue(pixel(140)) || !isRed(pixel(450)) {
+		t.Fatalf("first frame during slide: top %v, incoming %v", pixel(140), pixel(450))
+	}
+	tt.Advance(slideTime)
+	if a.slide != nil || !isRed(pixel(380)) {
+		t.Fatalf("settled picture: %v", pixel(380))
+	}
+}
+
 // Hongguo's next episode slides in as the feed's next video does.
 func TestHGStepEpisodeSlides(t *testing.T) {
 	svc := &playerStubHGService{resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
