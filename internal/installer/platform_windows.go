@@ -3,6 +3,7 @@
 package installer
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,8 @@ import (
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
+
+	"douyin/internal/wv2"
 )
 
 const (
@@ -385,4 +388,11 @@ func (windowsPlatform) RefreshShellIcons(paths ...string) {
 		}
 	}
 	_, _, _ = procSHChangeNotify.Call(shcneAssocChanged, shcnfIDList|shcnfFlush, 0, 0)
+}
+
+func (windowsPlatform) EnsureWebView2Runtime(ctx context.Context, report func(detail string)) error {
+	if wv2.HasRuntime() {
+		return nil
+	}
+	return wv2.InstallRuntimeSilent(ctx, report)
 }
