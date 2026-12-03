@@ -449,8 +449,13 @@ func TestSaveAlbumPhotos(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	s := a.cur().list[0]
 	dir := filepath.Join(home, "Downloads", "抖音-作者-p")
-	a.save(s)
+	if err := tt.Click("保存全部图片"); err != nil {
+		t.Fatalf("album bar missing 保存全部图片 button: %v", err)
+	}
 	waitFor(t, a, tt, func() bool { return strings.HasPrefix(s.saved, "已存到") })
+	if _, ok := tt.Find("已下载"); !ok {
+		t.Fatalf("album bar button did not switch to 已下载")
+	}
 	names := func() []string {
 		es, _ := os.ReadDir(dir)
 		var ns []string

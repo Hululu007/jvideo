@@ -1396,6 +1396,9 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					a.toggleLater(s.v)
 				}
 			}
+			if !live && show[barSave] {
+				a.saveButton(c, s)
+			}
 			if show[barPip] && iconButton(c.Key("pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 				a.setPip(!a.pipOn)
 			}
@@ -1424,6 +1427,7 @@ const (
 	barDanmaku
 	barClear
 	barNext
+	barSave
 	barPip
 	barLater
 	barDanmakuSet
@@ -1433,7 +1437,7 @@ const (
 
 // barWidth is how much of the bar each takes with the gap before it, as laid
 // out (measured 2026-11-24, the definition's widest, 1080P).
-var barWidth = [barItems]float32{76, 51, 72, 51, 75, 75, 39, 39, 36, 270}
+var barWidth = [barItems]float32{76, 51, 72, 51, 75, 75, 39, 39, 39, 36, 270}
 
 // barFit is which items a bar w wide shows: as many as fit, in barItem's
 // order, so that a narrower video, as with the comments open beside it,
@@ -2412,6 +2416,27 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 // opened, a 图文 post at once, neither while a save is on its way.
 func canSave(s *slot) bool {
 	return (s.vp != nil || s.v.IsAlbum()) && s.saved != "保存中…"
+}
+
+// saveButton is the bottom bar's one-click download button for videos and 图文
+// posts, mirroring the state shown in the right-click and 更多 menus.
+func (a *app) saveButton(c *ui.Context, s *slot) {
+	ic, color := iconDownload, white
+	label := onOff(s.v.IsAlbum(), "保存全部图片", "下载")
+	tip := onOff(s.v.IsAlbum(), "保存全部图片到「下载」", "下载到「下载」文件夹")
+	switch {
+	case s.saved == "保存中…":
+		label, tip = "保存中…", "保存中…"
+	case strings.HasPrefix(s.saved, "已存到"):
+		ic, color = iconCheck, vid.accent
+		label, tip = "已下载", "已下载，点击重新下载"
+	}
+	b := iconButton(c.Key("save"), ic, 17, color, label).Tooltip(tip)
+	if !canSave(s) {
+		b.Disabled(true).Opacity(0.4)
+	} else if b.Clicked() {
+		a.save(s)
+	}
 }
 
 // moreMenu drops from the rail's 更多: saving the video to Downloads,

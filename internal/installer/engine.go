@@ -2,6 +2,7 @@ package installer
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -51,16 +52,17 @@ type Platform interface {
 	FreeDiskSpace(dir string) (uint64, error)
 	HasRunningApp(dir string) (bool, error)
 	CloseRunningApp(dir string) error
-	CreateShortcut(lnkPath, targetExe, workDir, desc string) error
+	CreateShortcut(lnkPath, targetExe, workDir, iconLocation, desc string) error
 	RemoveShortcut(lnkPath string) error
 	DesktopShortcutPath() string
 	StartMenuShortcutPath() string
-	WriteUninstallRegistry(meta Metadata, installDir string) error
+	WriteUninstallRegistry(meta Metadata, installDir, iconLocation string) error
 	DeleteUninstallRegistry() error
 	DeleteLoginEntry() error
 	RemoveUserDataDirs() error
 	LaunchApp(exePath string) error
 	ScheduleSelfDeleteDir(dir string) error
+	RefreshShellIcons(paths ...string)
 }
 
 // ResolveInstallDir mirrors NSIS OwnFolder protection: if the user chooses a
@@ -169,27 +171,46 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 		exeName = ExeName
 	}
 	targetExe := filepath.Join(dir, exeName)
+	iconPath := prepareVersionedIcon(dir)
+	iconLocation := targetExe + ",0"
+	if iconPath != "" {
+		iconLocation = iconPath + ",0"
+	}
+
+	refreshPaths := []string{targetExe}
+	if iconPath != "" {
+		refreshPaths = append(refreshPaths, iconPath)
+	}
 
 	emit(0.90, "正在创建快捷方式…", "")
 	if opts.StartMenuShortcut {
 		if sm := plat.StartMenuShortcutPath(); sm != "" {
-			if err := plat.CreateShortcut(sm, targetExe, dir, "Jvideo 原生桌面视频客户端"); err != nil {
+			if err := plat.CreateShortcut(sm, targetExe, dir, iconLocation, "Jvideo 原生桌面视频客户端"); err != nil {
 				return dir, fmt.Errorf("创建开始菜单快捷方式失败：%w", err)
 			}
+			refreshPaths = append(refreshPaths, sm)
 		}
 	}
-	if opts.DesktopShortcut {
-		if dt := plat.DesktopShortcutPath(); dt != "" {
-			if err := plat.CreateShortcut(dt, targetExe, dir, "Jvideo 原生桌面视频客户端"); err != nil {
+	if dt := plat.DesktopShortcutPath(); dt != "" {
+		updateDesktop := opts.DesktopShortcut
+		if !updateDesktop {
+			if _, err := os.Stat(dt); err == nil {
+				updateDesktop = true
+			}
+		}
+		if updateDesktop {
+			if err := plat.CreateShortcut(dt, targetExe, dir, iconLocation, "Jvideo 原生桌面视频客户端"); err != nil {
 				return dir, fmt.Errorf("创建桌面快捷方式失败：%w", err)
 			}
+			refreshPaths = append(refreshPaths, dt)
 		}
 	}
 
 	emit(0.96, "正在写入系统注册信息…", "")
-	if err := plat.WriteUninstallRegistry(bundle.Meta, dir); err != nil {
+	if err := plat.WriteUninstallRegistry(bundle.Meta, dir, iconLocation); err != nil {
 		return dir, fmt.Errorf("写入卸载信息失败：%w", err)
 	}
+	plat.RefreshShellIcons(refreshPaths...)
 
 	emit(1.0, "安装完成", dir)
 	return dir, nil
@@ -232,12 +253,16 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 	}
 
 	emit(0.32, "正在移除快捷方式…", "")
+	var removedShortcuts []string
 	if sm := plat.StartMenuShortcutPath(); sm != "" {
 		_ = plat.RemoveShortcut(sm)
+		removedShortcuts = append(removedShortcuts, sm)
 	}
 	if dt := plat.DesktopShortcutPath(); dt != "" {
 		_ = plat.RemoveShortcut(dt)
+		removedShortcuts = append(removedShortcuts, dt)
 	}
+	plat.RefreshShellIcons(removedShortcuts...)
 
 	emit(0.52, "正在清理系统注册信息…", "")
 	_ = plat.DeleteUninstallRegistry()
@@ -266,4 +291,50 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 
 	emit(1.0, "卸载完成", dir)
 	return nil
+}
+
+const versionedIconPrefix = "jvideo-icon-"
+
+// prepareVersionedIcon renders the installed icon.png into a content-hashed
+// .ico file inside installDir and removes older versioned .ico files.
+// Pointing Windows shortcuts and DisplayIcon at a fresh content-hashed .ico
+// path bypasses Explorer's stubborn IconCache entries for in-place upgrades.
+func prepareVersionedIcon(installDir string) string {
+	var pngBytes []byte
+	for _, candidate := range []string{
+		filepath.Join(installDir, "icon.png"),
+		filepath.Join(installDir, "resources", "icon.png"),
+	} {
+		data, err := os.ReadFile(candidate)
+		if err == nil && len(data) > 0 {
+			pngBytes = data
+			break
+		}
+	}
+	if len(pngBytes) == 0 {
+		return ""
+	}
+	icoBytes, err := BuildWinICO(pngBytes)
+	if err != nil {
+		return ""
+	}
+	sum := sha256.Sum256(pngBytes)
+	name := fmt.Sprintf("%s%x.ico", versionedIconPrefix, sum[:4])
+	icoPath := filepath.Join(installDir, name)
+	if err := os.WriteFile(icoPath, icoBytes, 0o644); err != nil {
+		return ""
+	}
+	if entries, err := os.ReadDir(installDir); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			en := e.Name()
+			lower := strings.ToLower(en)
+			if strings.HasPrefix(lower, versionedIconPrefix) && strings.HasSuffix(lower, ".ico") && !strings.EqualFold(en, name) {
+				_ = os.Remove(filepath.Join(installDir, en))
+			}
+		}
+	}
+	return icoPath
 }

@@ -2344,8 +2344,14 @@ func (a *app) prepare(s *slot) {
 // save downloads the video at the chosen quality to Downloads, through the
 // platform's own client: streaming does not retain a full file.
 func (a *app) save(s *slot) {
+	if s.saved == "保存中…" {
+		return
+	}
 	if s.v.IsAlbum() {
 		a.savePhotos(s, true)
+		return
+	}
+	if a.c == nil {
 		return
 	}
 	home, err := os.UserHomeDir()
