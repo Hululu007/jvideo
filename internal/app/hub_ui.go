@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -27,6 +28,22 @@ func (a *app) openHubLog() {
 		path = filepath.Join(filepath.Dir(a.settingsFile), "hub.json")
 	}
 	l, err := hub.OpenLog(path)
+	if err != nil && path != "" && errors.Is(err, hub.ErrCorruptLog) {
+		now := time.Now()
+		if a.now != nil {
+			now = a.now()
+		}
+		backup := fmt.Sprintf("%s.%s.corrupt", path, now.Format("20060102-150405"))
+		if _, serr := os.Stat(backup); serr == nil {
+			backup = fmt.Sprintf("%s.%s-%d.corrupt", path, now.Format("20060102-150405"), now.UnixNano())
+		}
+		if rerr := os.Rename(path, backup); rerr == nil {
+			log.Printf("douyin: hub history corrupt, backed up to %s: %v", backup, err)
+			l, err = hub.OpenLog(path)
+		} else {
+			log.Printf("douyin: hub history corrupt and backup failed (%v): %v", rerr, err)
+		}
+	}
 	if err != nil {
 		log.Printf("douyin: hub history: %v", err)
 		l, _ = hub.OpenLog("")
