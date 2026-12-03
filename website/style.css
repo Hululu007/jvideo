@@ -48,7 +48,8 @@ h3 { font-size: 1.125rem; font-weight: 700; line-height: 1.5; }
 
 /* 首屏 */
 .hero { position: relative; padding-top: clamp(28px, 4.5vh, 56px); }
-.mark { position: absolute; z-index: 0; width: min(56%, 690px); right: -32px; top: -34px; pointer-events: none; filter: drop-shadow(0 26px 34px rgb(33 29 25 / .2)); }
+.mark { position: absolute; z-index: 0; width: min(56%, 690px); right: -32px; top: -34px; pointer-events: none; }
+.mark svg { display: block; width: 100%; height: auto; overflow: visible; filter: drop-shadow(0 26px 34px rgb(33 29 25 / .2)); }
 .pitch { position: relative; z-index: 1; max-width: 34rem; }
 h1 { font-size: clamp(3rem, 7.4vw, 6rem); font-weight: 900; letter-spacing: -.04em; line-height: 1.1; }
 .lead { font-size: 1.1875rem; line-height: 1.75; color: #433d36; margin-top: 22px; max-width: 29em; text-wrap: pretty; }
@@ -78,18 +79,21 @@ h1 { font-size: clamp(3rem, 7.4vw, 6rem); font-weight: 900; letter-spacing: -.04
   height: 48px; padding: 0 20px 0 12px; border-radius: 12px; transition: background .25s, color .25s;
 }
 .tabs button:hover { color: #fff; }
+.tabs { position: relative; }
+.tabs button { position: relative; }
 .tabs button[aria-selected="true"] { background: var(--paper); color: var(--ink); }
+.pill { position: absolute; inset: 0; background: var(--paper); clip-path: inset(6px calc(100% - var(--r, 0px)) 6px var(--l, 0px) round 12px); }
+.tabs.slide button[aria-selected="true"] { background: none; }
 .tabs .short { display: none; }
 .window { display: grid; }
-.window figure { grid-area: 1 / 1; visibility: hidden; opacity: 0; transition: opacity .3s, visibility 0s .6s; }
-.window figure.on { visibility: visible; opacity: 1; z-index: 1; transition: opacity .01s; }
+.window figure { grid-area: 1 / 1; visibility: hidden; transition: visibility 0s .7s; }
+.window figure.on { visibility: visible; z-index: 1; transition: none; }
+.window figcaption { opacity: 0; transition: opacity .15s; }
+.window figure.on figcaption { opacity: 1; transition: opacity .4s .2s; }
 .window img {
   width: 100%; border-radius: 20px; background: #000;
   box-shadow: 0 0 0 1px rgb(25 22 19 / .9), 0 44px 70px -30px rgb(33 29 25 / .55), 0 12px 24px -10px rgb(33 29 25 / .3);
 }
-.js .window figure.on img { animation: open .75s var(--ease); }
-@keyframes open { from { clip-path: inset(0 0 0 100% round 20px); } to { clip-path: inset(0 0 0 0 round 20px); } }
-.js .window.first figure.on img { animation: none; }
 figcaption { margin-top: 26px; font-size: 1.0625rem; color: var(--soft); }
 figcaption b { font-weight: 700; color: var(--ink); margin-right: .5em; }
 
@@ -175,7 +179,67 @@ footer p:first-child { max-width: 46em; }
   footer { flex-direction: column; gap: 20px; }
   .links { justify-content: flex-start; }
 }
+
+/* ---- 动效：一笔写成，按下播放，窗口亮起 ---- */
+.glint { opacity: 0; transition: opacity .5s; }
+.mark.lit .glint { opacity: 1; }
+.play { transform-box: fill-box; }
+.next { pointer-events: auto; position: absolute; z-index: 2; border: 0; background: none; padding: 0; cursor: pointer; border-radius: 24px; width: 17%; min-width: 46px; aspect-ratio: 1; left: 54.8%; top: 46.9%; translate: -50% -50%; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .written { mask: url(#write); }
+  .done .written { mask: none; }
+  .pen { fill: none; stroke: #fff; stroke-width: 190; stroke-linejoin: round; stroke-dasharray: 1; animation: pen 1.25s cubic-bezier(.6, 0, .25, 1) .15s backwards; }
+  @keyframes pen { from { stroke-dashoffset: 1; } }
+
+  /* scale/translate 独立属性，不覆盖 SVG 的 transform 定位 */
+  .play { transform-origin: 50% 50%; animation: press .5s var(--ease) 1.05s backwards; transition: scale .4s var(--ease); }
+  @keyframes press { from { opacity: 0; scale: 1.5; } 40% { opacity: 1; } }
+  .hero:has(.next:hover) .play { scale: 1.07; }
+  .hero:has(.next:active) .play { scale: .93; transition-duration: .1s; }
+
+  .window.first figure.on img { animation: wake .75s cubic-bezier(.3, 0, .2, 1) 1.2s backwards; }
+  @keyframes wake { from { filter: brightness(.06) saturate(.4); } }
+
+  .window.fwd figure.on img { animation: fwd .65s var(--ease); }
+  .window.back figure.on img { animation: back .65s var(--ease); }
+  @keyframes fwd { from { clip-path: inset(0 0 0 100% round 20px); } to { clip-path: inset(0 round 20px); } }
+  @keyframes back { from { clip-path: inset(0 100% 0 0 round 20px); } to { clip-path: inset(0 round 20px); } }
+  .pill { transition: clip-path .45s var(--ease); }
+
+  .btn:hover .drop { animation: drop .55s var(--ease); }
+  @keyframes drop { 0% { transform: none; opacity: 1; } 40% { transform: translateY(7px); opacity: 0; } 41% { transform: translateY(-9px); opacity: 0; } 100% { transform: none; opacity: 1; } }
+
+  /* 分隔线像墨线一样画开，文字始终可见 */
+  .native dl > div { border-color: transparent; background: linear-gradient(var(--line), var(--line)) 0 0 / 100% 1px no-repeat; }
+  .native dl > div:last-child { border-color: transparent; background: linear-gradient(var(--line), var(--line)) 0 0 / 100% 1px no-repeat, linear-gradient(var(--line), var(--line)) 0 100% / 100% 1px no-repeat; background-origin: border-box; }
+  .native dl.wait > div { background-size: 0 1px; }
+  .native dl > div { background-origin: border-box; transition: background-size 1.1s var(--ease); }
+  .native dl > div:nth-child(2) { transition-delay: .12s; }
+  .native dl > div:nth-child(3) { transition-delay: .24s; }
+
+  /* 往下滚时，墨迹滑进窗口背后；深色幕布撑满屏幕 */
+  @supports (animation-timeline: scroll()) {
+    .ink { animation: sink linear both; animation-timeline: scroll(); animation-range: 0 640px; }
+    @keyframes sink { to { transform: translateY(190px) rotate(5deg); } }
+    .boss { animation: curtain linear both; animation-timeline: view(); animation-range: entry 0% entry 70%; }
+    @keyframes curtain { from { clip-path: inset(0 5% 0 5% round 48px); } to { clip-path: inset(0 round 0px); } }
+  }
+
+  /* 老板键：窗口被吸进托盘，托盘接住时亮一下 */
+  .app { clip-path: polygon(0 0, 100% 0, 100% 100%, 0 100%); transition: transform .55s var(--ease), opacity .25s, clip-path .5s var(--ease); }
+  .desk.away .app { transform: translateY(4%) scale(.05); clip-path: polygon(58% 0, 100% 0, 98% 100%, 90% 100%); opacity: 0; filter: none; transition: transform .42s cubic-bezier(.6, 0, .8, .3), clip-path .3s cubic-bezier(.4, 0, .7, .4), opacity .12s .3s; }
+  .tray { transition: none; }
+  .desk.away .tray { transform: none; animation: caught .5s var(--ease) .36s; }
+  @keyframes caught { 35% { transform: scale(1.45); } }
+}
+
 @media (prefers-reduced-motion: reduce) {
-html { scroll-behavior: auto; }
-  *, *::before, *::after { animation: none !important; transition-duration: .01s !important; transition-delay: 0s !important; }
+  html { scroll-behavior: auto; }
+  .btn, .cap, .app, .tray { transition-property: opacity, background, box-shadow; }
+  .btn:hover { transform: none; }
+  .desk.away .app { transform: none; filter: none; }
+  .window figure.on img { animation: soft .25s; }
+  .window.first figure.on img { animation: none; }
+  @keyframes soft { from { opacity: 0; } }
 }
