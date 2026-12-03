@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,25 +31,26 @@ func (p *stubPlatform) ExistingInstall() installer.ExistingInstall { return p.ex
 func (p *stubPlatform) FreeDiskSpace(string) (uint64, error)       { return p.freeSpace, nil }
 func (p *stubPlatform) HasRunningApp(string) (bool, error)         { return p.running, nil }
 func (p *stubPlatform) CloseRunningApp(string) error               { p.running = false; return nil }
-func (p *stubPlatform) CreateShortcut(lnk, target, _, _ string) error {
+func (p *stubPlatform) CreateShortcut(lnk, target, _, _, _ string) error {
 	if p.shortcuts == nil {
 		p.shortcuts = map[string]string{}
 	}
 	p.shortcuts[lnk] = target
 	return nil
 }
-func (p *stubPlatform) RemoveShortcut(lnk string) error                 { delete(p.shortcuts, lnk); return nil }
-func (p *stubPlatform) DesktopShortcutPath() string                     { return "/desktop/Jvideo.lnk" }
-func (p *stubPlatform) StartMenuShortcutPath() string                   { return "/startmenu/Jvideo.lnk" }
-func (p *stubPlatform) WriteUninstallRegistry(installer.Metadata, string) error {
+func (p *stubPlatform) RemoveShortcut(lnk string) error { delete(p.shortcuts, lnk); return nil }
+func (p *stubPlatform) DesktopShortcutPath() string     { return "/desktop/Jvideo.lnk" }
+func (p *stubPlatform) StartMenuShortcutPath() string   { return "/startmenu/Jvideo.lnk" }
+func (p *stubPlatform) WriteUninstallRegistry(installer.Metadata, string, string) error {
 	p.regWritten = true
 	return nil
 }
-func (p *stubPlatform) DeleteUninstallRegistry() error        { p.regDeleted = true; return nil }
-func (p *stubPlatform) DeleteLoginEntry() error               { return nil }
-func (p *stubPlatform) RemoveUserDataDirs() error             { p.userWiped = true; return nil }
-func (p *stubPlatform) LaunchApp(exe string) error            { p.launched = exe; return nil }
-func (p *stubPlatform) ScheduleSelfDeleteDir(string) error    { return nil }
+func (p *stubPlatform) DeleteUninstallRegistry() error     { p.regDeleted = true; return nil }
+func (p *stubPlatform) DeleteLoginEntry() error            { return nil }
+func (p *stubPlatform) RemoveUserDataDirs() error          { p.userWiped = true; return nil }
+func (p *stubPlatform) LaunchApp(exe string) error         { p.launched = exe; return nil }
+func (p *stubPlatform) ScheduleSelfDeleteDir(string) error { return nil }
+func (p *stubPlatform) RefreshShellIcons(...string)        {}
 
 func makeTestBundle(t *testing.T) *installer.Bundle {
 	t.Helper()
@@ -195,5 +198,22 @@ func TestUninstallerUI(t *testing.T) {
 	waitScreen(t, s, tt, screenUninstallDone)
 	if !tt.HasText("已卸载 Jvideo") || !plat.regDeleted {
 		t.Fatalf("expected uninstall complete, texts=%q regDeleted=%v", tt.Texts(), plat.regDeleted)
+	}
+}
+
+func TestInstallerLogoMatchesJvideoBrand(t *testing.T) {
+	img, err := png.Decode(bytes.NewReader(logoPNG))
+	if err != nil {
+		t.Fatalf("decode embedded logo.png: %v", err)
+	}
+	b := img.Bounds()
+	if b.Dx() != b.Dy() || b.Dx() < 128 {
+		t.Fatalf("unexpected logo dimensions: %dx%d", b.Dx(), b.Dy())
+	}
+	// Verify the center play triangle uses the Jvideo red accent rather than
+	// the legacy cyan/black tie icon.
+	r, g, bl, a := img.At(b.Min.X+b.Dx()/2, b.Min.Y+b.Dy()/2).RGBA()
+	if a>>8 < 200 || r>>8 < 180 || g>>8 > 120 || bl>>8 > 100 {
+		t.Fatalf("center pixel (%d,%d,%d,%d) does not match Jvideo red play triangle", r>>8, g>>8, bl>>8, a>>8)
 	}
 }

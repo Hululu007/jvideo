@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"image"
+	"image/color"
 	"image/png"
 	"slices"
 	"strconv"
@@ -27,7 +28,7 @@ type WinResOptions struct {
 	IconPNG          []byte
 }
 
-var winIconSizes = []int{16, 32, 48, 64, 128, 256}
+var winIconSizes = []int{16, 24, 32, 48, 64, 128, 256}
 
 // BuildWinResSyso encodes a Windows resource COFF object (.syso) containing
 // the app icon, DPI-aware + asInvoker manifest, and Simplified Chinese
@@ -71,7 +72,7 @@ func BuildWinResSyso(opts WinResOptions) ([]byte, error) {
 	}
 
 	if len(opts.IconPNG) > 0 {
-		imgs, err := renderIconPNGs(opts.IconPNG)
+		imgs, err := renderIconEntries(opts.IconPNG)
 		if err != nil {
 			return nil, fmt.Errorf("render installer icon: %w", err)
 		}
@@ -174,7 +175,35 @@ func BuildWinResSyso(opts WinResOptions) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func renderIconPNGs(srcBytes []byte) ([][]byte, error) {
+// BuildWinICO encodes a multi-resolution Windows .ico file from a PNG image.
+// Sizes smaller than 256px are written as 32-bit BGRA DIBs for maximum Windows
+// Shell compatibility; 256px is written as PNG.
+func BuildWinICO(srcBytes []byte) ([]byte, error) {
+	entries, err := renderIconEntries(srcBytes)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	_ = binary.Write(&out, binary.LittleEndian, [3]uint16{0, 1, uint16(len(entries))})
+	offset := uint32(6 + 16*len(entries))
+	for i, data := range entries {
+		sz := winIconSizes[i]
+		dim := byte(sz)
+		if sz >= 256 {
+			dim = 0
+		}
+		out.Write([]byte{dim, dim, 0, 0})
+		_ = binary.Write(&out, binary.LittleEndian, [2]uint16{1, 32})
+		_ = binary.Write(&out, binary.LittleEndian, [2]uint32{uint32(len(data)), offset})
+		offset += uint32(len(data))
+	}
+	for _, data := range entries {
+		out.Write(data)
+	}
+	return out.Bytes(), nil
+}
+
+func renderIconEntries(srcBytes []byte) ([][]byte, error) {
 	src, err := png.Decode(bytes.NewReader(srcBytes))
 	if err != nil {
 		return nil, err
@@ -183,13 +212,58 @@ func renderIconPNGs(srcBytes []byte) ([][]byte, error) {
 	for _, sz := range winIconSizes {
 		dst := image.NewRGBA(image.Rect(0, 0, sz, sz))
 		xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, src.Bounds(), xdraw.Over, nil)
-		var buf bytes.Buffer
-		if err := png.Encode(&buf, dst); err != nil {
-			return nil, err
+		if sz >= 256 {
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, dst); err != nil {
+				return nil, err
+			}
+			out = append(out, buf.Bytes())
+			continue
 		}
-		out = append(out, buf.Bytes())
+		out = append(out, encodeIconDIB(dst))
 	}
 	return out, nil
+}
+
+// encodeIconDIB encodes a square RGBA image as a 32-bit BGRA Windows ICO DIB
+// (BITMAPINFOHEADER + bottom-up straight-alpha BGRA XOR bitmap + 1bpp AND mask).
+func encodeIconDIB(img *image.RGBA) []byte {
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	andStride := ((w + 31) / 32) * 4
+	xorSize := w * h * 4
+	andSize := andStride * h
+	buf := make([]byte, 40+xorSize+andSize)
+	le := binary.LittleEndian
+
+	// BITMAPINFOHEADER
+	le.PutUint32(buf[0:], 40)
+	le.PutUint32(buf[4:], uint32(w))
+	le.PutUint32(buf[8:], uint32(h*2)) // XOR + AND combined height
+	le.PutUint16(buf[12:], 1)          // biPlanes
+	le.PutUint16(buf[14:], 32)         // biBitCount
+	le.PutUint32(buf[16:], 0)          // BI_RGB
+	le.PutUint32(buf[20:], uint32(xorSize+andSize))
+
+	xor := buf[40 : 40+xorSize]
+	andMask := buf[40+xorSize:]
+	for y := 0; y < h; y++ {
+		srcY := b.Min.Y + (h - 1 - y) // bottom-up
+		xorRow := y * w * 4
+		andRow := y * andStride
+		for x := 0; x < w; x++ {
+			c := color.NRGBAModel.Convert(img.RGBAAt(b.Min.X+x, srcY)).(color.NRGBA)
+			p := xorRow + x*4
+			xor[p+0] = c.B
+			xor[p+1] = c.G
+			xor[p+2] = c.R
+			xor[p+3] = c.A
+			if c.A == 0 {
+				andMask[andRow+(x>>3)] |= 0x80 >> uint(x&7)
+			}
+		}
+	}
+	return buf
 }
 
 func sortedU16Keys[V any](m map[uint16]V) []uint16 {

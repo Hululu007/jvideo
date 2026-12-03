@@ -43,15 +43,16 @@ func (otherPlatform) FreeDiskSpace(dir string) (uint64, error) {
 	return st.Bavail * uint64(st.Bsize), nil
 }
 
-func (otherPlatform) HasRunningApp(string) (bool, error)              { return false, nil }
-func (otherPlatform) CloseRunningApp(string) error                    { return nil }
-func (otherPlatform) CreateShortcut(string, string, string, string) error { return nil }
-func (otherPlatform) RemoveShortcut(string) error                     { return nil }
-func (otherPlatform) DesktopShortcutPath() string                     { return "" }
-func (otherPlatform) StartMenuShortcutPath() string                   { return "" }
-func (otherPlatform) WriteUninstallRegistry(Metadata, string) error   { return nil }
-func (otherPlatform) DeleteUninstallRegistry() error                  { return nil }
-func (otherPlatform) DeleteLoginEntry() error                         { return nil }
-func (otherPlatform) RemoveUserDataDirs() error                       { return nil }
-func (otherPlatform) LaunchApp(string) error                          { return nil }
-func (otherPlatform) ScheduleSelfDeleteDir(string) error              { return nil }
+func (otherPlatform) HasRunningApp(string) (bool, error)                          { return false, nil }
+func (otherPlatform) CloseRunningApp(string) error                                { return nil }
+func (otherPlatform) CreateShortcut(string, string, string, string, string) error { return nil }
+func (otherPlatform) RemoveShortcut(string) error                                 { return nil }
+func (otherPlatform) DesktopShortcutPath() string                                 { return "" }
+func (otherPlatform) StartMenuShortcutPath() string                               { return "" }
+func (otherPlatform) WriteUninstallRegistry(Metadata, string, string) error       { return nil }
+func (otherPlatform) DeleteUninstallRegistry() error                              { return nil }
+func (otherPlatform) DeleteLoginEntry() error                                     { return nil }
+func (otherPlatform) RemoveUserDataDirs() error                                   { return nil }
+func (otherPlatform) LaunchApp(string) error                                      { return nil }
+func (otherPlatform) ScheduleSelfDeleteDir(string) error                          { return nil }
+func (otherPlatform) RefreshShellIcons(...string)                                 {}
