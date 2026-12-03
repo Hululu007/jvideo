@@ -56,7 +56,7 @@ jobs:
           if (-not $section.Success -or [string]::IsNullOrWhiteSpace($section.Groups[1].Value)) {
             throw "CHANGELOG.md 缺少 ## [$version] 的更新记录"
           }
-          $section.Groups[1].Value.Trim() | Set-Content release-notes.md -Encoding utf8
+          $section.Groups[1].Value.Trim() | Set-Content (Join-Path $env:RUNNER_TEMP 'jvideo-release-notes.md') -Encoding utf8
 
           $readme = Get-Content README.md -Raw -Encoding utf8
           $matches = [regex]::Matches($readme, '(?:releases/v|jvideo-setup-)((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?=[/\-])')
@@ -82,12 +82,9 @@ jobs:
           JVIDEO_VERSION: ${{ steps.version.outputs.number }}
         run: |
           $ErrorActionPreference = 'Stop'
-          go tool mygo build -platform windows/amd64 -version "$env:JVIDEO_VERSION" -skip-installer -o dist
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          $setup = "dist/windows-amd64/jvideo-setup-$($env:JVIDEO_VERSION)-amd64.exe"
-          go run ./cmd/pack-installer -stage dist/windows-amd64 -version "$env:JVIDEO_VERSION" -arch amd64 -out $setup
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $out = Join-Path $env:RUNNER_TEMP 'jvideo-release-build'
+          ./scripts/build-windows.ps1 -OutDir $out
+          $setup = Join-Path $out "windows-amd64/jvideo-setup-$($env:JVIDEO_VERSION)-amd64.exe"
 
           if (-not (Test-Path $setup) -or (Get-Item $setup).Length -le 0) {
             throw "未找到 Windows 安装包: $setup"
@@ -118,6 +115,7 @@ jobs:
           $tag = $env:GITHUB_REF_NAME
           $installer = "artifacts/jvideo-setup-$($env:JVIDEO_VERSION)-amd64.exe"
           $checksums = 'artifacts/SHA256SUMS.txt'
+          $notes = Join-Path $env:RUNNER_TEMP 'jvideo-release-notes.md'
           $targetVer = [version]$env:JVIDEO_VERSION
           $latestFlag = '--latest'
           $isLatest = 'true'
@@ -134,10 +132,10 @@ jobs:
           if ($LASTEXITCODE -eq 0) {
             gh release upload $tag $installer $checksums --repo $env:GITHUB_REPOSITORY --clobber
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-            gh release edit $tag --repo $env:GITHUB_REPOSITORY $latestFlag --title "Jvideo v$env:JVIDEO_VERSION" --notes-file release-notes.md
+            gh release edit $tag --repo $env:GITHUB_REPOSITORY $latestFlag --title "Jvideo v$env:JVIDEO_VERSION" --notes-file $notes
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           } else {
-            gh release create $tag $installer $checksums --repo $env:GITHUB_REPOSITORY --verify-tag $latestFlag --title "Jvideo v$env:JVIDEO_VERSION" --notes-file release-notes.md
+            gh release create $tag $installer $checksums --repo $env:GITHUB_REPOSITORY --verify-tag $latestFlag --title "Jvideo v$env:JVIDEO_VERSION" --notes-file $notes
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
           "is_latest=$isLatest" >> $env:GITHUB_OUTPUT

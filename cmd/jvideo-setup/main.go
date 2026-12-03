@@ -61,6 +61,9 @@ func parseCLIArgs(exePath string, args []string) cliArgs {
 func main() {
 	exePath, _ := os.Executable()
 	cli := parseCLIArgs(exePath, os.Args[1:])
+	if cli.uninstall && cli.dir == "" && strings.EqualFold(filepath.Base(exePath), installer.UninstallExeName) {
+		cli.dir = filepath.Dir(exePath)
+	}
 	plat := installer.DefaultPlatform()
 
 	var bundle *installer.Bundle

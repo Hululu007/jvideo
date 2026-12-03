@@ -3,10 +3,12 @@ package installer
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -141,8 +143,38 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 		}
 	}
 
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return dir, err
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return dir, err
+	}
+	defer root.Close()
+	installed, err := readInstalledFiles(root)
+	if err != nil {
+		return dir, err
+	}
+	saveFiles := func() error {
+		if err := writeInstalledFiles(root, installed); err != nil {
+			return fmt.Errorf("写入安装文件清单失败：%w", err)
+		}
+		return nil
+	}
+	// Preserve legacy ownership before extracting over the old files, including the icon.
+	if err := saveFiles(); err != nil {
+		return dir, err
+	}
+	recordFile := func(relPath string) error {
+		if slices.Contains(installed, relPath) {
+			return nil
+		}
+		installed = append(installed, relPath)
+		return saveFiles()
+	}
+
 	emit(0.12, "正在解压应用文件…", fmt.Sprintf("共 %d 个文件", bundle.Meta.FileCount))
-	err = bundle.ExtractTo(dir, func(doneBytes, totalBytes int64, relPath string) {
+	err = bundle.extractTo(root, func(doneBytes, totalBytes int64, relPath string) {
 		frac := float32(0.12)
 		if totalBytes > 0 {
 			ratio := float32(doneBytes) / float32(totalBytes)
@@ -152,7 +184,7 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 			frac = 0.12 + ratio*0.70
 		}
 		emit(frac, "正在解压应用文件…", relPath)
-	})
+	}, recordFile)
 	if err != nil {
 		return dir, err
 	}
@@ -171,9 +203,30 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 		exeName = ExeName
 	}
 	targetExe := filepath.Join(dir, exeName)
-	iconPath := prepareVersionedIcon(dir)
+	iconName, ico := versionedIcon(root)
+	if iconName != "" && root.WriteFile(iconName, ico, 0o644) != nil {
+		iconName = ""
+	}
 	iconLocation := targetExe + ",0"
-	if iconPath != "" {
+	if iconName != "" {
+		if err := recordFile(iconName); err != nil {
+			return dir, err
+		}
+		installed = slices.DeleteFunc(installed, func(name string) bool {
+			if name == iconName || !strings.HasPrefix(name, versionedIconPrefix) || !strings.HasSuffix(name, ".ico") {
+				return false
+			}
+			hash := strings.TrimSuffix(strings.TrimPrefix(name, versionedIconPrefix), ".ico")
+			_, err := hex.DecodeString(hash)
+			return len(hash) == 8 && err == nil && removeInstalledFile(root, name) == nil
+		})
+	}
+	if err := saveFiles(); err != nil {
+		return dir, err
+	}
+	iconPath := ""
+	if iconName != "" {
+		iconPath = filepath.Join(dir, iconName)
 		iconLocation = iconPath + ",0"
 	}
 
@@ -225,11 +278,10 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 		}
 	}
 
+	existing := plat.ExistingInstall()
 	dir := strings.TrimSpace(opts.InstallDir)
 	if dir == "" {
-		if ex := plat.ExistingInstall(); ex.Found && ex.InstallDir != "" {
-			dir = ex.InstallDir
-		}
+		dir = existing.InstallDir
 	}
 	if dir == "" {
 		dir = plat.DefaultInstallDir()
@@ -240,6 +292,19 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return fmt.Errorf("无法打开 Jvideo 安装目录：%w", err)
+	}
+	defer root.Close()
+	files, err := readInstalledFiles(root)
+	if err != nil {
+		return fmt.Errorf("读取安装文件清单失败：%w", err)
+	}
+	if files == nil {
+		return errors.New("指定目录没有找到 Jvideo 安装文件")
+	}
+	cleanRegistration := !existing.Found || sameInstallDir(dir, existing.InstallDir)
 
 	running, err := plat.HasRunningApp(dir)
 	if err == nil && running {
@@ -251,43 +316,46 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 			return fmt.Errorf("无法关闭正在运行的 Jvideo，请手动退出后重试：%w", err)
 		}
 	}
-
-	emit(0.32, "正在移除快捷方式…", "")
-	var removedShortcuts []string
-	if sm := plat.StartMenuShortcutPath(); sm != "" {
-		_ = plat.RemoveShortcut(sm)
-		removedShortcuts = append(removedShortcuts, sm)
+	emit(0.30, "正在删除应用文件…", dir)
+	// Keep the ownership record while removing files so a retry can pick up
+	// even if the app executable was already removed.
+	if err := writeInstalledFiles(root, files); err != nil {
+		return fmt.Errorf("保存卸载文件清单失败：%w", err)
 	}
-	if dt := plat.DesktopShortcutPath(); dt != "" {
-		_ = plat.RemoveShortcut(dt)
-		removedShortcuts = append(removedShortcuts, dt)
+	if err := removeApplicationFiles(root, files); err != nil {
+		return fmt.Errorf("删除应用文件失败：%w", err)
 	}
-	plat.RefreshShellIcons(removedShortcuts...)
-
-	emit(0.52, "正在清理系统注册信息…", "")
-	_ = plat.DeleteUninstallRegistry()
-	_ = plat.DeleteLoginEntry()
-
-	if opts.RemoveUserData {
-		emit(0.68, "正在清理本机设置与缓存…", "")
-		_ = plat.RemoveUserDataDirs()
+	if err := root.Close(); err != nil {
+		return err
 	}
 
-	emit(0.82, "正在删除应用文件…", dir)
-	selfExe, _ := os.Executable()
-	selfClean := filepath.Clean(selfExe)
-	if entries, err := os.ReadDir(dir); err == nil {
-		for _, e := range entries {
-			p := filepath.Join(dir, e.Name())
-			if selfClean != "" && strings.EqualFold(filepath.Clean(p), selfClean) {
-				continue
-			}
-			_ = os.RemoveAll(p)
+	if cleanRegistration {
+		emit(0.32, "正在移除快捷方式…", "")
+		var removedShortcuts []string
+		if sm := plat.StartMenuShortcutPath(); sm != "" {
+			_ = plat.RemoveShortcut(sm)
+			removedShortcuts = append(removedShortcuts, sm)
+		}
+		if dt := plat.DesktopShortcutPath(); dt != "" {
+			_ = plat.RemoveShortcut(dt)
+			removedShortcuts = append(removedShortcuts, dt)
+		}
+		plat.RefreshShellIcons(removedShortcuts...)
+
+		emit(0.52, "正在清理系统注册信息…", "")
+		_ = plat.DeleteUninstallRegistry()
+		_ = plat.DeleteLoginEntry()
+
+		if opts.RemoveUserData {
+			emit(0.68, "正在清理本机设置与缓存…", "")
+			_ = plat.RemoveUserDataDirs()
 		}
 	}
 
 	emit(0.95, "正在收尾清理…", "")
-	_ = plat.ScheduleSelfDeleteDir(dir)
+	if err := plat.ScheduleSelfDeleteDir(dir); err != nil {
+		return fmt.Errorf("安排卸载程序清理失败：%w", err)
+	}
 
 	emit(1.0, "卸载完成", dir)
 	return nil
@@ -295,46 +363,26 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 
 const versionedIconPrefix = "jvideo-icon-"
 
-// prepareVersionedIcon renders the installed icon.png into a content-hashed
-// .ico file inside installDir and removes older versioned .ico files.
-// Pointing Windows shortcuts and DisplayIcon at a fresh content-hashed .ico
-// path bypasses Explorer's stubborn IconCache entries for in-place upgrades.
-func prepareVersionedIcon(installDir string) string {
+// A content-hashed icon path bypasses Explorer's cache on upgrades.
+func versionedIcon(root *os.Root) (string, []byte) {
 	var pngBytes []byte
 	for _, candidate := range []string{
-		filepath.Join(installDir, "icon.png"),
-		filepath.Join(installDir, "resources", "icon.png"),
+		"icon.png",
+		filepath.Join("resources", "icon.png"),
 	} {
-		data, err := os.ReadFile(candidate)
+		data, err := root.ReadFile(candidate)
 		if err == nil && len(data) > 0 {
 			pngBytes = data
 			break
 		}
 	}
 	if len(pngBytes) == 0 {
-		return ""
+		return "", nil
 	}
 	icoBytes, err := BuildWinICO(pngBytes)
 	if err != nil {
-		return ""
+		return "", nil
 	}
 	sum := sha256.Sum256(pngBytes)
-	name := fmt.Sprintf("%s%x.ico", versionedIconPrefix, sum[:4])
-	icoPath := filepath.Join(installDir, name)
-	if err := os.WriteFile(icoPath, icoBytes, 0o644); err != nil {
-		return ""
-	}
-	if entries, err := os.ReadDir(installDir); err == nil {
-		for _, e := range entries {
-			if e.IsDir() {
-				continue
-			}
-			en := e.Name()
-			lower := strings.ToLower(en)
-			if strings.HasPrefix(lower, versionedIconPrefix) && strings.HasSuffix(lower, ".ico") && !strings.EqualFold(en, name) {
-				_ = os.Remove(filepath.Join(installDir, en))
-			}
-		}
-	}
-	return icoPath
+	return fmt.Sprintf("%s%x.ico", versionedIconPrefix, sum[:4]), icoBytes
 }

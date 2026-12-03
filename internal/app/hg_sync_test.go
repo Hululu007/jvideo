@@ -30,15 +30,20 @@ func TestHGProgressUploadKeepsPUGCAsSingleVideo(t *testing.T) {
 
 	// Opened from search: absent from the cloud history, typed by its detail.
 	a.hgSyncProgress(hg.Series{ID: "7300000000000000101", ContentType: hg.ContentTypePUGC}, hg.Episode{ID: "7300000000000000101", Index: 1}, 10*time.Second, time.Minute, true)
-	waitForUploads(1)
+	// Keep the first upload's completion queued until the next two checkpoints.
 	// Typed only by its episode listing.
 	a.hgSyncProgress(hg.Series{ID: "7300000000000000102"}, hg.Episode{ID: "7300000000000000102", Index: 1, ContentType: hg.ContentTypePUGC}, 10*time.Second, time.Minute, true)
 	// A drama stays a series.
 	a.hgSyncProgress(hg.Series{ID: "7300000000000000103"}, hg.Episode{ID: "7400000000000000103", Index: 2}, 10*time.Second, time.Minute, true)
+	// Returning to a queued title should make it the last uploaded title.
+	a.hgSyncProgress(hg.Series{ID: "7300000000000000102"}, hg.Episode{ID: "7300000000000000102", Index: 1, ContentType: hg.ContentTypePUGC}, 20*time.Second, time.Minute, true)
 	ups := waitForUploads(3)
-	for i, want := range []int{hg.BookTypeSingle, hg.BookTypeSingle, 0} {
+	for i, want := range []int{hg.BookTypeSingle, 0, hg.BookTypeSingle} {
 		if ups[i].BookType != want {
 			t.Fatalf("upload %d BookType = %d, want %d", i, ups[i].BookType, want)
 		}
+	}
+	if ups[2].Series.ID != "7300000000000000102" || ups[2].Position != 20*time.Second {
+		t.Fatalf("latest progress should be uploaded last: %+v", ups[2])
 	}
 }

@@ -1455,7 +1455,7 @@ func (a *app) neteaseQueueDrawer(c *ui.Context, n *neteaseApp) {
 			row.HandleInput(func(ev ui.InputEvent) bool {
 				if ev.Kind == ui.InputPointerDown && ev.Button == 0 && !removed {
 					p.queueIdx = i
-					a.neteaseLoadCurrent(0)
+					a.neteaseLoadCurrent(0, true)
 					return true
 				}
 				return false

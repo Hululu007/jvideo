@@ -367,3 +367,28 @@ func TestUpdateSettingsAndManualCheck(t *testing.T) {
 		t.Fatalf("expected clean quit after installer launch: quitCalled=%v quitting=%v", quitCalled, a.quitting)
 	}
 }
+
+func TestReleaseUpdaterChecksGitHubWhenMirrorIsBehind(t *testing.T) {
+	for _, mirrorTag := range []string{"v0.1.0", "v0.2.0"} {
+		t.Run(mirrorTag, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				tag := "v0.3.0"
+				if r.URL.Path == "/mirror" {
+					tag = mirrorTag
+				}
+				_ = json.NewEncoder(w).Encode(releaseFeed{TagName: tag})
+			}))
+			defer server.Close()
+			u := &releaseUpdater{
+				feeds:          []string{server.URL + "/mirror", server.URL + "/github"},
+				currentVersion: func() string { return "0.1.0" },
+				goos:           "darwin",
+				allowAnyHost:   true,
+			}
+			r, err := u.Check(t.Context())
+			if err != nil || r == nil || r.Version != "0.3.0" {
+				t.Fatalf("expected v0.3.0 from GitHub, got %+v, %v", r, err)
+			}
+		})
+	}
+}

@@ -74,6 +74,7 @@ type neteasePlayer struct {
 	lyrics        []netease.LyricLine
 	lyricsLoading bool
 	lyricsSongID  int64
+	lyricsGen     int
 	showTrans     bool
 	lyricList     ui.ListState
 	lastLyricIdx  int
@@ -147,7 +148,7 @@ func (a *app) neteasePlayQueue(songs []netease.Song, idx int) {
 	p := n.player
 	p.queue = append([]netease.Song(nil), songs...)
 	p.queueIdx = idx
-	a.neteaseLoadCurrent(0)
+	a.neteaseLoadCurrent(0, true)
 }
 
 // neteasePlaySong plays a single song, reusing it if already in queue or inserting it next.
@@ -157,7 +158,7 @@ func (a *app) neteasePlaySong(song netease.Song) {
 	for i, s := range p.queue {
 		if s.ID == song.ID && song.ID > 0 {
 			p.queueIdx = i
-			a.neteaseLoadCurrent(0)
+			a.neteaseLoadCurrent(0, true)
 			return
 		}
 	}
@@ -169,10 +170,10 @@ func (a *app) neteasePlaySong(song netease.Song) {
 		p.queue = append(p.queue[:insertAt], append([]netease.Song{song}, p.queue[insertAt:]...)...)
 		p.queueIdx = insertAt
 	}
-	a.neteaseLoadCurrent(0)
+	a.neteaseLoadCurrent(0, true)
 }
 
-func (a *app) neteaseLoadCurrent(seekTo time.Duration) {
+func (a *app) neteaseLoadCurrent(seekTo time.Duration, play bool) {
 	n := a.netease
 	if n == nil || n.svc == nil || n.player == nil {
 		return
@@ -184,7 +185,7 @@ func (a *app) neteaseLoadCurrent(seekTo time.Duration) {
 	song := p.queue[p.queueIdx]
 	a.neteaseStopAudioOnly()
 
-	p.resume = 0
+	p.resume = seekTo
 	p.loadGen++
 	gen := p.loadGen
 	ctx, cancel := context.WithCancel(context.Background())
@@ -193,7 +194,7 @@ func (a *app) neteaseLoadCurrent(seekTo time.Duration) {
 	p.current = &sCopy
 	p.stream = netease.SongURL{}
 	p.loading = true
-	p.paused = false
+	p.paused = !play
 	p.err = ""
 
 	if p.lyricsSongID != song.ID {
@@ -293,13 +294,15 @@ func (a *app) neteaseFetchLyrics(songID int64) {
 		return
 	}
 	p := n.player
+	p.lyricsGen++
+	gen := p.lyricsGen
 	svc := n.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), neteaseRequestTimeout)
 		lines, err := svc.SongLyric(ctx, songID)
 		cancel()
 		a.post(func() {
-			if a.netease != n || p.lyricsSongID != songID {
+			if a.netease != n || p.lyricsGen != gen {
 				return
 			}
 			p.lyricsLoading = false
@@ -337,8 +340,10 @@ func (a *app) neteaseTogglePlay() {
 	}
 	p := n.player
 	if p.audio == nil {
-		if !p.loading {
-			a.neteaseLoadCurrent(p.resume)
+		if p.loading {
+			p.paused = !p.paused
+		} else {
+			a.neteaseLoadCurrent(p.resume, true)
 		}
 		return
 	}
@@ -367,7 +372,7 @@ func (a *app) neteaseStepTrack(delta int) {
 			p.paused = false
 			p.audio.Play()
 		} else {
-			a.neteaseLoadCurrent(0)
+			a.neteaseLoadCurrent(0, true)
 		}
 		return
 	}
@@ -380,7 +385,7 @@ func (a *app) neteaseStepTrack(delta int) {
 	} else {
 		p.queueIdx = (p.queueIdx + delta%count + count) % count
 	}
-	a.neteaseLoadCurrent(0)
+	a.neteaseLoadCurrent(0, true)
 }
 
 func (a *app) neteaseSeek(at time.Duration) {
@@ -441,8 +446,12 @@ func (a *app) neteaseSetQuality(q netease.Quality) {
 	n.player.quality = q
 	a.toast = "音质已切换为 " + q.Detail()
 	if n.player.current != nil {
+		if a.mode != modeNetease {
+			a.neteaseHibernate()
+			return
+		}
 		pos := a.neteasePosition()
-		a.neteaseLoadCurrent(pos)
+		a.neteaseLoadCurrent(pos, !n.player.paused)
 	}
 }
 
@@ -455,17 +464,14 @@ func (a *app) neteaseRemoveFromQueue(idx int) {
 	p.queue = append(p.queue[:idx], p.queue[idx+1:]...)
 	switch {
 	case len(p.queue) == 0:
-		a.neteaseReleaseAudio()
-		p.current = nil
-		p.queueIdx = -1
-		p.lyrics = nil
+		a.neteaseClearQueue()
 	case idx < p.queueIdx:
 		p.queueIdx--
 	case idx == p.queueIdx:
 		if p.queueIdx >= len(p.queue) {
 			p.queueIdx = 0
 		}
-		a.neteaseLoadCurrent(0)
+		a.neteaseLoadCurrent(0, true)
 	}
 }
 
@@ -479,6 +485,11 @@ func (a *app) neteaseClearQueue() {
 	n.player.queueIdx = -1
 	n.player.current = nil
 	n.player.lyrics = nil
+	n.player.lyricsGen++
+	n.player.lyricsSongID = 0
+	n.player.lyricsLoading = false
+	n.player.stream = netease.SongURL{}
+	n.player.err = ""
 	n.lyricsOpen = false
 }
 
@@ -497,13 +508,16 @@ func (a *app) neteasePauseForSuspend() {
 		return
 	}
 	p := a.netease.player
+	if p.loading {
+		p.loadGen++
+	}
 	if p.loadCancel != nil {
 		p.loadCancel()
 		p.loadCancel = nil
 	}
 	p.loading = false
+	p.paused = true
 	if p.audio != nil && p.audio.Playing() {
-		p.paused = true
 		p.audio.Pause()
 	}
 }
@@ -546,6 +560,7 @@ func (a *app) neteaseReleaseAudio() {
 	a.neteaseStopAudioOnly()
 	a.netease.player.loading = false
 	a.netease.player.paused = true
+	a.netease.player.resume = 0
 }
 
 func fmtSongID(id int64) string {

@@ -83,6 +83,38 @@ func TestSettings(t *testing.T) {
 	}
 }
 
+func TestSettingsRetryAfterWriteFailure(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "settings")
+	path := filepath.Join(dir, "settings.json")
+	a := &app{}
+	a.loadSettings(path)
+	a.upd.auto = false
+	if err := os.WriteFile(dir, []byte("temporary obstacle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	a.saveSettingsAt(now, false)
+	if a.toast == "" {
+		t.Fatal("expected failed write to be reported")
+	}
+	a.toast = ""
+	if delay := a.saveSettingsAt(now.Add(time.Second), false); delay != 4*time.Second || a.toast != "" {
+		t.Fatalf("a redraw retried early or repeated the failure notification: delay=%s toast=%q", delay, a.toast)
+	}
+	if delay := a.saveSettingsAt(now.Add(5*time.Second), false); delay != 5*time.Second || a.toast != "" {
+		t.Fatalf("continued failure should wait and stay quiet: delay=%s toast=%q", delay, a.toast)
+	}
+	if err := os.Remove(dir); err != nil {
+		t.Fatal(err)
+	}
+	a.saveSettingsAt(now.Add(10*time.Second), false)
+	var reloaded app
+	reloaded.loadSettings(path)
+	if reloaded.upd.auto {
+		t.Fatal("update preference was lost after storage recovered and saveSettings ran again")
+	}
+}
+
 // ⌘⇧] makes the window see-through for watching over other work (#15),
 // pinning it, up to 70%; ⌘⇧[ takes it back; the next launch has it again.
 func TestSeeThroughKeys(t *testing.T) {

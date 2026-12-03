@@ -290,7 +290,10 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 		}
 	}
 
-	var lastErr error
+	var lastErr, assetErr error
+	var checked bool
+	var best *release
+	var bestVer semver
 	for _, feedURL := range u.feeds {
 		feed, err := u.fetchFeed(ctx, feedURL)
 		if err != nil {
@@ -307,7 +310,11 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 			continue
 		}
 		if hasCur && remoteVer.compare(curVer) <= 0 {
-			return nil, nil
+			checked = true
+			continue
+		}
+		if best != nil && remoteVer.compare(bestVer) <= 0 {
+			continue
 		}
 
 		pageURL := fmt.Sprintf("%s/tag/v%s", defaultReleasesPageURL, remoteVer.String())
@@ -321,7 +328,7 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 			if openFn == nil {
 				openFn = mygo.Shell.OpenExternal
 			}
-			return &release{
+			best = &release{
 				Version:  remoteVer.String(),
 				Notes:    strings.TrimSpace(feed.Body),
 				openOnly: true,
@@ -329,7 +336,9 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 				install: func(context.Context, func(int64, int64)) error {
 					return openFn(pageURL)
 				},
-			}, nil
+			}
+			bestVer = remoteVer
+			continue
 		}
 
 		arch := u.goarch
@@ -340,25 +349,35 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 		installerAsset, okInst := findAsset(feed.Assets, wantInstaller)
 		checksumAsset, okSum := findAsset(feed.Assets, checksumAssetName)
 		if !okInst || !okSum {
-			lastErr = fmt.Errorf("发布清单缺少 %s 或 %s", wantInstaller, checksumAssetName)
+			assetErr = fmt.Errorf("发布清单缺少 %s 或 %s", wantInstaller, checksumAssetName)
 			continue
 		}
 		if err := u.validateURL(installerAsset.BrowserDownloadURL); err != nil {
-			lastErr = err
+			assetErr = err
 			continue
 		}
 		if err := u.validateURL(checksumAsset.BrowserDownloadURL); err != nil {
-			lastErr = err
+			assetErr = err
 			continue
 		}
-		return &release{
+		best = &release{
 			Version: remoteVer.String(),
 			Notes:   strings.TrimSpace(feed.Body),
 			pageURL: pageURL,
 			install: func(ctx context.Context, progress func(done, total int64)) error {
 				return u.downloadAndInstall(ctx, installerAsset, checksumAsset, progress)
 			},
-		}, nil
+		}
+		bestVer = remoteVer
+	}
+	if best != nil {
+		return best, nil
+	}
+	if assetErr != nil {
+		return nil, assetErr
+	}
+	if checked {
+		return nil, nil
 	}
 	if lastErr == nil {
 		lastErr = errors.New("未配置更新源")

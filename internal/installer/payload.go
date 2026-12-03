@@ -88,7 +88,7 @@ func PackPayload(stageDir string, meta Metadata) ([]byte, Metadata, error) {
 			if strings.Contains(baseLower, "-setup-") && strings.HasSuffix(baseLower, ".exe") {
 				return nil
 			}
-			if baseLower == strings.ToLower(UninstallExeName) {
+			if baseLower == strings.ToLower(UninstallExeName) || baseLower == installedFileList {
 				return nil
 			}
 		}
@@ -291,12 +291,9 @@ func (b *Bundle) CopyStubTo(destPath string) error {
 	return closeErr
 }
 
-// ExtractTo decompresses the embedded payload into destDir and invokes
-// onProgress as bytes are written.
-func (b *Bundle) ExtractTo(destDir string, onProgress func(doneBytes, totalBytes int64, relPath string)) error {
-	if err := os.MkdirAll(destDir, 0o755); err != nil {
-		return err
-	}
+// extractTo records each opened file before copying it, so interrupted
+// installs also track files that were only partially written.
+func (b *Bundle) extractTo(root *os.Root, onProgress func(doneBytes, totalBytes int64, relPath string), recordFile func(string) error) error {
 	f, err := os.Open(b.Path)
 	if err != nil {
 		return err
@@ -313,7 +310,6 @@ func (b *Bundle) ExtractTo(destDir string, onProgress func(doneBytes, totalBytes
 	tr := tar.NewReader(zr)
 	total := b.Meta.InstalledSize
 	var written int64
-	cleanRoot := filepath.Clean(destDir)
 
 	for {
 		hdr, err := tr.Next()
@@ -329,27 +325,44 @@ func (b *Bundle) ExtractTo(destDir string, onProgress func(doneBytes, totalBytes
 		if cleanRel == "" || cleanRel == "." {
 			continue
 		}
-		target := filepath.Join(cleanRoot, filepath.FromSlash(cleanRel))
-		if !isPathWithin(cleanRoot, target) {
+		target, err := filepath.Localize(cleanRel)
+		if err != nil || strings.EqualFold(target, installedFileList) {
 			return fmt.Errorf("非法安装路径: %s", hdr.Name)
 		}
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
+			if err := root.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
 			mode := os.FileMode(hdr.Mode)
 			if mode == 0 {
 				mode = 0o644
 			}
-			out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+			out, err := root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
+			created := err == nil
+			if errors.Is(err, fs.ErrExist) {
+				out, err = root.OpenFile(target, os.O_WRONLY, mode)
+			}
 			if err != nil {
 				return err
+			}
+			if err := recordFile(cleanRel); err != nil {
+				_ = out.Close()
+				if created {
+					_ = root.Remove(target)
+				}
+				return err
+			}
+			if !created {
+				if err := out.Truncate(0); err != nil {
+					_ = out.Close()
+					return err
+				}
 			}
 			buf := make([]byte, 64*1024)
 			for {
@@ -378,12 +391,4 @@ func (b *Bundle) ExtractTo(destDir string, onProgress func(doneBytes, totalBytes
 		}
 	}
 	return nil
-}
-
-func isPathWithin(root, target string) bool {
-	rel, err := filepath.Rel(root, target)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (!strings.HasPrefix(rel, "..") && !filepath.IsAbs(rel))
 }

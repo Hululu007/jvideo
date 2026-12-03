@@ -22,7 +22,6 @@ const (
 	runRegPath             = `Software\Microsoft\Windows\CurrentVersion\Run`
 	startupApprovedRegPath = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
 	createNoWindow         = 0x08000000
-	detachedProcess        = 0x00000008
 )
 
 type windowsPlatform struct{}
@@ -328,15 +327,34 @@ func (windowsPlatform) ScheduleSelfDeleteDir(dir string) error {
 	if strings.TrimSpace(dir) == "" {
 		return nil
 	}
-	clean := filepath.Clean(dir)
-	escaped := strings.ReplaceAll(clean, `"`, `""`)
-	cmd := exec.Command("cmd.exe")
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	const cleanupScript = `if ($env:JVIDEO_SELF_UNINSTALL -eq '1') {
+	Wait-Process -Id ([int]$env:JVIDEO_UNINSTALL_PID) -ErrorAction SilentlyContinue
+	$file = [IO.Path]::Combine($env:JVIDEO_UNINSTALL_DIR, 'Uninstall.exe')
+	for ($attempt = 0; $attempt -lt 20; $attempt++) {
+		try { [IO.File]::Delete($file); break }
+		catch [IO.IOException], [UnauthorizedAccessException] { Start-Sleep -Milliseconds 250 }
+	}
+}
+try { [IO.Directory]::Delete($env:JVIDEO_UNINSTALL_DIR, $false) } catch [IO.IOException] { }
+`
+	cmd := exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-Command", cleanupScript)
+	cmd.Dir = os.TempDir()
+	cmd.Env = append(os.Environ(), "JVIDEO_UNINSTALL_DIR="+abs, fmt.Sprintf("JVIDEO_UNINSTALL_PID=%d", os.Getpid()), "JVIDEO_SELF_UNINSTALL=0")
+	if isRunningUninstaller(dir) {
+		cmd.Env = append(cmd.Env, "JVIDEO_SELF_UNINSTALL=1")
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		HideWindow:    true,
-		CreationFlags: createNoWindow | detachedProcess,
-		CmdLine:       fmt.Sprintf(`cmd.exe /C timeout /t 2 /nobreak >nul & rmdir /s /q "%s"`, escaped),
+		CreationFlags: createNoWindow,
 	}
-	return cmd.Start()
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	return cmd.Process.Release()
 }
 
 var (

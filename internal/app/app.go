@@ -442,6 +442,8 @@ type app struct {
 	settingsFile string       // where the settings are kept, "" not to keep them
 	saved        settings     // as last written
 
+	settingsRetryAt time.Time
+
 	hub    *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
 	hubUI  hubUIState // its 历史 / 全部来源搜索 panel
 	hubRev int        // counts what was recorded, so the panel reloads after one
@@ -3207,6 +3209,7 @@ func Run() error {
 			_ = a.syncBossKey()
 		}
 		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+			a.saveSettings()
 			a.quitting = true
 			if a.portrait {
 				a.exitPortrait()

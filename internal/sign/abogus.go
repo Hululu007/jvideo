@@ -8,6 +8,7 @@ package sign
 import (
 	"math/rand/v2"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf16"
 )
@@ -43,6 +44,7 @@ var (
 type Signer struct {
 	UserAgent   string
 	BrowserInfo string
+	mu          sync.Mutex
 	rng         *rand.Rand
 }
 
@@ -53,6 +55,8 @@ func New(userAgent string) *Signer {
 // Sign returns a_bogus for a query string (without a_bogus itself) and the
 // request body ("" for GET).
 func (s *Signer) Sign(query, body string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.sign(query, body, time.Now().UnixMilli())
 }
 

@@ -156,10 +156,8 @@ func (a *app) neteasePollQR(ctx context.Context, gen int, key string) {
 			if err != nil {
 				continue
 			}
-			done := false
 			a.post(func() {
 				if a.netease != n || n.qrGen != gen || !n.loginOpen {
-					done = true
 					return
 				}
 				n.qrStatus = res.Status
@@ -170,7 +168,6 @@ func (a *app) neteasePollQR(ctx context.Context, gen int, key string) {
 					n.qrMsg = "扫码成功，请在手机上确认登录"
 				case netease.QRExpired:
 					n.qrMsg = "二维码已过期，请点击刷新"
-					done = true
 				case netease.QRConfirmed:
 					n.signedIn = true
 					n.account = res.Account
@@ -182,10 +179,9 @@ func (a *app) neteasePollQR(ctx context.Context, gen int, key string) {
 					}
 					a.toast = "已登录网易云音乐：" + name
 					a.neteaseFetchMine(true)
-					done = true
 				}
 			})
-			if done || res.Status == netease.QRExpired || res.Status == netease.QRConfirmed {
+			if res.Status == netease.QRExpired || res.Status == netease.QRConfirmed {
 				return
 			}
 		}

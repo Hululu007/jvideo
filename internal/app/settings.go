@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -282,16 +283,26 @@ func (a *app) current() settings {
 	}
 }
 
-// saveSettings writes the settings once they changed, as each frame ends.
 func (a *app) saveSettings() {
+	a.saveSettingsAt(time.Now(), true)
+}
+
+// saveSettingsAt returns when the view should try again after a failed write.
+func (a *app) saveSettingsAt(now time.Time, force bool) time.Duration {
+	const retryDelay = 5 * time.Second
 	s := a.current()
 	if a.settingsFile == "" || s.equal(a.saved) {
-		return
+		a.settingsRetryAt = time.Time{}
+		return 0
 	}
-	a.saved = s
-	b, _ := json.MarshalIndent(s, "", "  ")
+	if wait := a.settingsRetryAt.Sub(now); !force && wait > 0 {
+		return wait
+	}
+	b, err := json.MarshalIndent(s, "", "  ")
 	tmp := a.settingsFile + ".tmp"
-	err := os.MkdirAll(filepath.Dir(a.settingsFile), 0o755)
+	if err == nil {
+		err = os.MkdirAll(filepath.Dir(a.settingsFile), 0o755)
+	}
 	if err == nil {
 		err = os.WriteFile(tmp, b, 0o644)
 	}
@@ -299,8 +310,17 @@ func (a *app) saveSettings() {
 		err = os.Rename(tmp, a.settingsFile)
 	}
 	if err != nil {
-		a.toast = "设置没存上：" + err.Error()
+		firstFailure := a.settingsRetryAt.IsZero()
+		a.settingsRetryAt = now.Add(retryDelay)
+		if firstFailure {
+			a.toast = "设置没存上：" + err.Error()
+			return time.Millisecond
+		}
+		return retryDelay
 	}
+	a.saved = s
+	a.settingsRetryAt = time.Time{}
+	return 0
 }
 
 // qualityChoices are the settings dialog's definitions, Douyin's pick first.

@@ -533,6 +533,44 @@ func TestNeteaseQRLoginMineAndHubIntegration(t *testing.T) {
 	})
 }
 
+func TestNeteaseQualityChangeKeepsPauseAndPosition(t *testing.T) {
+	svc := defaultStubNetease()
+	a, tt, opened := newNeteaseTestApp(t, svc)
+	defer a.neteaseClose()
+	a.switchMode(modeNetease)
+	a.neteasePlayQueue(svc.newSongs, 0)
+	waitUntil(t, a, tt, "first track playing", a.neteasePlaying)
+	a.neteaseTogglePlay()
+	at := 12 * time.Second
+	a.neteaseSeek(at)
+	a.neteaseSetQuality(netease.QualityLossless)
+	waitUntil(t, a, tt, "track reopened with new quality", func() bool {
+		return a.netease.player.audio != nil && len(*opened) == 2
+	})
+	if got := a.neteasePosition(); got != at || a.neteasePlaying() {
+		t.Fatalf("quality change should keep track paused at %v, position=%v playing=%v", at, got, a.neteasePlaying())
+	}
+	a.neteaseSetQuality(netease.QualityExHigh)
+	a.neteaseTogglePlay()
+	waitUntil(t, a, tt, "play request during reload takes effect", a.neteasePlaying)
+	if got := a.neteasePosition(); got != at {
+		t.Fatalf("expected playback at %v, got %v", at, got)
+	}
+	a.neteaseClearQueue()
+	if pos, dur := a.neteasePosition(), a.neteaseDuration(); pos != 0 || dur != 0 {
+		t.Fatalf("cleared queue still reports position=%v duration=%v", pos, dur)
+	}
+	a.neteasePlayQueue(svc.newSongs[:1], 0)
+	waitUntil(t, a, tt, "lyrics reload when replaying the same track", func() bool {
+		return a.neteasePlaying() && len(a.netease.player.lyrics) == 2
+	})
+	a.neteaseRemoveFromQueue(0)
+	a.neteasePlayQueue(svc.newSongs[:1], 0)
+	waitUntil(t, a, tt, "lyrics reload after removing the last track", func() bool {
+		return a.neteasePlaying() && len(a.netease.player.lyrics) == 2
+	})
+}
+
 func TestNeteaseTrayHibernateKeepsPosition(t *testing.T) {
 	svc := defaultStubNetease()
 	a, tt, opened := newNeteaseTestApp(t, svc)

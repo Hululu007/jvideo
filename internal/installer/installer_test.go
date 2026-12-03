@@ -191,6 +191,11 @@ func TestPackOpenInstallUninstallRoundTrip(t *testing.T) {
 	if _, err := OpenBundle(filepath.Join(finalDir, UninstallExeName)); !errors.Is(err, ErrNoPayload) {
 		t.Fatalf("expected ErrNoPayload on Uninstall.exe, got %v", err)
 	}
+	for _, name := range []string{"personal.txt", "resources/personal.txt"} {
+		if err := os.WriteFile(filepath.Join(finalDir, name), []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	// Uninstall flow.
 	if err := Uninstall(context.Background(), plat, UninstallOptions{
@@ -205,6 +210,154 @@ func TestPackOpenInstallUninstallRoundTrip(t *testing.T) {
 	// Unrelated sibling file must remain untouched.
 	if _, err := os.Stat(filepath.Join(chosen, "other.txt")); err != nil {
 		t.Fatalf("unrelated file should stay untouched: %v", err)
+	}
+	for _, name := range []string{"personal.txt", "resources/personal.txt"} {
+		if _, err := os.Stat(filepath.Join(finalDir, name)); err != nil {
+			t.Fatalf("unrelated file %s should stay untouched: %v", name, err)
+		}
+	}
+	for _, name := range []string{ExeName, UninstallExeName, "resources/icon.png"} {
+		if _, err := os.Stat(filepath.Join(finalDir, name)); !os.IsNotExist(err) {
+			t.Fatalf("installed file %s should be removed, stat error = %v", name, err)
+		}
+	}
+}
+
+func TestUninstallLegacyInstallationKeepsUnlistedFiles(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{ExeName, UninstallExeName, ".mygo-files", "icon.svg", "personal.txt", "jvideo-icon-personal.ico"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plat := &fakePlatform{existing: ExistingInstall{Found: true, InstallDir: dir}}
+	if err := Uninstall(t.Context(), plat, UninstallOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{ExeName, UninstallExeName, ".mygo-files", "icon.svg"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Fatalf("legacy file %s should be removed, stat error = %v", name, err)
+		}
+	}
+	for _, name := range []string{"personal.txt", "jvideo-icon-personal.ico"} {
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			t.Fatalf("unrelated file %s should stay untouched: %v", name, err)
+		}
+	}
+}
+
+func TestUninstallProtectsOtherDirectoriesAndRegistration(t *testing.T) {
+	registeredDir := t.TempDir()
+	plat := &fakePlatform{existing: ExistingInstall{Found: true, InstallDir: registeredDir}}
+	otherDir := t.TempDir()
+	uninstaller := filepath.Join(otherDir, UninstallExeName)
+	if err := os.WriteFile(uninstaller, []byte("another app's uninstaller"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := UninstallOptions{InstallDir: otherDir, RemoveUserData: true}
+	if err := Uninstall(t.Context(), plat, opts, nil); err == nil {
+		t.Fatal("expected uninstall to reject a directory with no Jvideo files")
+	}
+	if _, err := os.Stat(uninstaller); err != nil {
+		t.Fatalf("uninstall touched another app's file: %v", err)
+	}
+	if plat.selfDeleteDir != "" || plat.regDeleted || plat.loginDeleted || plat.userDataWiped {
+		t.Fatal("invalid target caused uninstall side effects")
+	}
+
+	// An older Jvideo copy can remove its own files without touching the
+	// registration and shared user data of the active installation.
+	if err := os.WriteFile(filepath.Join(otherDir, ExeName), []byte("Jvideo fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Uninstall(t.Context(), plat, opts, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(otherDir, ExeName)); !os.IsNotExist(err) {
+		t.Fatalf("expected old Jvideo executable to be removed, got %v", err)
+	}
+	if plat.regDeleted || plat.loginDeleted || plat.userDataWiped {
+		t.Fatal("uninstall of old copy affected registered installation")
+	}
+}
+
+func TestInstallUninstallRecoversFromFailedUpgradeAndCorruptList(t *testing.T) {
+	tmp := t.TempDir()
+	stage := filepath.Join(tmp, "stage")
+	if err := os.MkdirAll(filepath.Join(stage, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{ExeName, "lib/new.dll"} {
+		if err := os.WriteFile(filepath.Join(stage, name), []byte("payload"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	payload, meta, err := PackPayload(stage, Metadata{Version: "0.2.1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(tmp, "stub.exe")
+	if err := os.WriteFile(stub, []byte("stub"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	bundlePath := filepath.Join(tmp, "setup.exe")
+	if err := AppendBundle(stub, bundlePath, payload, meta); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := OpenBundle(bundlePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(tmp, AppName)
+	if err := os.MkdirAll(filepath.Join(dir, UninstallExeName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{ExeName, installedFileList, "personal.txt"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plat := &fakePlatform{existing: ExistingInstall{Found: true, InstallDir: dir}}
+	if _, err := Install(t.Context(), bundle, plat, InstallOptions{InstallDir: dir}, nil); err == nil || !strings.Contains(err.Error(), "写入卸载程序失败") {
+		t.Fatalf("expected upgrade to reach the uninstaller write before failing, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "lib/new.dll")); err != nil {
+		t.Fatalf("new file was not extracted before the failure: %v", err)
+	}
+	if err := Uninstall(t.Context(), plat, UninstallOptions{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "lib/new.dll")); !os.IsNotExist(err) {
+		t.Fatalf("failed upgrade's new file should be removed, stat error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "personal.txt")); err != nil {
+		t.Fatalf("unrelated file should stay untouched: %v", err)
+	}
+}
+
+func TestUninstallKeepsFilesWhenInstalledDirectoryWasReplaced(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	personal := filepath.Join(outside, "personal.txt")
+	if err := os.WriteFile(personal, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "lib")); err != nil {
+		t.Skipf("cannot make a directory link: %v", err)
+	}
+	for name, contents := range map[string]string{installedFileList: `["lib/personal.txt","Jvideo.exe"]`, ExeName: "payload"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Uninstall(t.Context(), &fakePlatform{}, UninstallOptions{InstallDir: dir}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(personal); err != nil {
+		t.Fatalf("uninstall touched file outside the install directory: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, ExeName)); !os.IsNotExist(err) {
+		t.Fatalf("uninstall should continue after skipping the replaced directory, stat error = %v", err)
 	}
 }
 

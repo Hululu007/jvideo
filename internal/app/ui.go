@@ -108,7 +108,11 @@ func (a *app) view(c *ui.Context) {
 	mt := a.menuTheme(t)
 	defer a.img.sweep()
 	defer a.photos.sweep()
-	defer a.saveSettings()
+	defer func() {
+		if delay := a.saveSettingsAt(c.Now(), false); delay > 0 {
+			c.After(delay)
+		}
+	}()
 
 	liveInputFocused := a.isShortVideo() && a.liveChat != nil && c.Focused(a.liveChat.input)
 	commentInputFocused := a.isShortVideo() && a.sheet != nil && a.sheet.tab == sheetTabComments && (c.Focused(a.sheet.draft.input) || a.sheet.draft.emojiOpen)
