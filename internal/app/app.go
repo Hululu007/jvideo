@@ -445,7 +445,11 @@ type app struct {
 	settingsFile string       // where the settings are kept, "" not to keep them
 	saved        settings     // as last written
 
-	settingsRetryAt time.Time
+	settingsRetryAt      time.Time
+	settingsDebounce     time.Duration
+	settingsDirtyAt      time.Time
+	settingsPending      settings
+	settingsPendingValid bool
 
 	hub    *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
 	hubUI  hubUIState // its 历史 / 全部来源搜索 panel
@@ -3183,6 +3187,7 @@ func Run() error {
 	a.web.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	a.settingsDebounce = settingsSaveDebounce
 	a.muteAtStart()
 	a.pages = []*page{a.initialPage()}
 	a.openHubLog()

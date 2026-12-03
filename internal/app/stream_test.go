@@ -128,3 +128,38 @@ func TestStreamWatchFailsAStillVideoWithSoundThatReportsNoBuffering(t *testing.T
 		}
 	}
 }
+
+func TestStreamMustAdvanceForMutedVisiblePlayback(t *testing.T) {
+	cases := []struct {
+		name         string
+		playing      bool
+		muted        bool
+		reduceMotion bool
+		want         bool
+	}{
+		{"muted-normal-motion", true, true, false, true},
+		{"muted-reduce-motion", true, true, true, false},
+		{"unmuted-reduce-motion", true, false, true, true},
+		{"unmuted-normal-motion", true, false, false, true},
+		{"paused-muted", false, true, false, false},
+		{"paused-unmuted", false, false, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := streamMustAdvance(tc.playing, tc.muted, tc.reduceMotion)
+			if got != tc.want {
+				t.Fatalf("streamMustAdvance(%v, %v, %v) = %v, want %v",
+					tc.playing, tc.muted, tc.reduceMotion, got, tc.want)
+			}
+			// Verify end-to-end watchState behavior for a frozen stream reporting no buffering.
+			t0 := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
+			p := &streamPlayer{}
+			for i := 0; i <= 50; i++ {
+				p.watchState(t0.Add(time.Duration(i)*500*time.Millisecond), true, false, got, 12*time.Second)
+			}
+			if failed := p.Err() == errNoPicture; failed != tc.want {
+				t.Fatalf("frozen 25s with mustAdvance=%v: err=%v", got, p.Err())
+			}
+		})
+	}
+}
