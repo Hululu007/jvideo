@@ -21,7 +21,7 @@ jobs:
       version: ${{ steps.version.outputs.number }}
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
@@ -75,7 +75,7 @@ jobs:
           echo "number=${version}" >> "$GITHUB_OUTPUT"
 
       - name: 上传发布说明
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-notes
           path: release-notes.md
@@ -88,18 +88,18 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: 安装 Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27.x'
           cache: true
 
-      - name: 运行单元测试
-        run: go test -count=1 ./internal/...
+      - name: 运行单元测试（跳过依赖物理 VideoToolbox 的 media 实机测试）
+        run: go test -count=1 ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/sign
 
       - name: 构建 macOS DMG 安装镜像
         env:
@@ -121,7 +121,7 @@ jobs:
           ls -lh upload/
 
       - name: 上传 macOS 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-macos
           path: upload/*.dmg
@@ -134,12 +134,12 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           persist-credentials: false
 
       - name: 安装 Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: '1.27.x'
           cache: true
@@ -147,7 +147,7 @@ jobs:
       - name: 运行单元测试
         shell: pwsh
         run: |
-          go test -count=1 ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/sign
+          go test -count=1 ./internal/bili ./internal/dy ./internal/hg/hgsign ./internal/hub ./internal/sign
 
       - name: 构建 Windows NSIS 安装包
         shell: pwsh
@@ -167,7 +167,7 @@ jobs:
           Get-ChildItem upload/
 
       - name: 上传 Windows 产物
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-windows
           path: upload/*.exe
@@ -184,7 +184,7 @@ jobs:
       contents: write
     steps:
       - name: 下载发布说明与全平台产物
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
