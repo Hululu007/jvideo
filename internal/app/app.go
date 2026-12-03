@@ -983,6 +983,7 @@ func (a *app) setPip(on bool) {
 			a.pip = nil
 			w.Close()
 		}
+		a.stopDetachedBiliPip()
 		a.redraw()
 		return
 	}
@@ -1007,6 +1008,7 @@ func (a *app) setPip(on bool) {
 		if a.pip == w { // closed from its own window
 			a.pipVideo.hide()
 			a.pip, a.pipOn = nil, false
+			a.stopDetachedBiliPip()
 			a.redraw()
 		}
 	})
@@ -2688,10 +2690,10 @@ func (a *app) syncAwake() {
 	case a.hgPlaying() && a.hg.player != nil:
 		vp := a.hg.player.pl.vp
 		on, display = vp != nil && vp.Playing(), true
-	case a.biliPlaying() && a.bili.player != nil:
+	case (a.biliPlaying() || a.biliHasVideoInPip()) && a.bili.player != nil:
 		vp := a.bili.player.pl.vp
 		on, display = vp != nil && vp.Playing(), true
-	case a.biliLivePlaying() && a.bili.live != nil:
+	case (a.biliLivePlaying() || a.biliHasLiveInPip()) && a.bili.live != nil:
 		vp := a.bili.live.pl.vp
 		on, display = vp != nil && vp.Playing(), true
 	}

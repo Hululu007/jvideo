@@ -34,12 +34,12 @@ func (a *app) pausePlayback() {
 		if hp := a.hg.player; hp != nil && !hp.paused && !hp.finished {
 			a.hgTogglePlay()
 		}
-	case a.biliPlaying():
-		if bp := a.bili.player; bp != nil && !bp.paused && !bp.finished {
+	case a.mode == modeBili && a.bili != nil && a.bili.player != nil:
+		if bp := a.bili.player; !bp.paused && !bp.finished {
 			a.biliTogglePlay()
 		}
-	case a.biliLivePlaying():
-		if lp := a.bili.live; lp != nil && !lp.paused {
+	case a.mode == modeBili && a.bili != nil && a.bili.live != nil:
+		if lp := a.bili.live; !lp.paused {
 			a.biliToggleLivePlay()
 		}
 	}

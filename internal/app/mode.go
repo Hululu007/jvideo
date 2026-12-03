@@ -288,6 +288,8 @@ func (a *app) biliSuspend() {
 	}
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
+	a.pipVideo.hide()
+	a.pipVideo.player = nil
 }
 
 // biliClose cleans up Bilibili resources on window close.
@@ -337,6 +339,7 @@ func (a *app) switchMode(next appMode) {
 	case modeHongguo:
 		a.hgSuspend()
 	case modeBili:
+		a.setPip(false)
 		a.biliSuspend()
 	}
 
