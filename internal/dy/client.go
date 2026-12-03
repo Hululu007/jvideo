@@ -38,10 +38,12 @@ type Client struct {
 	signer       *sign.Signer
 	login        atomic.Pointer[login] // the cookies, which the app's page renews as it writes
 	cookieSaveMu sync.Mutex
-	savedCookies []byte       // last JSON written to cookies.json, to skip unchanged writes
-	web          Web          // the app's Douyin page, which writes go through (write.go)
-	imSeq        atomic.Int32 // the IM requests' sequence
-	refresh      atomic.Int32 // the feed's page, which two lists of it share
+	savedCookies []byte        // last JSON written to cookies.json, to skip unchanged writes
+	loggedOut    bool          // guarded by cookieSaveMu; blocks syncCookies until explicit SaveCookies
+	logoutSeq    atomic.Uint64 // incremented under cookieSaveMu on Logout/MarkLoggedOut
+	web          Web           // the app's Douyin page, which writes go through (write.go)
+	imSeq        atomic.Int32  // the IM requests' sequence
+	refresh      atomic.Int32  // the feed's page, which two lists of it share
 	// replyPageUntil holds a UnixNano deadline while Replies routes through
 	// pageGet, and reads Douyin holds back for verification go to the page:
 	// after the page passed it, or answered replies the client could not.
