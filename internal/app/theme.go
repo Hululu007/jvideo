@@ -6,7 +6,7 @@ import (
 )
 
 // palette is one appearance's colors, for the whole window: its surfaces and
-// ink, and the glass of 引力场's search field, the dock, pills and cards.
+// ink, and the glass of the search field, the dock, pills and cards.
 type palette struct {
 	dark                bool
 	bgHex               string // the window's, shown as it resizes
@@ -17,7 +17,6 @@ type palette struct {
 	hairline            ui.Color
 	hover, press        ui.Color
 	accent              ui.Color
-	veil                []ui.GradientStop // 引力场's backdrop
 
 	searchTint, searchFocus, searchBorder, focusBorder, searchInset, searchShadow ui.Color
 	dockTint, dockBorder, dockInset, dockShadow, dockActiveBg, dockHoverBg        ui.Color
@@ -42,13 +41,6 @@ var (
 		hover:    ui.RGBA(15, 23, 42, 0.05),
 		press:    ui.RGBA(15, 23, 42, 0.08),
 		accent:   ui.Hex("#fe2c55"),
-		// Porcelain: brightest at the center, cooling toward the edges.
-		veil: []ui.GradientStop{
-			{Color: ui.Hex("#ffffff"), At: 0},
-			{Color: ui.Hex("#fafbfe"), At: 0.34},
-			{Color: ui.Hex("#f2f4f9"), At: 0.72},
-			{Color: ui.Hex("#eaedf4"), At: 1},
-		},
 		searchTint:   ui.Hex("#ffffff"),
 		searchFocus:  ui.Hex("#ffffff"),
 		searchBorder: ui.RGBA(15, 23, 42, 0.09),
@@ -89,15 +81,6 @@ var (
 		hover:    ui.RGBA(255, 255, 255, 0.06),
 		press:    ui.RGBA(255, 255, 255, 0.1),
 		accent:   ui.Hex("#fe2c55"),
-		// Black, with a faint sheen ringing the center.
-		veil: []ui.GradientStop{
-			{Color: ui.Hex("#000000"), At: 0},
-			{Color: ui.Hex("#000000"), At: 0.24},
-			{Color: ui.RGBA(130, 152, 210, 0.075), At: 0.38},
-			{Color: ui.RGBA(40, 48, 76, 0.045), At: 0.56},
-			{Color: ui.Hex("#000000"), At: 0.86},
-			{Color: ui.Hex("#000000"), At: 1},
-		},
 		searchTint:   ui.Hex("#08090d"),
 		searchFocus:  ui.Hex("#0c0d13"),
 		searchBorder: ui.RGBA(255, 255, 255, 0.16),
@@ -150,9 +133,9 @@ func paletteFor(dark bool, mode appMode) palette {
 	return p
 }
 
-// orbitIsDark reports whether the window is dark: as chosen, or as the system is.
-func (a *app) orbitIsDark() bool {
-	switch a.orbit.theme {
+// isDark reports whether the window is dark: as chosen, or as the system is.
+func (a *app) isDark() bool {
+	switch a.theme {
 	case "dark":
 		return true
 	case "light":
@@ -170,7 +153,7 @@ func (a *app) applyThemeSource() {
 	if a.win == nil {
 		return
 	}
-	switch a.orbit.theme {
+	switch a.theme {
 	case "dark":
 		mygo.Theme.SetSource(mygo.ThemeDark)
 	case "light":
@@ -180,7 +163,7 @@ func (a *app) applyThemeSource() {
 	}
 }
 
-func (a *app) toggleOrbitTheme() {
-	a.orbit.theme = onOff(a.orbitIsDark(), "light", "dark")
+func (a *app) toggleTheme() {
+	a.theme = onOff(a.isDark(), "light", "dark")
 	a.applyThemeSource()
 }

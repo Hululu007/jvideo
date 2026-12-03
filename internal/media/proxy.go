@@ -165,6 +165,17 @@ var lanProxy = &streamProxy{
 	client: localProxy.client,
 }
 
+// CloseIdleConnections drops idle upstream keep-alive sockets owned by the
+// stream proxy, reducing goroutines and memory while hibernated in the tray.
+func CloseIdleConnections() {
+	if localProxy.client != nil {
+		localProxy.client.CloseIdleConnections()
+	}
+	if lanProxy.client != nil && lanProxy.client != localProxy.client {
+		lanProxy.client.CloseIdleConnections()
+	}
+}
+
 // upstreamIdle is how long a read of a stream's body waits for its next
 // bytes. A connection that goes quiet without closing would hold the
 // player's read for good: Media Foundation then neither plays on nor

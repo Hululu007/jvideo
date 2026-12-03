@@ -102,8 +102,9 @@ type hgPlayer struct {
 	errInfo     hg.ErrorInfo
 	autoRetried bool
 
-	paused     bool
-	resume     time.Duration
+	paused       bool
+	resumePaused bool
+	resume       time.Duration
 	lastAt     time.Duration
 	seekTarget time.Duration
 	seeking    bool
@@ -1101,8 +1102,22 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				hp.resume = 0
 			}
 			volumeNow.Store(a.loudness())
-			hp.paused = false
-			hp.playMedia(a.loudness(), a.muted)
+			if hp.resumePaused {
+				hp.resumePaused = false
+				hp.paused = true
+				hp.pauseMedia()
+				if hp.pl.live != nil {
+					hp.pl.live.SetMuted(a.muted)
+					hp.pl.live.SetVolume(a.loudness())
+				}
+				if cp, ok := hp.pl.vp.(hgClockPlayer); ok {
+					cp.SetMuted(a.muted)
+					cp.SetVolume(a.loudness())
+				}
+			} else {
+				hp.paused = false
+				hp.playMedia(a.loudness(), a.muted)
+			}
 			if h.hist != nil && hp.series.ID != "" {
 				_ = h.hist.RecordProgressAsync(hp.series, ep, startPos)
 				hp.savedAt = time.Now()
@@ -1548,6 +1563,8 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			box.Cursor(ui.CursorNone)
 			picture.Cursor(ui.CursorNone)
 		}
+
+		a.contextMenu(picture, func(m *ui.Menu) { a.hgStageContextMenu(m, hp) })
 
 		picture.Children(func() {
 			if hp.pl.vp != nil {

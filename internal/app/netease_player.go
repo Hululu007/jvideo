@@ -60,6 +60,7 @@ type neteasePlayer struct {
 	stream     netease.SongURL
 	audio      neteaseAudioPlayer
 	paused     bool
+	resume     time.Duration // where to pick up once reopened after tray hibernation
 	loading    bool
 	err        string
 	loadGen    int
@@ -112,7 +113,7 @@ func (a *app) neteasePosition() time.Duration {
 	if p.audio != nil {
 		return p.audio.Position()
 	}
-	return 0
+	return p.resume
 }
 
 func (a *app) neteaseDuration() time.Duration {
@@ -183,6 +184,7 @@ func (a *app) neteaseLoadCurrent(seekTo time.Duration) {
 	song := p.queue[p.queueIdx]
 	a.neteaseStopAudioOnly()
 
+	p.resume = 0
 	p.loadGen++
 	gen := p.loadGen
 	ctx, cancel := context.WithCancel(context.Background())
@@ -336,7 +338,7 @@ func (a *app) neteaseTogglePlay() {
 	p := n.player
 	if p.audio == nil {
 		if !p.loading {
-			a.neteaseLoadCurrent(0)
+			a.neteaseLoadCurrent(p.resume)
 		}
 		return
 	}
@@ -485,6 +487,21 @@ func (a *app) neteasePauseForSuspend() {
 		p.paused = true
 		p.audio.Pause()
 	}
+}
+
+// neteaseHibernate releases the audio decoder for the tray, keeping the queue
+// and position so the next play picks the track up where it was.
+func (a *app) neteaseHibernate() {
+	if a.netease == nil {
+		return
+	}
+	a.neteaseSuspend()
+	if a.netease.player == nil {
+		return
+	}
+	pos := a.neteasePosition()
+	a.neteaseReleaseAudio()
+	a.netease.player.resume = pos
 }
 
 func (a *app) neteaseStopAudioOnly() {

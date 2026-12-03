@@ -358,8 +358,8 @@ func TestNeteaseModeSwitchAndSettingsPersistence(t *testing.T) {
 		t.Fatalf("expected lazy netease init in Douyin mode, got initCalls=%d", initCalls)
 	}
 
-	// Cmd+4 switches into NetEase Cloud Music mode.
-	tt.Key(ui.Cmd, ui.Key4)
+	// Mode menu switches into NetEase Cloud Music mode.
+	a.switchMode(modeNetease)
 	tt.Frame()
 	if a.mode != modeNetease || a.windowTitle() != "Jvideo · 网易云" || a.brandLogo() != neteaseLogo {
 		t.Fatalf("mode=%v title=%q logo=%v", a.mode, a.windowTitle(), a.brandLogo())
@@ -531,4 +531,29 @@ func TestNeteaseQRLoginMineAndHubIntegration(t *testing.T) {
 	waitUntil(t, a, tt, "hub opened netease track", func() bool {
 		return a.mode == modeNetease && a.netease.player.current != nil && a.netease.player.current.ID == 1001 && a.netease.player.audio != nil
 	})
+}
+
+func TestNeteaseTrayHibernateKeepsPosition(t *testing.T) {
+	svc := defaultStubNetease()
+	a, tt, opened := newNeteaseTestApp(t, svc)
+	a.switchMode(modeNetease)
+	a.neteasePlayQueue(svc.newSongs, 0)
+	waitUntil(t, a, tt, "track playing", a.neteasePlaying)
+	a.neteaseSeek(42 * time.Second)
+
+	a.toggleBossHide()
+	first := (*opened)[0]
+	if !a.inTray || a.neteasePlaying() || a.netease.player.audio != nil || first.Playing() {
+		t.Fatalf("boss key did not stop the music: inTray=%v audio=%v", a.inTray, a.netease.player.audio)
+	}
+
+	a.toggleBossHide()
+	if a.inTray || a.neteasePlaying() || a.neteasePosition() != 42*time.Second {
+		t.Fatalf("after restore: inTray=%v pos=%v", a.inTray, a.neteasePosition())
+	}
+	a.neteaseTogglePlay()
+	waitUntil(t, a, tt, "track resumed", a.neteasePlaying)
+	if pos := a.neteasePosition(); pos != 42*time.Second {
+		t.Fatalf("resumed at %v, want 42s", pos)
+	}
 }

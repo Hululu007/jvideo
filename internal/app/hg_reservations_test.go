@@ -115,7 +115,7 @@ func TestHGReleaseCheck(t *testing.T) {
 	}
 	mu.Unlock()
 
-	a.hgSelectRoot(hgRootTrack) // the dock's 追剧; 引力场 has a 追剧 of its own
+	a.hgSelectRoot(hgRootTrack)
 	tt.Frame()
 	if err := tt.Click("我的预约 · 1 部上线"); err != nil {
 		t.Fatalf("%v; texts=%q", err, tt.Texts())

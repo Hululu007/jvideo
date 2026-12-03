@@ -6,8 +6,8 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// logo.png is the app icon's rounded square alone, without the room Apple's
-// grid leaves around it, drawn from resources/icon.svg at 128 pixels.
+// logo.png is the Douyin rounded-square badge at 128 pixels, drawn from
+// resources/douyin-icon.svg.
 //
 //go:embed logo.png
 var logoPNG []byte
@@ -21,7 +21,8 @@ var logo = func() *ui.Bitmap {
 	return b
 }()
 
-// hongguo_logo.png is the Hongguo rounded-square badge at 128 pixels.
+// hongguo_logo.png is the Hongguo rounded-square badge at 128 pixels, drawn
+// from resources/hongguo-icon.svg.
 //
 //go:embed hongguo_logo.png
 var hongguoLogoPNG []byte

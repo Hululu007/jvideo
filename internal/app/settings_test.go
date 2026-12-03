@@ -32,13 +32,16 @@ func TestSettings(t *testing.T) {
 	if !a.settingsOpen || !tt.HasText("播完自动下一个") || !tt.HasText("清晰度") || !tt.HasText("全局倍速") {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
-	// Each page shows alone, chosen at the side.
-	if err := tt.Click("关于"); err != nil {
+	// About tab is removed; each remaining page shows alone, chosen at the side.
+	if tt.HasText("关于") {
+		t.Fatalf("unexpected 关于 tab in settings: %q", tt.Texts())
+	}
+	if err := tt.Click("弹幕"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Jvideo 开发版") || !tt.HasText("已关闭上游自动更新") || tt.HasText("播完自动下一个") {
-		t.Fatalf("关于 page: %q", tt.Texts())
+	if !tt.HasText("显示弹幕") || tt.HasText("播完自动下一个") {
+		t.Fatalf("弹幕 page: %q", tt.Texts())
 	}
 	if err := tt.Click("播放"); err != nil {
 		t.Fatal(err)
@@ -403,7 +406,7 @@ func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
 	for _, theme := range []string{"dark", "light"} {
 		t.Run(theme, func(t *testing.T) {
 			a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsOpen: true})
-			a.orbit.theme = theme
+			a.theme = theme
 			tt := newTester(a)
 			tt.Frame()
 			if err := tt.Click("弹幕"); err != nil {
@@ -474,4 +477,94 @@ func tvClickScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
 		tt.Frame()
 	}
 	t.Fatalf("could not scroll %q into view", label)
+}
+
+func TestStartPageSettingAndInitialPage(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.follow = stub("关注", 1)
+	a.follow.grid = true
+	a.friends = stub("朋友", 1)
+	a.friends.grid = true
+	a.live = stub("直播", 1)
+	a.live.grid = true
+	a.drama = stub("短剧", 1)
+	a.drama.grid = true
+	a.loadSettings(file)
+
+	// Default startup page is 推荐 (direct playback of first video).
+	if got := a.initialPage(); got != a.feed || !got.plays() {
+		t.Fatalf("default initialPage() = %v (plays=%v), want 推荐 (plays=true)", got, got != nil && got.plays())
+	}
+
+	// Change via settings UI and verify persistence across reload.
+	a.settingsOpen = true
+	tt := newTester(a)
+	tt.Frame()
+	if !tt.HasText("启动默认页") {
+		t.Fatalf("settings missing 启动默认页: %q", tt.Texts())
+	}
+	if err := tt.Click("启动默认页选择"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("精选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.startPage != "picks" || a.initialPage() != a.picks {
+		t.Fatalf("after selecting 精选: startPage=%q initialPage=%v", a.startPage, a.initialPage())
+	}
+
+	reloaded := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	reloaded.follow = a.follow
+	reloaded.friends = a.friends
+	reloaded.live = a.live
+	reloaded.drama = a.drama
+	reloaded.loadSettings(file)
+	if reloaded.startPage != "picks" || reloaded.initialPage() != reloaded.picks {
+		t.Fatalf("reloaded startPage=%q initialPage=%v, want picks", reloaded.startPage, reloaded.initialPage())
+	}
+
+	// Verify all supported startPage keys resolve properly and unknown falls back to 推荐.
+	cases := []struct {
+		key  string
+		want *page
+	}{
+		{"", reloaded.feed},
+		{"feed", reloaded.feed},
+		{"unknown", reloaded.feed},
+		{"picks", reloaded.picks},
+		{"follow", reloaded.follow},
+		{"friends", reloaded.friends},
+		{"live", reloaded.live},
+		{"drama", reloaded.drama},
+	}
+	for _, tc := range cases {
+		reloaded.startPage = parseStartPage(tc.key)
+		if got := reloaded.initialPage(); got != tc.want {
+			t.Fatalf("startPage=%q -> %v, want %v", tc.key, got, tc.want)
+		}
+	}
+}
+
+func TestNoOrbitInDouyinAndHongguoDocks(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	tt := newTester(a)
+	tt.Frame()
+	if _, ok := tt.Find("引力场"); ok {
+		t.Fatal("Douyin dock still contains 引力场")
+	}
+	if _, ok := tt.Find("推荐"); !ok {
+		t.Fatal("Douyin dock missing 推荐")
+	}
+
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	if _, ok := tt.Find("引力场"); ok {
+		t.Fatal("Hongguo dock still contains 引力场")
+	}
+	if a.hg == nil || a.hg.root != hgRootDiscover {
+		t.Fatalf("Hongguo default root = %v, want hgRootDiscover", a.hg)
+	}
 }

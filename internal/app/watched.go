@@ -195,7 +195,7 @@ func (a *app) sendWatchedNow() {
 			case a.historyWait != 0:
 				if h := a.mine["观看历史"]; h != nil && h.gen == a.historyWait {
 					h.fetching = false
-					if c := a.cur(); c == h || a.isHome(c) && a.orbit.source == orbitHistory {
+					if c := a.cur(); c == h {
 						a.fill()
 					}
 				}

@@ -342,9 +342,9 @@ func TestHGLazyDiscoverHotSearchAndThemes(t *testing.T) {
 	}
 
 	// Render cleanly in both light and dark themes.
-	a.orbit.theme = "light"
+	a.theme = "light"
 	tt.Frame()
-	a.orbit.theme = "dark"
+	a.theme = "dark"
 	tt.Frame()
 	if !tt.HasText("逆袭龙王") {
 		t.Fatalf("dark theme frame lost content: %q", tt.Texts())
@@ -399,8 +399,8 @@ func TestHGDiscoverChannelCacheAndDeduplication(t *testing.T) {
 		t.Fatalf("unexpected dedup order: %+v", recList.items)
 	}
 
-	// Switch to 漫剧 (already warmed by orbit startup), then back to 推荐:
-	// both channels must reuse their in-memory cache without extra Discover calls.
+	// Switch to 漫剧 (first load fetches once), then back to 推荐 (cached in memory):
+	// switching back to 推荐 must reuse its in-memory cache without extra Discover calls.
 	svc.mu.Lock()
 	recCallsBefore := len(svc.discoverCalls)
 	svc.mu.Unlock()
@@ -416,6 +416,13 @@ func TestHGDiscoverChannelCacheAndDeduplication(t *testing.T) {
 		t.Fatalf("expected 漫剧 content, got %q", tt.Texts())
 	}
 
+	svc.mu.Lock()
+	callsAfterComic := len(svc.discoverCalls)
+	svc.mu.Unlock()
+	if callsAfterComic != recCallsBefore+1 {
+		t.Fatalf("expected first switch to 漫剧 to trigger 1 Discover call, got %d -> %d (%v)", recCallsBefore, callsAfterComic, svc.discoverCalls)
+	}
+
 	if err := tt.Click("推荐"); err != nil {
 		t.Fatal(err)
 	}
@@ -426,8 +433,8 @@ func TestHGDiscoverChannelCacheAndDeduplication(t *testing.T) {
 	svc.mu.Lock()
 	totalCalls := len(svc.discoverCalls)
 	svc.mu.Unlock()
-	if totalCalls != recCallsBefore {
-		t.Fatalf("expected cached channel switches to trigger 0 extra Discover calls, got %d -> %d (%v)", recCallsBefore, totalCalls, svc.discoverCalls)
+	if totalCalls != callsAfterComic {
+		t.Fatalf("expected cached switch back to 推荐 to trigger 0 extra Discover calls, got %d -> %d (%v)", callsAfterComic, totalCalls, svc.discoverCalls)
 	}
 }
 

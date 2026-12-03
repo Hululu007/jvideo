@@ -23,6 +23,7 @@ type images struct {
 	decoding      chan struct{} // full-size source images being decoded at once
 	cacheDir      string        // optional bounded disk cache of scaled cover bytes
 	frame         int
+	gen           int // bumped by clear to discard in-flight downloads
 	bytes         int
 	releasePixels bool        // true on GPU windows: drop CPU pixels after GPU upload
 	failed        func(error) // on the main thread, when a picture fails to load
@@ -94,7 +95,7 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 		}
 		p = &picture{loading: true, used: im.frame}
 		im.m[key] = p
-		go im.load(url, p, maxEdge)
+		go im.load(url, p, maxEdge, im.gen)
 		return nil
 	}
 	p.used = im.frame
@@ -105,7 +106,7 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 			return nil
 		}
 		p.loading = true
-		go im.load(url, p, maxEdge)
+		go im.load(url, p, maxEdge, im.gen)
 		return nil
 	}
 	if p.bmp != nil && p.drawn == 0 {
@@ -123,7 +124,7 @@ func (im *images) failedAt(key string) bool {
 	return p != nil && p.failed
 }
 
-func (im *images) load(url string, p *picture, maxEdge int) {
+func (im *images) load(url string, p *picture, maxEdge, gen int) {
 	var bmp *ui.Bitmap
 	var err error
 	cacheDir := im.cacheDir
@@ -147,6 +148,12 @@ func (im *images) load(url string, p *picture, maxEdge int) {
 	}
 	<-im.slots
 	im.post(func() {
+		if gen != im.gen {
+			if bmp != nil {
+				bmp.ReleasePixels()
+			}
+			return
+		}
 		p.loading, p.bmp, p.failed = false, bmp, err != nil
 		if err != nil && im.failed != nil {
 			im.failed(err)
@@ -186,6 +193,22 @@ func (im *images) sweep() {
 		}
 	}
 	im.frame++
+}
+
+// clear drops every cached bitmap and invalidates in-flight downloads so CPU
+// pixels and GPU textures can be reclaimed while hidden in the background tray.
+func (im *images) clear() {
+	if im == nil {
+		return
+	}
+	im.gen++
+	for _, p := range im.m {
+		if p.bmp != nil && !p.released {
+			p.bmp.ReleasePixels()
+		}
+	}
+	clear(im.m)
+	im.bytes = 0
 }
 
 func decodePicture(data []byte) (*ui.Bitmap, error) {

@@ -134,8 +134,13 @@ func TestModeSwitchLazyHGAndDouyinRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.brandMenuOpen || !tt.HasText("免费短剧 · 漫剧 · 榜单") {
+	if !a.brandMenuOpen || !tt.HasText("红果短剧") || !tt.HasText("哔哩哔哩") {
 		t.Fatalf("brand popover did not open: open=%v texts=%q", a.brandMenuOpen, tt.Texts())
+	}
+	for _, hidden := range []string{"刷抖音 · 直播 · 精选", "免费短剧 · 漫剧 · 榜单", "B站首页 · 热门 · 弹幕"} {
+		if tt.HasText(hidden) {
+			t.Fatalf("brand popover unexpectedly showed subtitle %q", hidden)
+		}
 	}
 	if err := tt.Click("切换到 红果短剧"); err != nil {
 		t.Fatal(err)
@@ -161,18 +166,40 @@ func TestModeSwitchLazyHGAndDouyinRelease(t *testing.T) {
 		t.Fatal("Douyin slot started playing while in Hongguo mode")
 	}
 
-	// Switch back to Douyin via Cmd+1 / Ctrl+1 shortcut.
+	// Mode-switch shortcuts (Cmd/Ctrl+1/2/3) are intentionally unbound to avoid conflicts.
 	tt.Key(ui.Cmd, ui.Key1)
 	tt.Frame()
+	if a.mode != modeHongguo {
+		t.Fatalf("Cmd+1 should not switch mode: mode=%v", a.mode)
+	}
+
+	// Switch back to Douyin via brand switcher popover (no shortcut hint shown).
+	if err := tt.Click("切换模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("⌘1") || tt.HasText("Ctrl+1") || tt.HasText("⌘2") || tt.HasText("Ctrl+2") || tt.HasText("⌘3") || tt.HasText("Ctrl+3") {
+		t.Fatalf("brand popover still shows mode shortcut hints: %q", tt.Texts())
+	}
+	if err := tt.Click("切换到 抖音"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if a.mode != modeDouyin {
-		t.Fatalf("Cmd+1 did not switch back to Douyin: mode=%v", a.mode)
+		t.Fatalf("clicking 抖音 did not switch back to Douyin: mode=%v", a.mode)
 	}
 	if !feed.list[0].vp.Playing() {
 		t.Fatal("expected Douyin slot to resume playing on returning to Douyin mode")
 	}
 
-	// Switch to Hongguo again via Cmd+2 / Ctrl+2: must reuse existing hgApp.
-	tt.Key(ui.Cmd, ui.Key2)
+	// Switch to Hongguo again via popover: must reuse existing hgApp.
+	if err := tt.Click("切换模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("切换到 红果短剧"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if a.mode != modeHongguo || initCalls != 1 {
 		t.Fatalf("second switch to Hongguo: mode=%v initCalls=%d", a.mode, initCalls)
@@ -186,7 +213,7 @@ func TestBrandMenuEscapeAndOutsideClick(t *testing.T) {
 
 	a.brandMenuOpen = true
 	tt.Frame()
-	if !tt.HasText("刷抖音 · 直播 · 精选") {
+	if !tt.HasText("抖音") || !tt.HasText("红果短剧") || !tt.HasText("哔哩哔哩") {
 		t.Fatalf("expected brand menu visible: %q", tt.Texts())
 	}
 
@@ -268,7 +295,7 @@ func TestHongguoShellViewAndAccentIsolation(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
-	for _, want := range []string{"Jvideo · 红果", "双星", "真人剧", "漫剧", "追剧"} {
+	for _, want := range []string{"Jvideo · 红果", "推荐", "真人剧", "漫剧", "发现", "追剧"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Hongguo view missing %q: %q", want, tt.Texts())
 		}
@@ -381,16 +408,14 @@ func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
 		t.Fatalf("brandBarLeftFor(darwin) = %v, want %v", got, contentLeft+8)
 	}
 
-	home := &page{title: "引力场", grid: true}
+	feed := stub("推荐", 1)
 	picks := stub("精选", 2)
 	picks.grid = true
 	a := &app{
-		home:       home,
-		picks:      picks,
-		orbitPicks: picks,
-		feed:       stub("推荐", 1),
-		pages:      []*page{home},
-		hgDirect:   true,
+		picks:    picks,
+		feed:     feed,
+		pages:    []*page{feed},
+		hgDirect: true,
 		newHGService: func(cfg hg.Config) (hg.Service, error) {
 			return &fakeHGService{}, nil
 		},
@@ -409,27 +434,27 @@ func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
 		return box.X, box.Y
 	}
 
-	dyOrbitX, dyOrbitY := measure("Douyin 引力场")
+	dyFeedX, dyFeedY := measure("Douyin 推荐")
 
 	a.root(picks)
 	dyPicksX, dyPicksY := measure("Douyin 精选")
 
 	a.switchMode(modeHongguo)
-	hgOrbitX, hgOrbitY := measure("Hongguo 引力场")
-
-	a.hgSelectRoot(hgRootDiscover)
 	hgDiscX, hgDiscY := measure("Hongguo 发现")
+
+	a.hgSelectRoot(hgRootRank)
+	hgRankX, hgRankY := measure("Hongguo 榜单")
 
 	for _, tc := range []struct {
 		name string
 		x, y float32
 	}{
 		{"Douyin 精选", dyPicksX, dyPicksY},
-		{"Hongguo 引力场", hgOrbitX, hgOrbitY},
 		{"Hongguo 发现", hgDiscX, hgDiscY},
+		{"Hongguo 榜单", hgRankX, hgRankY},
 	} {
-		if tc.x != dyOrbitX || tc.y != dyOrbitY {
-			t.Fatalf("brand switcher jumped on %s: got (%v, %v), want (%v, %v)", tc.name, tc.x, tc.y, dyOrbitX, dyOrbitY)
+		if tc.x != dyFeedX || tc.y != dyFeedY {
+			t.Fatalf("brand switcher jumped on %s: got (%v, %v), want (%v, %v)", tc.name, tc.x, tc.y, dyFeedX, dyFeedY)
 		}
 	}
 }

@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/netease"
@@ -41,7 +40,8 @@ type settings struct {
 	SpeedStep      float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
 	Muted          bool     `json:"muted"`
 	AutoUpdate     bool     `json:"autoUpdate"`
-	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
+	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
+	StartPage      string   `json:"startPage,omitempty"` // "" (推荐), "picks", "follow", "friends", "live", "drama"
 	Mode           string   `json:"mode,omitempty"`
 	NeteaseQuality string   `json:"neteaseQuality,omitempty"`
 	HGDirect      *bool   `json:"hgDirect,omitempty"`
@@ -49,12 +49,15 @@ type settings struct {
 	HGSignerToken string  `json:"hgSignerToken,omitempty"`
 	SubtitleSize  float32 `json:"subtitleSize,omitempty"` // 字幕大小, a scale of subSizes; 0 for 标准
 	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
-	CloseToTray   bool    `json:"closeToTray,omitempty"`  // 关闭窗口时缩到托盘 rather than quit
+	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
+	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
 	UIScale       float32 `json:"uiScale,omitempty"`      // 界面大小, one of uiScales; 0 for 100%
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
 	// by keyAction id, as "speedUp": "Shift+Period"; "" for none.
 	KeyBindings map[string]string `json:"keyBindings,omitempty"`
+	// BossKey is the global boss key combo (e.g. "Alt+Backquote"); "" when unset.
+	BossKey string `json:"bossKey,omitempty"`
 }
 
 func (s settings) equal(other settings) bool {
@@ -95,6 +98,7 @@ func (s settings) equal(other settings) bool {
 		s.Muted == other.Muted &&
 		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
+		s.StartPage == other.StartPage &&
 		s.Mode == other.Mode &&
 		s.NeteaseQuality == other.NeteaseQuality &&
 		d1 == d2 &&
@@ -102,9 +106,11 @@ func (s settings) equal(other settings) bool {
 		s.HGSignerToken == other.HGSignerToken &&
 		s.SubtitleSize == other.SubtitleSize &&
 		s.SeeThrough == other.SeeThrough &&
+		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
 		s.UIScale == other.UIScale &&
-		maps.Equal(s.KeyBindings, other.KeyBindings)
+		maps.Equal(s.KeyBindings, other.KeyBindings) &&
+		s.BossKey == other.BossKey
 }
 
 // defaultSettings are a first launch's. HGDirect stays nil so unmarshaling
@@ -146,7 +152,8 @@ func (a *app) loadSettings(file string) {
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
 	a.setDanmakuBlock(s.DanmakuBlock)
-	a.orbit.theme = s.Theme
+	a.theme = s.Theme
+	a.startPage = parseStartPage(s.StartPage)
 	a.mode = parseAppMode(s.Mode)
 	a.neteaseQuality = netease.ParseQuality(s.NeteaseQuality)
 	a.hgDirect = hgDirect
@@ -159,9 +166,17 @@ func (a *app) loadSettings(file string) {
 	a.setSpeed(s.PlaybackSpeed)
 	a.speedStep = s.SpeedStep
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
+	a.bossKey = parseBossKey(s.BossKey)
 	a.subSize = s.SubtitleSize
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
-	a.closeToTray = s.CloseToTray
+	switch {
+	case strings.TrimSpace(s.CloseAction) != "":
+		a.setCloseAction(parseCloseAction(s.CloseAction))
+	case s.CloseToTray:
+		a.setCloseAction(closeActionTray)
+	default:
+		a.setCloseAction(closeActionAsk)
+	}
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
 	}
@@ -176,6 +191,10 @@ func (a *app) current() settings {
 	if a.dmMergeOff {
 		f := false
 		dmMerge = &f
+	}
+	bossKey := ""
+	if a.bossKey.key != 0 {
+		bossKey = a.bossKey.String()
 	}
 	return settings{
 		AutoNext:       a.autoNext,
@@ -197,7 +216,8 @@ func (a *app) current() settings {
 		SpeedStep:      a.playSpeedStep(),
 		Muted:          a.muted,
 		AutoUpdate:     a.upd.auto,
-		Theme:          a.orbit.theme,
+		Theme:          a.theme,
+		StartPage:      a.startPage,
 		Mode:           a.mode.String(),
 		NeteaseQuality: string(a.neteaseQuality),
 		HGDirect:       &hgDirect,
@@ -205,9 +225,11 @@ func (a *app) current() settings {
 		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
 		SubtitleSize:   a.subSize,
 		SeeThrough:     a.seeThrough,
-		CloseToTray:    a.closeToTray,
+		CloseAction:    onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
+		CloseToTray:    a.closeAction == closeActionTray,
 		UIScale:        onOff(a.uiScale == 1, 0, a.uiScale),
 		KeyBindings:    a.keyOverrides,
+		BossKey:        bossKey,
 	}
 }
 
@@ -235,6 +257,39 @@ func (a *app) saveSettings() {
 // qualityChoices are the settings dialog's definitions, Douyin's pick first.
 var qualityChoices = []string{"智能", "4K", "2K", "1080P", "720P", "540P"}
 
+type startPageSpec struct {
+	key   string
+	label string
+}
+
+// douyinStartPages lists the selectable opening pages for Douyin mode.
+// The empty key defaults to 推荐, which immediately plays the first video.
+var douyinStartPages = []startPageSpec{
+	{key: "", label: "推荐"},
+	{key: "picks", label: "精选"},
+	{key: "follow", label: "关注"},
+	{key: "friends", label: "朋友"},
+	{key: "live", label: "直播"},
+	{key: "drama", label: "短剧"},
+}
+
+func parseStartPage(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "picks":
+		return "picks"
+	case "follow":
+		return "follow"
+	case "friends":
+		return "friends"
+	case "live":
+		return "live"
+	case "drama":
+		return "drama"
+	default:
+		return ""
+	}
+}
+
 // settingsPage is a page of the settings, which the dialog's side lists.
 type settingsPage int
 
@@ -244,10 +299,9 @@ const (
 	settingsHongguo
 	settingsKeys
 	settingsAccount
-	settingsUpdate
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "快捷键", "账号", "关于"}
+var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "快捷键", "账号"}
 
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
@@ -310,6 +364,7 @@ func (a *app) settingsDialog(c *ui.Context) {
 							if p != settingsKeys {
 								a.keyRec = nil
 							}
+							a.cancelBossKeyRec()
 						}
 					}
 				})
@@ -330,6 +385,7 @@ func (a *app) settingsDialog(c *ui.Context) {
 	})
 	if a.settingsWasOpen && !a.settingsOpen {
 		a.keyRec = nil
+		a.cancelBossKeyRec()
 		a.hgSignerURLFocused, a.hgSignerTokenFocused = false, false
 		if a.hg != nil && a.hgConfig() != a.hg.cfg {
 			a.reconfigureHG()
@@ -367,6 +423,60 @@ func (a *app) settingsBody(c *ui.Context) {
 			}
 		})
 	}
+	pill := func(e ui.Element, name string, color ui.Color) {
+		e.Height(26).PaddingX(10).Radius(6).AlignItems(ui.Center).Background(pal.raised).Border(1, color).Children(func() {
+			ui.Text(c, name).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
+		})
+	}
+	bossKeyRow := func(title, desc string) {
+		r := a.bossKeyRec
+		if r == nil {
+			note := desc
+			if a.bossKeyErr != "" {
+				note = a.bossKeyErr
+			}
+			row(title, note, func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					bk := a.currentBossKey()
+					b := ui.ButtonBase(c.Key("boss-key-btn")).FocusRing(false).Label("修改老板键")
+					border := onOff(a.bossKeyErr != "", pal.accent, pal.hairline)
+					pill(b, bossKeyLabel(bk), onOff(b.Hovered(), pal.accent, border))
+					if b.Clicked() {
+						a.startBossKeyRec()
+					}
+					if bk.key != 0 {
+						clr := ui.ButtonBase(c.Key("boss-key-clear")).Height(26).PaddingX(8).Radius(6).
+							AlignItems(ui.Center).FocusRing(false).Label("清除老板键")
+						if clr.Hovered() {
+							clr.Background(pal.press)
+						}
+						clr.Children(func() {
+							ui.Text(c, "清除").FontSize(12).TextColor(pal.muted).SingleLine()
+						})
+						if clr.Clicked() {
+							a.setBossKey(keyCombo{})
+						}
+					}
+				})
+			})
+			return
+		}
+		note := desc
+		if r.note != "" {
+			note = r.note
+		}
+		row(title, note, func() {
+			rec := ui.Row(c.Key("boss-key-rec")).Gap(8).Focusable().FocusRing(false).Label("录制老板键").ObserveInput(a.recordBossKey)
+			rec.OnShortcut(0, ui.KeyEscape, func() { a.cancelBossKeyRec() })
+			if r.focus {
+				rec.Focus()
+				r.focus = false
+			} else if rec.FocusLeft() {
+				a.cancelBossKeyRec()
+			}
+			pill(rec, "按下新的老板键，Esc 取消", pal.accent)
+		})
+	}
 	field := func(key string, box *ui.Handle, text *string, placeholder, label string) {
 		ui.Row(c.Key(key+"-wrap")).Width(230).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 			Background(pal.searchTint).Border(1, onOff(c.Focused(*box), pal.focusBorder, pal.searchBorder)).Children(func() {
@@ -384,6 +494,19 @@ func (a *app) settingsBody(c *ui.Context) {
 			q = "智能"
 		}
 		group("", func() {
+			row("启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", func() {
+				labels := make([]string, len(douyinStartPages))
+				label := douyinStartPages[0].label
+				for i, sp := range douyinStartPages {
+					labels[i] = sp.label
+					if sp.key == a.startPage {
+						label = sp.label
+					}
+				}
+				if ui.Select(c.Key("startPage"), &label, labels).Width(120).Label("启动默认页选择").Changed() {
+					a.startPage = douyinStartPages[slices.Index(labels, label)].key
+				}
+			})
 			row("连播", "播完自动下一个", func() { ui.Switch(c.Key("autoNext"), &a.autoNext).Label("连播开关") })
 			row("跳过直播", "推荐、关注等视频流自动跳过直播间（「直播」页不受影响）", func() {
 				on := a.skipLive
@@ -467,9 +590,13 @@ func (a *app) settingsBody(c *ui.Context) {
 					ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(a.seeThrough*100)))).FontSize(13).TextColor(pal.muted).Width(36)
 				})
 			})
-			row("关闭窗口时缩到托盘", "视频会先暂停；点托盘图标重新打开，右键托盘图标退出", func() {
-				ui.Switch(c.Key("closeToTray"), &a.closeToTray).Label("关闭窗口时缩到托盘")
+			row("关闭主窗口时", "保留到后台会释放播放器、网页内核与缓存，保持极低占用；点托盘图标恢复，右键退出", func() {
+				label := a.closeAction.label()
+				if ui.Select(c.Key("closeAction"), &label, closeActionLabels).Width(120).Label("关闭主窗口时行为").Changed() {
+					a.setCloseAction(closeActionForLabel(label))
+				}
 			})
+			bossKeyRow("老板键", "全局快捷键，按下立即暂停并隐藏到托盘，再按恢复")
 		})
 	case settingsDanmaku:
 		on := !a.dmOff
@@ -570,13 +697,11 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 		})
 	case settingsKeys:
-		pill := func(e ui.Element, name string, color ui.Color) {
-			e.Height(26).PaddingX(10).Radius(6).AlignItems(ui.Center).Background(pal.raised).Border(1, color).Children(func() {
-				ui.Text(c, name).FontSize(12.5).FontWeight(600).TextColor(pal.text).SingleLine()
-			})
-		}
 		for _, g := range keyGroups {
 			group(g.title, func() {
+				if g.title == "窗口" {
+					bossKeyRow("老板键", "全局快捷键，按下立即暂停并隐藏到托盘，再按恢复")
+				}
 				for _, k := range g.fixed {
 					row(k.what, "", func() { pill(ui.Row(c), k.name, pal.hairline) })
 				}
@@ -588,6 +713,7 @@ func (a *app) settingsBody(c *ui.Context) {
 							b := ui.ButtonBase(c.Key("key-" + act.id)).FocusRing(false).Label("修改" + act.what + "的快捷键")
 							pill(b, a.bound(id).name, onOff(b.Hovered(), pal.accent, pal.hairline))
 							if b.Clicked() {
+								a.cancelBossKeyRec()
 								a.keyRec = &keyRecording{id: id, focus: true, other: actNone}
 							}
 						})
@@ -624,7 +750,7 @@ func (a *app) settingsBody(c *ui.Context) {
 		group("", func() {
 			row("恢复默认快捷键", "所有快捷键回到初始设置", func() {
 				b := ui.Button(c.Key("keys-reset"), "恢复默认")
-				if a.keyOverrides == nil {
+				if a.keyOverrides == nil && a.currentBossKey() == defaultBossKey {
 					b.Disabled(true)
 				} else if b.Clicked() {
 					a.resetKeys()
@@ -640,31 +766,7 @@ func (a *app) settingsBody(c *ui.Context) {
 		}
 		if a.mode == modeBili {
 			b := a.ensureBili()
-			if a.mode == modeNetease {
-			n := a.ensureNetease()
 			who := "没登录"
-			if n.signedIn {
-				who = n.account.Nickname
-				if who == "" {
-					who = "已登录"
-				}
-			}
-			group("", func() {
-				row("网易云音乐账号", who, func() {
-					if !n.signedIn {
-						if ui.Button(c.Key("netease-settings-login"), "扫码登录").Clicked() {
-							a.settingsOpen = false
-							a.neteaseOpenLogin()
-						}
-					} else if ui.Button(c.Key("netease-settings-logout"), "退出登录").Clicked() {
-						a.settingsOpen = false
-						a.neteaseLogout()
-					}
-				})
-			})
-			return
-		}
-		who := "没登录"
 			if b.signedIn {
 				who = b.account.Name
 				if who == "" {
@@ -726,51 +828,6 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.logout()
 				}
 			})
-		})
-	case settingsUpdate:
-		version := "Jvideo 开发版"
-		if v := mygo.App.Version(); v != "" {
-			version = "Jvideo v" + v
-		}
-		u := &a.upd
-		if u.check == nil {
-			group("", func() { row(version, "个人定制版（抖音 / 红果短剧 / 哔哩哔哩），已关闭上游自动更新", nil) })
-			return
-		}
-		status := ""
-		switch {
-		case u.checking:
-			status = "正在检查…"
-		case u.busy && u.progress < 1:
-			status = "正在下载 " + percent(u.progress)
-		case u.busy:
-			status = "正在安装，装好后自动重启"
-		case u.err != "":
-			status = u.err
-		case u.found != nil:
-			status = "发现新版本 v" + u.found.Version
-		case u.checkErr != "":
-			status = u.checkErr
-		case u.latest:
-			status = "已是最新版本"
-		}
-		group("", func() {
-			row(version, status, func() {
-				if u.found != nil && !u.busy {
-					if ui.Button(c.Key("install"), "查看更新").Clicked() {
-						a.settingsOpen = false
-						u.dialogOpen = true
-					}
-					return
-				}
-				b := ui.Button(c.Key("check"), "检查更新")
-				if u.checking || u.busy {
-					b.Disabled(true)
-				} else if b.Clicked() {
-					a.checkUpdate(true)
-				}
-			})
-			row("自动检查更新", "启动时及每 6 小时", func() { ui.Switch(c.Key("autoUpdate"), &u.auto).Label("自动检查更新") })
 		})
 	}
 }
