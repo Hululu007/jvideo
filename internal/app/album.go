@@ -586,7 +586,11 @@ func (a *app) albumProgress(c *ui.Context, s *slot) {
 // comments or captions.
 func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active bool) {
 	ph, _ := s.photoAt()
-	const base = 20 + 32 + 120 + 33 + 32 + 32 + 4*6 + 24
+	portrait := a.portrait
+	base := float32(20 + 32 + 120 + 33 + 32 + 32 + 4*6 + 24)
+	if portrait {
+		base = 16 + 32 + 72 + 33 + 32 + 3*4 + 8
+	}
 	fit := a.fitSize(c, ph.W, ph.H, w, base, a.commentsPanel(c))
 	room := w - base - fit.width()
 	fits := func(need float32) bool {
@@ -604,7 +608,7 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 	}
 	col.Children(func() {
 		a.albumProgress(c, s)
-		ui.Row(c).Height(44).PaddingX(10).Gap(6).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(44).PaddingX(onOff(portrait, float32(8), 10)).Gap(onOff(portrait, float32(4), 6)).AlignItems(ui.Center).Children(func() {
 			if iconButton(c.Key("toggle"), onOff(a.paused, iconPlay, iconPause), 16, white, onOff(a.paused, "播放", "暂停")).Clicked() {
 				a.toggle()
 			}
@@ -620,17 +624,27 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 			if fits(39) && iconButton(c.Key("photo-full"), iconZoomIn, 17, white, "查看原图").Clicked() {
 				a.openPhotoViewer(s)
 			}
-			if fits(39) && iconButton(c.Key("pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
+			if fits(39) {
+				a.saveButton(c, s)
+			}
+			if !portrait && fits(39) && iconButton(c.Key("pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 				a.setPip(!a.pipOn)
 			}
 			a.volumeButton(c)
-			a.fitButton(c, "fit", fit)
-			if iconButton(c.Key("theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
-				a.toggleTheater()
+			if portrait || fits(39) {
+				if a.portraitButton(c, "portrait", vid.accent).Clicked() {
+					a.togglePortrait()
+				}
 			}
-			full := a.fullScreen()
-			if iconButton(c.Key("full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
-				a.toggleFullScreen()
+			if !portrait {
+				a.fitButton(c, "fit", fit)
+				if iconButton(c.Key("theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
+					a.toggleTheater()
+				}
+				full := a.fullScreen()
+				if iconButton(c.Key("full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
+					a.toggleFullScreen()
+				}
 			}
 		})
 	})

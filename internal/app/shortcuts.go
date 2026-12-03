@@ -43,6 +43,7 @@ const (
 	actClear
 	actFullscreen
 	actTheater
+	actPortrait
 	actVolumeUp
 	actVolumeDown
 	actSpeedUp
@@ -81,6 +82,7 @@ var keyActions = [actCount]keyAction{
 	actClear:       {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) { a.clear = !a.clear }},
 	actFullscreen:  {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
 	actTheater:     {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
+	actPortrait:    {"portrait", scopePlayer, "小竖屏", key1(ui.KeyV), func(a *app, _ *slot) { a.togglePortrait() }},
 	actVolumeUp:    {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(0.1) }},
 	actVolumeDown:  {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-0.1) }},
 	actSpeedUp:     {"speedUp", scopePlayer, "加速", key1(ui.KeyBracketRight), func(a *app, _ *slot) { a.nudgeSpeed(1) }},
@@ -164,7 +166,7 @@ var keyGroups = []struct {
 	{"播放", []fixedKey{
 		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集）"},
 		{"?", "快捷键列表"},
-	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset}},
+	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset}},
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku}},
 	{"红果短剧", nil, []keyActionID{actHGComments}},
 	{"窗口", []fixedKey{
@@ -319,7 +321,11 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 	return b
 }
 
-var defaultBindings = resolveKeys(nil)
+var defaultBindings keyBindings
+
+func init() {
+	defaultBindings = resolveKeys(nil)
+}
 
 // bound is the keys of action id, the defaults before any settings load.
 func (a *app) bound(id keyActionID) *boundKeys {
@@ -982,8 +988,12 @@ func (a *app) indicatorElsewhere(c *ui.Context) {
 }
 
 // toggleTheater fills the window with the video (网页全屏), or not; out of
-// full screen either way.
+// full screen or 小竖屏 either way.
 func (a *app) toggleTheater() {
+	if a.portrait {
+		a.exitPortrait()
+		return
+	}
 	if a.fullScreen() {
 		a.win.SetFullScreen(false)
 	}

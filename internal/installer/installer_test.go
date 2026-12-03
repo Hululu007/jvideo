@@ -3,27 +3,34 @@ package installer
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
 type fakePlatform struct {
-	defaultDir    string
-	existing      ExistingInstall
-	freeSpace     uint64
-	running       bool
-	closedRunning bool
-	shortcuts     map[string]string
-	regWritten    bool
-	regDeleted    bool
-	loginDeleted  bool
-	userDataWiped bool
-	selfDeleteDir string
+	defaultDir     string
+	existing       ExistingInstall
+	freeSpace      uint64
+	running        bool
+	closedRunning  bool
+	desktopPath    string
+	startMenuPath  string
+	shortcuts      map[string]string
+	shortcutIcons  map[string]string
+	regWritten     bool
+	regIcon        string
+	regDeleted     bool
+	loginDeleted   bool
+	userDataWiped  bool
+	selfDeleteDir  string
+	refreshedPaths []string
 }
 
 func (f *fakePlatform) DefaultInstallDir() string        { return f.defaultDir }
@@ -37,21 +44,37 @@ func (f *fakePlatform) CloseRunningApp(string) error {
 	f.running = false
 	return nil
 }
-func (f *fakePlatform) CreateShortcut(lnkPath, targetExe, _, _ string) error {
+func (f *fakePlatform) CreateShortcut(lnkPath, targetExe, _, iconLocation, _ string) error {
 	if f.shortcuts == nil {
 		f.shortcuts = map[string]string{}
 	}
+	if f.shortcutIcons == nil {
+		f.shortcutIcons = map[string]string{}
+	}
 	f.shortcuts[lnkPath] = targetExe
+	f.shortcutIcons[lnkPath] = iconLocation
 	return nil
 }
 func (f *fakePlatform) RemoveShortcut(lnkPath string) error {
 	delete(f.shortcuts, lnkPath)
+	delete(f.shortcutIcons, lnkPath)
 	return nil
 }
-func (f *fakePlatform) DesktopShortcutPath() string   { return "/fake/Desktop/Jvideo.lnk" }
-func (f *fakePlatform) StartMenuShortcutPath() string { return "/fake/StartMenu/Jvideo.lnk" }
-func (f *fakePlatform) WriteUninstallRegistry(Metadata, string) error {
+func (f *fakePlatform) DesktopShortcutPath() string {
+	if f.desktopPath != "" {
+		return f.desktopPath
+	}
+	return "/fake/Desktop/Jvideo.lnk"
+}
+func (f *fakePlatform) StartMenuShortcutPath() string {
+	if f.startMenuPath != "" {
+		return f.startMenuPath
+	}
+	return "/fake/StartMenu/Jvideo.lnk"
+}
+func (f *fakePlatform) WriteUninstallRegistry(_ Metadata, _, iconLocation string) error {
 	f.regWritten = true
+	f.regIcon = iconLocation
 	return nil
 }
 func (f *fakePlatform) DeleteUninstallRegistry() error {
@@ -70,6 +93,9 @@ func (f *fakePlatform) LaunchApp(string) error { return nil }
 func (f *fakePlatform) ScheduleSelfDeleteDir(dir string) error {
 	f.selfDeleteDir = dir
 	return nil
+}
+func (f *fakePlatform) RefreshShellIcons(paths ...string) {
+	f.refreshedPaths = append(f.refreshedPaths, paths...)
 }
 
 func TestPackOpenInstallUninstallRoundTrip(t *testing.T) {
@@ -207,5 +233,164 @@ func TestBuildWinResSyso(t *testing.T) {
 	}
 	if !bytes.Contains(syso, []byte("asInvoker")) {
 		t.Fatalf("manifest missing asInvoker")
+	}
+}
+
+func makeTestIconPNG(t *testing.T, col color.RGBA) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := 4; y < 60; y++ {
+		for x := 4; x < 60; x++ {
+			img.Set(x, y, col)
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, img); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func TestBuildWinICO(t *testing.T) {
+	ico, err := BuildWinICO(makeTestIconPNG(t, color.RGBA{R: 235, G: 68, B: 42, A: 255}))
+	if err != nil {
+		t.Fatalf("BuildWinICO: %v", err)
+	}
+	if len(ico) < 6+16*len(winIconSizes) {
+		t.Fatalf("ico too short: %d", len(ico))
+	}
+	if binary.LittleEndian.Uint16(ico[0:2]) != 0 || binary.LittleEndian.Uint16(ico[2:4]) != 1 {
+		t.Fatalf("invalid ICO header: %x", ico[:6])
+	}
+	count := int(binary.LittleEndian.Uint16(ico[4:6]))
+	if count != len(winIconSizes) {
+		t.Fatalf("entry count = %d, want %d", count, len(winIconSizes))
+	}
+	for i, sz := range winIconSizes {
+		ent := ico[6+16*i : 6+16*(i+1)]
+		wantDim := byte(sz)
+		if sz >= 256 {
+			wantDim = 0
+		}
+		if ent[0] != wantDim || ent[1] != wantDim {
+			t.Fatalf("entry %d dims = (%d,%d), want %d", i, ent[0], ent[1], wantDim)
+		}
+		bytesInRes := binary.LittleEndian.Uint32(ent[8:12])
+		offset := binary.LittleEndian.Uint32(ent[12:16])
+		if int(offset+bytesInRes) > len(ico) {
+			t.Fatalf("entry %d out of bounds: offset=%d len=%d total=%d", i, offset, bytesInRes, len(ico))
+		}
+		payload := ico[offset : offset+bytesInRes]
+		if sz >= 256 {
+			if !bytes.HasPrefix(payload, []byte("\x89PNG\r\n\x1a\n")) {
+				t.Fatalf("256px entry should be PNG")
+			}
+		} else {
+			if binary.LittleEndian.Uint32(payload[0:4]) != 40 {
+				t.Fatalf("%dpx entry should start with BITMAPINFOHEADER (40)", sz)
+			}
+			if int(binary.LittleEndian.Uint32(payload[8:12])) != sz*2 {
+				t.Fatalf("%dpx DIB height should be %d", sz, sz*2)
+			}
+		}
+	}
+}
+
+func TestInstallRotatesVersionedIconAndRefreshesShell(t *testing.T) {
+	tmp := t.TempDir()
+	buildBundle := func(name string, col color.RGBA) *Bundle {
+		stage := filepath.Join(tmp, "stage-"+name)
+		if err := os.MkdirAll(stage, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stage, "Jvideo.exe"), []byte("exe-"+name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stage, "icon.png"), makeTestIconPNG(t, col), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		payload, meta, err := PackPayload(stage, Metadata{Version: name, Arch: "amd64"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stub := filepath.Join(tmp, "stub-"+name+".exe")
+		if err := os.WriteFile(stub, []byte("stub"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		out := filepath.Join(tmp, "setup-"+name+".exe")
+		if err := AppendBundle(stub, out, payload, meta); err != nil {
+			t.Fatal(err)
+		}
+		b, err := OpenBundle(out)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	dest := filepath.Join(tmp, "Jvideo")
+	desktopLnk := filepath.Join(tmp, "Desktop", "Jvideo.lnk")
+	startLnk := filepath.Join(tmp, "StartMenu", "Jvideo.lnk")
+	plat := &fakePlatform{
+		defaultDir:    dest,
+		desktopPath:   desktopLnk,
+		startMenuPath: startLnk,
+	}
+
+	// First install with v1 icon.
+	b1 := buildBundle("0.1.0", color.RGBA{R: 20, G: 20, B: 20, A: 255})
+	if _, err := Install(context.Background(), b1, plat, InstallOptions{
+		InstallDir:        dest,
+		DesktopShortcut:   true,
+		StartMenuShortcut: true,
+	}, nil); err != nil {
+		t.Fatalf("Install v1: %v", err)
+	}
+	icon1 := plat.shortcutIcons[desktopLnk]
+	if !strings.HasSuffix(icon1, ".ico,0") || !strings.Contains(icon1, versionedIconPrefix) {
+		t.Fatalf("expected versioned .ico iconLocation, got %q", icon1)
+	}
+	if plat.regIcon != icon1 || plat.shortcutIcons[startLnk] != icon1 {
+		t.Fatalf("inconsistent icon locations: reg=%q start=%q desktop=%q", plat.regIcon, plat.shortcutIcons[startLnk], icon1)
+	}
+	if len(plat.refreshedPaths) == 0 {
+		t.Fatalf("expected RefreshShellIcons to be called")
+	}
+	ico1File := strings.TrimSuffix(icon1, ",0")
+	if _, err := os.Stat(ico1File); err != nil {
+		t.Fatalf("v1 ico file missing: %v", err)
+	}
+
+	// Simulate existing desktop shortcut on disk during a silent upgrade (DesktopShortcut=false).
+	if err := os.MkdirAll(filepath.Dir(desktopLnk), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(desktopLnk, []byte("old-lnk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	plat.refreshedPaths = nil
+
+	// Second install with v2 icon must produce a different .ico path, delete v1 .ico,
+	// and refresh the existing desktop shortcut even when DesktopShortcut=false.
+	b2 := buildBundle("0.2.0", color.RGBA{R: 235, G: 68, B: 42, A: 255})
+	if _, err := Install(context.Background(), b2, plat, InstallOptions{
+		InstallDir:        dest,
+		DesktopShortcut:   false,
+		StartMenuShortcut: true,
+	}, nil); err != nil {
+		t.Fatalf("Install v2: %v", err)
+	}
+	icon2 := plat.shortcutIcons[desktopLnk]
+	if icon2 == "" || icon2 == icon1 {
+		t.Fatalf("expected new versioned .ico on upgrade, icon1=%q icon2=%q", icon1, icon2)
+	}
+	if _, err := os.Stat(ico1File); !os.IsNotExist(err) {
+		t.Fatalf("stale v1 ico should be removed, stat err=%v", err)
+	}
+	if _, err := os.Stat(strings.TrimSuffix(icon2, ",0")); err != nil {
+		t.Fatalf("v2 ico file missing: %v", err)
+	}
+	if len(plat.refreshedPaths) == 0 {
+		t.Fatalf("expected RefreshShellIcons on upgrade")
 	}
 }

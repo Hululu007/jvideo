@@ -768,7 +768,7 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 		row.Children(func() {
 			a.biliLiveStage(c, b, lp, false)
 			if lp.drawerOpen {
-				a.theaterSide(c, "bili-live-theater-drawer", 332, func() { a.biliLiveDrawer(c, b, lp, true) })
+				a.theaterSide(c, "bili-live-theater-drawer", clampedDrawerW(winW, 332), func() { a.biliLiveDrawer(c, b, lp, true) })
 			}
 		})
 		return
@@ -992,8 +992,9 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 
 		// Top HUD (only in theater / fullscreen; normal mode shows Anchor Header Bar above video)
 		if !a.clear && (a.theater || a.fullScreen()) && (alpha > 0.01 || wantControls) {
-			padL, padR := a.windowButtonsInset(c, 16)
-			topHUD := ui.Row(c.Key("bili-live-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
+			pad := onOff(a.portrait, float32(10), 16)
+			padL, padR := a.windowButtonsInset(c, pad)
+			topHUD := ui.Row(c.Key("bili-live-top")).Absolute().Top(0).Left(0).Right(0).Padding(onOff(a.portrait, float32(10), 14), padR, onOff(a.portrait, float32(22), 28), padL).Gap(onOff(a.portrait, float32(6), 10)).
 				AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
 			if !wantControls {
 				topHUD.PassThrough()
@@ -1001,27 +1002,44 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				topHUD.DragWindow()
 			}
 			topHUD.Children(func() {
+				if a.portrait {
+					back := iconButton(c.Key("blive-portrait-back"), iconBack, 17, white, "退出小竖屏")
+					if back.Clicked() {
+						a.exitPortrait()
+					}
+				}
 				ui.Row(c).Height(22).PaddingX(7).Gap(5).Radius(11).AlignItems(ui.Center).Background(pal.accent).Children(func() {
 					ui.Box(c).Size(6, 6).Radius(3).Background(white)
 					ui.Text(c, "直播中").FontSize(11).FontWeight(700).TextColor(white).SingleLine()
 				})
-				ui.Text(c, lp.room.Title).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
-				if lp.room.AreaName != "" {
+				ui.Text(c, lp.room.Title).FontSize(onOff(a.portrait, float32(13.5), 15)).FontWeight(700).TextColor(white).SingleLine().Grow(onOff(a.portrait, float32(1), 0)).Shrink(1).MinWidth(0)
+				if !a.portrait && lp.room.AreaName != "" {
 					ui.Text(c, lp.room.AreaName).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.78)).SingleLine()
+				}
+				if a.portrait {
+					if a.portraitPinButton(c, "blive-portrait-pin", pal.accent).Clicked() {
+						a.toggleAlwaysOnTop()
+					}
 				}
 			})
 		}
 
 		// Bottom live control bar
 		if alpha > 0.01 || wantControls {
-			bar := ui.Row(c.Key("bili-live-controls")).Absolute().Left(0).Right(0).Bottom(0).Height(48).PaddingX(12).Gap(6).
+			portrait := a.portrait
+			bar := ui.Row(c.Key("bili-live-controls")).Absolute().Left(0).Right(0).Bottom(0).Height(48).PaddingX(onOff(portrait, float32(8), 12)).Gap(onOff(portrait, float32(4), 6)).
 				AlignItems(ui.Center).Opacity(alpha).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.68), 180)
 			if !wantControls {
 				bar.PassThrough()
 			}
-			fit := a.fitFor(c, lp.pl.vp, bounds.W, biliLiveBarBase, sidePanel(&lp.drawerOpen, 332))
-			show := fitBar(bounds.W-fit.width(), biliLiveBarBase, []float32{
-				biliLiveBarDrawer: 63, biliLiveBarPip: 38, biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75,
+			base := float32(biliLiveBarBase)
+			if portrait {
+				base = 16 + 32 + 33 + 32 + 3*4 + 8
+			}
+			fit := a.fitFor(c, lp.pl.vp, bounds.W, base, sidePanel(&lp.drawerOpen, 332))
+			show := fitBar(bounds.W-fit.width(), base, []float32{
+				biliLiveBarDrawer: 63, biliLiveBarPip: onOff(portrait, float32(0), 38), biliLiveBarPortrait: onOff(portrait, float32(0), 38),
+				biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75,
 			})
 			bar.Children(func() {
 				if iconButton(c.Key("blive-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "继续", "暂停")).Clicked() {
@@ -1064,16 +1082,23 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				}
 				// Volume slider popover (consistent with VOD player)
 				a.biliLiveVolumeButton(c, lp)
-				if show[biliLiveBarPip] && iconButton(c.Key("blive-pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
+				if !portrait && show[biliLiveBarPip] && iconButton(c.Key("blive-pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 					a.biliSetPip(!a.pipOn)
 				}
-				a.fitButton(c, "blive-fit", fit)
-				if iconButton(c.Key("blive-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, "网页全屏").Clicked() {
-					a.toggleTheater()
+				if portrait || show[biliLiveBarPortrait] {
+					if a.portraitButton(c, "blive-portrait", pal.accent).Clicked() {
+						a.togglePortrait()
+					}
 				}
-				full := a.fullScreen()
-				if iconButton(c.Key("blive-full"), onOff(full, iconShrink, iconExpand), 16, white, "全屏").Clicked() {
-					a.toggleFullScreen()
+				if !portrait {
+					a.fitButton(c, "blive-fit", fit)
+					if iconButton(c.Key("blive-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, "网页全屏").Clicked() {
+						a.toggleTheater()
+					}
+					full := a.fullScreen()
+					if iconButton(c.Key("blive-full"), onOff(full, iconShrink, iconExpand), 16, white, "全屏").Clicked() {
+						a.toggleFullScreen()
+					}
 				}
 				if show[biliLiveBarDrawer] && chip(c.Key("blive-drawer-toggle"), onOff(lp.drawerOpen, "收起栏", "展开栏"), lp.drawerOpen).Label("切换侧栏").Clicked() {
 					lp.drawerOpen = !lp.drawerOpen
@@ -1090,6 +1115,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 const (
 	biliLiveBarDrawer = iota
 	biliLiveBarPip
+	biliLiveBarPortrait
 	biliLiveBarDanmaku
 	biliLiveBarQuality
 	biliLiveBarReload
@@ -1146,7 +1172,12 @@ func (a *app) biliLiveVolumeButton(c *ui.Context, lp *biliLivePlayer) {
 }
 
 func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, showAnchor bool) {
-	ui.Column(c.Key("bili-live-drawer")).Width(332).Radius(8).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+	winW, _ := c.Size()
+	drawerW := float32(332)
+	if a.theater {
+		drawerW = clampedDrawerW(winW, 332)
+	}
+	ui.Column(c.Key("bili-live-drawer")).Width(drawerW).Radius(8).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		// Panel header: 直播互动 (or anchor summary in theater mode)
 		if showAnchor {
 			ui.Row(c.Key("bili-live-head")).Padding(12, 14).Gap(10).AlignItems(ui.Center).Children(func() {

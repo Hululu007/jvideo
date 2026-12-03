@@ -97,6 +97,7 @@ func (a *app) stageContextMenu(m *ui.Menu, p *page, s *slot) {
 		a.toggleMute()
 	}
 	m.Separator()
+	a.addPortraitContextItems(m)
 	if m.Item(onOff(a.theater, "退出网页全屏", "网页全屏")).Chosen() {
 		a.toggleTheater()
 	}
@@ -148,6 +149,7 @@ func (a *app) hgStageContextMenu(m *ui.Menu, hp *hgPlayer) {
 		}
 	}
 	m.Separator()
+	a.addPortraitContextItems(m)
 	if m.Item(onOff(a.theater, "退出网页全屏", "网页全屏")).Chosen() {
 		a.toggleTheater()
 	}
@@ -189,6 +191,7 @@ func (a *app) biliStageContextMenu(m *ui.Menu, bp *biliPlayer) {
 		a.toggleMute()
 	}
 	m.Separator()
+	a.addPortraitContextItems(m)
 	if m.Item(onOff(a.theater, "退出网页全屏", "网页全屏")).Chosen() {
 		a.toggleTheater()
 	}
@@ -220,6 +223,7 @@ func (a *app) biliLiveStageContextMenu(m *ui.Menu, lp *biliLivePlayer) {
 		a.toggleMute()
 	}
 	m.Separator()
+	a.addPortraitContextItems(m)
 	if m.Item(onOff(a.theater, "退出网页全屏", "网页全屏")).Chosen() {
 		a.toggleTheater()
 	}
