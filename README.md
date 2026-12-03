@@ -1,5 +1,10 @@
 <p align="center">
-  <a href="https://jvideo.imfourj.cn/"><img src="website/assets/og.png" width="840" alt="Jvideo：四个平台，一个窗口"></a>
+  <a href="https://jvideo.imfourj.cn/">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.webp">
+      <img src="docs/banner.webp" width="100%" alt="Jvideo：四个平台，一个窗口">
+    </picture>
+  </a>
 </p>
 
 <p align="center">
@@ -21,12 +26,28 @@
 
 <table>
   <tr>
-    <td width="50%"><img src="docs/screenshots/douyin.webp" alt="抖音精选页"><br><b>抖音</b></td>
-    <td width="50%"><img src="docs/screenshots/hongguo.webp" alt="红果发现页"><br><b>红果短剧</b></td>
+    <td width="50%"><img src="website/assets/douyin.webp" alt="抖音精选页"><br><b>抖音</b></td>
+    <td width="50%"><img src="website/assets/hongguo.webp" alt="红果发现页"><br><b>红果短剧</b></td>
   </tr>
   <tr>
-    <td><img src="docs/screenshots/bilibili.webp" alt="B 站番剧页"><br><b>哔哩哔哩</b></td>
-    <td><img src="docs/screenshots/netease.webp" alt="网易云双语歌词"><br><b>网易云音乐</b></td>
+    <td><img src="website/assets/bilibili.webp" alt="B 站番剧页"><br><b>哔哩哔哩</b></td>
+    <td><img src="website/assets/netease.webp" alt="网易云双语歌词"><br><b>网易云音乐</b></td>
+  </tr>
+</table>
+
+<p align="center">
+  <img src="website/assets/search.webp" alt="跨平台搜索：红果、B 站、网易云的结果分组显示"><br>
+  <b>搜一次，各个平台一起找</b>
+</p>
+
+<table>
+  <tr>
+    <td width="50%"><img src="website/assets/bilibili.webp" alt="B 站番剧页，深色界面"><br><b>深色界面</b></td>
+    <td width="50%"><img src="website/assets/bilibili-light.webp" alt="B 站番剧页，浅色界面"><br><b>浅色界面</b></td>
+  </tr>
+  <tr>
+    <td><img src="website/assets/danmaku.webp" alt="弹幕设置：合并重复、屏蔽词、描边、字号、字重"><br><b>弹幕设置</b></td>
+    <td><img src="website/assets/keys.webp" alt="快捷键设置"><br><b>快捷键</b></td>
   </tr>
 </table>
 
