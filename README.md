@@ -9,7 +9,7 @@
 
 <p align="center">
   <a href="https://jvideo.imfourj.cn/"><b>官网</b></a> ·
-  <a href="https://download.imfourj.cn/jvideo/releases/v0.2.1/jvideo-setup-0.2.1-amd64.exe"><b>下载 Windows 版</b></a> ·
+  <a href="https://download.imfourj.cn/jvideo/releases/v0.2.2/jvideo-setup-0.2.2-amd64.exe"><b>下载 Windows 版</b></a> ·
   <a href="CHANGELOG.md">更新说明</a> ·
   <a href="https://github.com/deepfry666/myvideo/issues">反馈问题</a>
 </p>
@@ -59,7 +59,7 @@
 
 | 渠道 | 链接 |
 | --- | --- |
-| **国内直连镜像**（不用代理） | [jvideo-setup-0.2.1-amd64.exe](https://download.imfourj.cn/jvideo/releases/v0.2.1/jvideo-setup-0.2.1-amd64.exe) · [SHA256SUMS.txt](https://download.imfourj.cn/jvideo/releases/v0.2.1/SHA256SUMS.txt) · [latest.json](https://download.imfourj.cn/jvideo/latest.json) |
+| **国内直连镜像**（不用代理） | [jvideo-setup-0.2.2-amd64.exe](https://download.imfourj.cn/jvideo/releases/v0.2.2/jvideo-setup-0.2.2-amd64.exe) · [SHA256SUMS.txt](https://download.imfourj.cn/jvideo/releases/v0.2.2/SHA256SUMS.txt) · [latest.json](https://download.imfourj.cn/jvideo/latest.json) |
 | GitHub Release | [最新正式版](https://github.com/deepfry666/myvideo/releases/latest) |
 
 - **Windows SmartScreen 提示**：安装包暂无商业代码签名，若提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。
@@ -67,7 +67,7 @@
 - **SHA-256 校验**（PowerShell）：
 
 ```powershell
-Get-FileHash .\jvideo-setup-0.2.1-amd64.exe -Algorithm SHA256
+Get-FileHash .\jvideo-setup-0.2.2-amd64.exe -Algorithm SHA256
 ```
 
 ## 内置模式
