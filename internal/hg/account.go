@@ -238,7 +238,7 @@ func (s *AccountService) fetchProfile(ctx context.Context, sess *accountSession)
 	}
 	data := mapField(obj, "data")
 	if data == nil || data["is_login"] == false {
-		return Account{}, errors.New("扫码账号暂时无法连接红果账号数据，请重试")
+		return Account{}, errors.New("红果账号暂时无法连接云端数据，请重试")
 	}
 	acc := Account{
 		UserID:    firstNonEmpty(stringField(data, "user_id"), stringField(data, "user_id_str"), stringField(data, "uid")),
@@ -253,7 +253,7 @@ func (s *AccountService) fetchProfile(ctx context.Context, sess *accountSession)
 		if acc.UserID != "" {
 			return Account{}, ErrAccountNotProvisioned
 		}
-		return Account{}, errors.New("扫码账号暂时无法连接红果账号数据，请重试")
+		return Account{}, errors.New("红果账号暂时无法连接云端数据，请重试")
 	}
 	return acc, nil
 }
