@@ -8,7 +8,7 @@ Jvideo 首个正式版，基于 [margbug01/MyDouyin](https://github.com/margbug0
 - **独立品牌与数据隔离**：应用更名为 `Jvideo`（Bundle ID：`dev.deepfry.jvideo`），独立配置、Cookie 与缓存目录，不与原版冲突。
 - **启动模式记忆**：自动记住上次退出/切换时的模式，首次启动默认进入抖音。
 - **断开上游热更新**：移除上游自动更新源配置，避免误覆盖定制版本。
-- **双端安装包与国内直连镜像**：提供 macOS（Apple Silicon / Intel）DMG 镜像与 Windows x64 安装包，并同步至 `download.imfourj.cn` 国内直连通道。
+- **Windows 安装包与国内直连镜像**：提供 Windows x64 安装包（`jvideo-setup-0.1.0-amd64.exe`），并同步至 `download.imfourj.cn` 国内直连通道。
 
 ## 上游 MyDouyin 历史记录
 
