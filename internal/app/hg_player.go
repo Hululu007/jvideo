@@ -564,7 +564,7 @@ func (a *app) hgOpenPlayer(series hg.Series, episodes []hg.Episode, epIndex int)
 		seasons:      seasons,
 		epIdx:        epIndex,
 		epGroup:      epIndex / hgEpisodeGroupSize,
-		quality:      a.quality,
+		quality:      a.hgQuality,
 		prefetchEpID: preEpID,
 		prefetchPB:   prePB,
 		prefetchURL:  preURL,
@@ -766,6 +766,16 @@ func (a *app) hgRetryPlayback() {
 	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", pos)
 }
 
+func (a *app) setHGDefaultQuality(q string) {
+	if q == "" || q == "智能" {
+		q = ""
+	}
+	a.hgQuality = q
+	if a.hg != nil && a.hg.player != nil {
+		a.hgSetQuality(onOff(q == "", "智能", q))
+	}
+}
+
 func (a *app) hgSetQuality(q string) {
 	h := a.hg
 	if h == nil || h.player == nil {
@@ -783,6 +793,7 @@ func (a *app) hgSetQuality(q string) {
 		return
 	}
 	hp.quality = q
+	a.hgQuality = onOff(q == "智能", "", q)
 	a.toast = "清晰度：" + q
 	ep, ok := hp.currentEpisode()
 	if !ok {
@@ -1368,7 +1379,7 @@ func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 		if ep, ok := hp.currentEpisode(); ok && h.hist != nil && hp.series.ID != "" {
 			h.hist.ClearEpisodePositionAsync(hp.series.ID, ep.ID)
 		}
-		if hp.epIdx+1 < len(hp.episodes) {
+		if !a.hgAutoNextOff && hp.epIdx+1 < len(hp.episodes) {
 			nextIdx := hp.epIdx + 1
 			a.post(func() {
 				if a.hg == h && h.player == hp && hp.epIdx+1 == nextIdx {
@@ -1379,7 +1390,9 @@ func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 		} else {
 			hp.paused = true
 			hp.pauseMedia()
-			a.toast = "全剧播放完毕"
+			if hp.epIdx+1 >= len(hp.episodes) {
+				a.toast = "全剧播放完毕"
+			}
 		}
 		return
 	}
@@ -1477,7 +1490,7 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 			episodes: slices.Clone(p.episodes),
 			epIdx:    p.epIdx,
 			epGroup:  p.epIdx / hgEpisodeGroupSize,
-			quality:  a.quality,
+			quality:  a.hgQuality,
 		}
 		h.player = hp
 	}

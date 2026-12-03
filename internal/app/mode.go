@@ -105,6 +105,7 @@ func (a *app) ensureHG() *hgApp {
 	}
 	cfg := a.hgConfig()
 	h := newHGApp(cfg)
+	h.root = parseHGStartPageRoot(a.hgStartPage)
 	newSvc := a.newHGService
 	if newSvc == nil {
 		newSvc = func(c hg.Config) (hg.Service, error) {
@@ -269,6 +270,7 @@ func (a *app) ensureBili() *biliApp {
 	}
 	cfg := a.biliConfig()
 	b := newBiliApp(cfg)
+	b.root = parseBiliStartPageRoot(a.biliStartPage)
 	newSvc := a.newBiliService
 	if newSvc == nil {
 		newSvc = func(c bili.Config) bili.Service {
@@ -333,6 +335,11 @@ func (a *app) ensureNetease() *neteaseApp {
 	}
 	cfg := a.neteaseConfig()
 	n := newNeteaseApp(cfg, a.neteaseQuality)
+	n.root = parseNeteaseStartPageRoot(a.neteaseStartPage)
+	if n.player != nil {
+		n.player.playMode = a.neteasePlayMode
+		n.player.showTrans = !a.neteaseShowTransOff
+	}
 	newSvc := a.newNeteaseService
 	if newSvc == nil {
 		newSvc = func(c netease.Config) netease.Service {

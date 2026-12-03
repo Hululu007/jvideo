@@ -2356,3 +2356,124 @@ func TestBiliLivePipBrowseAndRestore(t *testing.T) {
 		t.Fatalf("closing detached live PiP should stop live: pipOn=%v live=%v", a.pipOn, a.bili.live != nil)
 	}
 }
+
+func TestBiliAutoPipOnNavigationAndSettingToggle(t *testing.T) {
+	up := bili.Author{MID: 19, Name: "自动小窗UP"}
+	v1 := bili.Video{AID: 701, BVID: "BV1auto00001", CID: 7001, Title: "自动小窗视频", Duration: 3 * time.Minute, Owner: up}
+	room := bili.LiveRoom{RoomID: 8888, UID: 99, UName: "自动小窗主播", Title: "自动小窗直播间", AreaName: "科技"}
+	svc := &stubBiliService{
+		recommendFn: func(context.Context, int) ([]bili.Video, error) {
+			return []bili.Video{v1}, nil
+		},
+		popularFn: func(context.Context, int) ([]bili.Video, bool, error) {
+			return []bili.Video{v1}, false, nil
+		},
+		searchFn: func(context.Context, string, int) ([]bili.Video, bool, error) {
+			return []bili.Video{v1}, false, nil
+		},
+		detailFn: func(_ context.Context, _ string) (bili.VideoDetail, error) {
+			return bili.VideoDetail{
+				Video: v1,
+				Pages: []bili.Page{{CID: v1.CID, Index: 1, Part: "正片", Duration: v1.Duration}},
+			}, nil
+		},
+		spaceProfileFn: func(_ context.Context, mid int64) (bili.SpaceProfile, error) {
+			return bili.SpaceProfile{MID: mid, Name: up.Name}, nil
+		},
+		spaceVideosFn: func(context.Context, int64, int, string, string) ([]bili.Video, bool, bool, error) {
+			return []bili.Video{v1}, false, false, nil
+		},
+		liveRoomInfoFn: func(context.Context, int64) (bili.LiveRoom, error) {
+			return room, nil
+		},
+		livePlayURLFn: func(_ context.Context, roomID int64, _ int) (bili.LivePlayback, error) {
+			return bili.LivePlayback{
+				RoomID:          roomID,
+				LiveStatus:      1,
+				URLs:            []string{"https://live.example.com/8888.m3u8"},
+				Quality:         10000,
+				QualityLabel:    "原画",
+				AcceptQualities: []bili.LiveQuality{{QN: 10000, Label: "原画"}},
+			}, nil
+		},
+	}
+
+	a, tt, opened := newBiliTestApp(t, svc)
+	a.switchMode(modeBili)
+	tt.Frame()
+	waitUntil(t, a, tt, "home loaded", func() bool { return a.bili.homeList(0).loaded })
+
+	// 1. Default auto-PiP is enabled: leaving a playing video via space auto-opens 小窗,
+	//    and popping back to the watch page docks it smoothly onto the main stage with zero reload.
+	if err := tt.Click("自动小窗视频"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "video playing", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil && !a.bili.player.paused
+	})
+	a.biliOpenSpace(up.MID, up.Name, "")
+	tt.Frame()
+	if !a.pipOn || !a.biliAutoPipActive || a.bili.player == nil || a.bili.player.pl.vp == nil {
+		t.Fatalf("opening UP space should auto-enter PiP: pipOn=%v auto=%v player=%v", a.pipOn, a.biliAutoPipActive, a.bili.player != nil)
+	}
+	a.biliPop()
+	tt.Frame()
+	if a.pipOn || a.biliAutoPipActive || !a.biliPlaying() || opened.len() != 1 {
+		t.Fatalf("popping back to watch page should dock auto-PiP without reload: pipOn=%v auto=%v playing=%v opens=%d",
+			a.pipOn, a.biliAutoPipActive, a.biliPlaying(), opened.len())
+	}
+
+	// 2. Clicking Back (biliPop) from the watch page itself auto-enters 小窗 and keeps playing.
+	a.biliPop()
+	tt.Frame()
+	if !a.pipOn || !a.biliAutoPipActive || a.biliPlaying() || a.bili.player == nil || opened.len() != 1 {
+		t.Fatalf("leaving watch page via back should auto-enter PiP: pipOn=%v auto=%v playing=%v opens=%d",
+			a.pipOn, a.biliAutoPipActive, a.biliPlaying(), opened.len())
+	}
+	// Restore from PiP, then switch sidebar root -> also auto-enters 小窗.
+	a.biliRestoreFromPip()
+	tt.Frame()
+	a.biliSelectRoot(biliRootPopular)
+	tt.Frame()
+	if !a.pipOn || !a.biliAutoPipActive || a.bili.player == nil || opened.len() != 1 {
+		t.Fatalf("switching sidebar tab should auto-enter PiP: pipOn=%v auto=%v opens=%d", a.pipOn, a.biliAutoPipActive, opened.len())
+	}
+
+	// 3. Paused video does NOT auto-open 小窗 when leaving the watch page.
+	a.biliRestoreFromPip()
+	tt.Frame()
+	a.biliTogglePlay()
+	if !a.bili.player.paused {
+		t.Fatal("expected player paused")
+	}
+	a.biliSelectRoot(biliRootHome)
+	tt.Frame()
+	if a.pipOn || a.bili.player != nil {
+		t.Fatalf("paused video should stop instead of auto-PiP: pipOn=%v player=%v", a.pipOn, a.bili.player != nil)
+	}
+
+	// 4. Live room auto-enters 小窗 when navigating away while playing.
+	a.biliOpenLive(room)
+	waitUntil(t, a, tt, "live playing", func() bool {
+		return a.bili.live != nil && a.bili.live.pl.vp != nil && !a.bili.live.paused
+	})
+	a.biliSelectRoot(biliRootHome)
+	tt.Frame()
+	if !a.pipOn || !a.biliAutoPipActive || a.bili.live == nil {
+		t.Fatalf("leaving playing live room should auto-enter PiP: pipOn=%v auto=%v live=%v", a.pipOn, a.biliAutoPipActive, a.bili.live != nil)
+	}
+	a.setPip(false)
+	tt.Frame()
+
+	// 5. Turning OFF 离开播放页自动小窗 in 设置 → 哔哩哔哩 stops video on navigation as before.
+	a.biliAutoPipOff = true
+	a.biliOpenVideo(v1)
+	waitUntil(t, a, tt, "video playing with auto-PiP off", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil && !a.bili.player.paused
+	})
+	a.biliSelectRoot(biliRootPopular)
+	tt.Frame()
+	if a.pipOn || a.bili.player != nil {
+		t.Fatalf("with biliAutoPipOff=true, leaving watch page should stop player: pipOn=%v player=%v", a.pipOn, a.bili.player != nil)
+	}
+}
