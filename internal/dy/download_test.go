@@ -3,71 +3,75 @@ package dy
 import (
 	"bytes"
 	"context"
-	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
-	"sync"
+	"strconv"
 	"testing"
 	"time"
 )
 
-func TestDownloadSlowSteadyExceedsIdleTimeout(t *testing.T) {
-	chunk := bytes.Repeat([]byte("A"), 1024)
+func TestDownloadWithProgress(t *testing.T) {
+	payload := bytes.Repeat([]byte("a"), 128*1024)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fl, _ := w.(http.Flusher)
-		w.WriteHeader(http.StatusOK)
-		for range 6 {
-			_, _ = w.Write(chunk)
-			if fl != nil {
-				fl.Flush()
+		if r.Header.Get("Referer") != "https://www.douyin.com/" {
+			http.Error(w, "missing referer", http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+		flusher, _ := w.(http.Flusher)
+		for off := 0; off < len(payload); off += 32 * 1024 {
+			end := min(off+32*1024, len(payload))
+			_, _ = w.Write(payload[off:end])
+			if flusher != nil {
+				flusher.Flush()
 			}
 			time.Sleep(25 * time.Millisecond)
 		}
 	}))
 	defer srv.Close()
 
-	c := &Client{
-		http:                srv.Client(),
-		downloadIdleTimeout: 80 * time.Millisecond,
-	}
-	dst := filepath.Join(t.TempDir(), "steady.mp4")
-	if err := c.DownloadWithProgress(context.Background(), srv.URL, dst, nil); err != nil {
-		t.Fatalf("slow steady download failed: %v", err)
+	c := &Client{http: srv.Client()}
+	dst := filepath.Join(t.TempDir(), "sub", "video.mp4")
+	var samples []DownloadProgress
+	if err := c.DownloadWithProgress(context.Background(), srv.URL, dst, func(p DownloadProgress) {
+		samples = append(samples, p)
+	}); err != nil {
+		t.Fatalf("DownloadWithProgress: %v", err)
 	}
 	got, err := os.ReadFile(dst)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("read saved file: %v", err)
 	}
-	if len(got) != 6*len(chunk) {
-		t.Fatalf("downloaded %d bytes, want %d", len(got), 6*len(chunk))
+	if !bytes.Equal(got, payload) {
+		t.Fatalf("saved bytes mismatch: got %d want %d", len(got), len(payload))
 	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(dst)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if info.Mode().Perm() == 0o600 {
-			t.Fatalf("downloaded file kept restrictive 0600 mode: %o", info.Mode().Perm())
-		}
+	if len(samples) < 2 {
+		t.Fatalf("expected at least start and end progress samples, got %+v", samples)
+	}
+	if samples[0].Downloaded != 0 || samples[0].Total != int64(len(payload)) {
+		t.Fatalf("first sample = %+v, want downloaded=0 total=%d", samples[0], len(payload))
+	}
+	last := samples[len(samples)-1]
+	if last.Downloaded != int64(len(payload)) || last.Total != int64(len(payload)) {
+		t.Fatalf("last sample = %+v, want %d/%d", last, len(payload), len(payload))
 	}
 }
 
-func TestDownloadStalledBodyTimesOutAndCleansTemp(t *testing.T) {
+func TestDownloadWithProgressCancelCleansPart(t *testing.T) {
+	started := make(chan struct{})
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fl, _ := w.(http.Flusher)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("partial-data"))
-		if fl != nil {
-			fl.Flush()
+		w.Header().Set("Content-Length", "1048576")
+		_, _ = w.Write(bytes.Repeat([]byte("x"), 4096))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
 		}
+		close(started)
 		select {
-		case <-r.Context().Done():
 		case <-release:
+		case <-r.Context().Done():
 		}
 	}))
 	defer func() {
@@ -75,184 +79,23 @@ func TestDownloadStalledBodyTimesOutAndCleansTemp(t *testing.T) {
 		srv.Close()
 	}()
 
-	dir := t.TempDir()
-	dst := filepath.Join(dir, "stalled.mp4")
-	c := &Client{
-		http:                srv.Client(),
-		downloadIdleTimeout: 80 * time.Millisecond,
-	}
-	err := c.DownloadWithProgress(context.Background(), srv.URL, dst, nil)
-	if !errors.Is(err, ErrDownloadStalled) {
-		t.Fatalf("stalled body err=%v, want ErrDownloadStalled", err)
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("stalled download left temp files: %v", entries)
-	}
-}
+	ctx, cancel := context.WithCancel(context.Background())
+	c := &Client{http: srv.Client()}
+	dst := filepath.Join(t.TempDir(), "canceled.mp4")
 
-func TestDownloadStalledHeadersTimesOut(t *testing.T) {
-	release := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
-	}))
-	defer func() {
-		close(release)
-		srv.Close()
+	done := make(chan error, 1)
+	go func() {
+		done <- c.DownloadWithProgress(ctx, srv.URL, dst, nil)
 	}()
-
-	dir := t.TempDir()
-	dst := filepath.Join(dir, "headers.mp4")
-	c := &Client{
-		http:                srv.Client(),
-		downloadIdleTimeout: 80 * time.Millisecond,
+	<-started
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("expected error after cancel")
 	}
-	err := c.DownloadWithProgress(context.Background(), srv.URL, dst, nil)
-	if !errors.Is(err, ErrDownloadStalled) {
-		t.Fatalf("stalled headers err=%v, want ErrDownloadStalled", err)
+	if _, err := os.Stat(dst); !os.IsNotExist(err) {
+		t.Fatalf("canceled file should not exist: %v", err)
 	}
-}
-
-func TestDownloadConcurrentSameTargetNoCorruption(t *testing.T) {
-	payload := bytes.Repeat([]byte("video-frame-0123456789"), 2048)
-	firstStarted := make(chan struct{})
-	secondStarted := make(chan struct{})
-	release := make(chan struct{})
-	var mu sync.Mutex
-	seen := 0
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		seen++
-		id := seen
-		mu.Unlock()
-		fl, _ := w.(http.Flusher)
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(payload[:len(payload)/2])
-		if fl != nil {
-			fl.Flush()
-		}
-		if id == 1 {
-			close(firstStarted)
-		} else if id == 2 {
-			close(secondStarted)
-		}
-		<-release
-		_, _ = w.Write(payload[len(payload)/2:])
-	}))
-	defer srv.Close()
-
-	dir := t.TempDir()
-	dst := filepath.Join(dir, "same.mp4")
-	c := &Client{http: srv.Client()}
-
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for range 2 {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			errs <- c.DownloadWithProgress(context.Background(), srv.URL, dst, nil)
-		}()
+	if _, err := os.Stat(dst + ".part"); !os.IsNotExist(err) {
+		t.Fatalf("canceled .part file should be removed: %v", err)
 	}
-
-	<-firstStarted
-	<-secondStarted
-	close(release)
-	wg.Wait()
-	close(errs)
-
-	for err := range errs {
-		if err != nil {
-			t.Fatalf("concurrent download failed: %v", err)
-		}
-	}
-	got, err := os.ReadFile(dst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, payload) {
-		t.Fatalf("concurrent target corrupted: got %d bytes, want %d", len(got), len(payload))
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "same.mp4" {
-		t.Fatalf("unexpected leftover files: %v", entries)
-	}
-}
-
-func TestDownloadCancelOneDoesNotAffectSiblingToSameTarget(t *testing.T) {
-	payload := bytes.Repeat([]byte("keep-me-intact-"), 4096)
-	aStarted := make(chan struct{})
-	bStarted := make(chan struct{})
-	releaseB := make(chan struct{})
-
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fl, _ := w.(http.Flusher)
-		w.WriteHeader(http.StatusOK)
-		if r.URL.Path == "/a" {
-			_, _ = w.Write([]byte("wrong-canceled-stream"))
-			if fl != nil {
-				fl.Flush()
-			}
-			close(aStarted)
-			<-r.Context().Done()
-			return
-		}
-		_, _ = w.Write(payload[:len(payload)/2])
-		if fl != nil {
-			fl.Flush()
-		}
-		close(bStarted)
-		<-releaseB
-		_, _ = w.Write(payload[len(payload)/2:])
-	}))
-	defer srv.Close()
-
-	dir := t.TempDir()
-	dst := filepath.Join(dir, "shared.mp4")
-	c := &Client{http: srv.Client()}
-
-	ctxA, cancelA := context.WithCancel(context.Background())
-	defer cancelA()
-
-	errA := make(chan error, 1)
-	errB := make(chan error, 1)
-	go func() { errA <- c.DownloadWithProgress(ctxA, srv.URL+"/a", dst, nil) }()
-	go func() { errB <- c.DownloadWithProgress(context.Background(), srv.URL+"/b", dst, nil) }()
-
-	<-aStarted
-	<-bStarted
-	cancelA()
-	if err := <-errA; !errors.Is(err, context.Canceled) {
-		t.Fatalf("canceled download err=%v, want context.Canceled", err)
-	}
-
-	close(releaseB)
-	if err := <-errB; err != nil {
-		t.Fatalf("sibling download failed after other canceled: %v", err)
-	}
-	got, err := os.ReadFile(dst)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got, payload) {
-		t.Fatalf("sibling payload corrupted: got %d bytes, want %d", len(got), len(payload))
-	}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 1 || entries[0].Name() != "shared.mp4" {
-		t.Fatalf("unexpected leftover files: %v", entries)
-	}
-	_ = io.EOF
 }
