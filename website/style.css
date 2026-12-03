@@ -107,7 +107,7 @@ h1 { font-size: clamp(2.75rem, 6.5vw, 6rem); font-weight: 900; letter-spacing: -
 .glint { opacity: 0; transition: opacity .5s; }
 .lit .glint { opacity: 1; }
 .play { transform-box: fill-box; transform-origin: 50% 50%; }
-.pen { fill: none; stroke: #fff; stroke-width: 190; stroke-linejoin: round; }
+.pen { fill: none; stroke-width: 190; stroke-linejoin: round; }
 
 /* 四合一 */
 .merge .pin { position: relative; padding: 96px 32px; text-align: center; }
@@ -320,10 +320,12 @@ footer p:first-child { max-width: 46em; }
 }
 
 /* --- 墨迹写成 --- */
-.motion .written { mask: url(#write); }
+/* 直接画描边再裁成字形；不要改回「mask 里做动画」，iOS Safari 不会逐帧重绘，标志会缺块 */
+.motion .written .full { visibility: hidden; }
 .motion .pen { stroke-dasharray: 1; }
-.motion .done .written { mask: none; }
-.motion:not(.opening):not(.opened) #write .pen { animation: pen 1.25s cubic-bezier(.6, 0, .25, 1) .15s backwards; }
+.motion .done .written .full { visibility: visible; }
+.motion .done .written .pen { visibility: hidden; }
+.motion:not(.opening):not(.opened) .mark .pen { animation: pen 1.25s cubic-bezier(.6, 0, .25, 1) .15s backwards; }
 .motion:not(.opening):not(.opened) .mark .play { animation: press .5s var(--ease) 1.05s backwards; }
 @keyframes pen { from { stroke-dashoffset: 1; } }
 @keyframes press { from { opacity: 0; scale: 1.5; } 40% { opacity: 1; } }
@@ -335,14 +337,14 @@ footer p:first-child { max-width: 46em; }
 @keyframes failsafe { to { visibility: hidden; } }
 .intro-mark { position: absolute; left: 0; top: 0; transform-origin: 0 0; overflow: visible; }
 .opening .intro .play { animation: press .5s var(--ease) 1.1s backwards; }
-.opening #write-intro .pen { animation: pen 1.25s cubic-bezier(.6, 0, .25, 1) .15s backwards; }
+.opening .intro .pen { animation: pen 1.25s cubic-bezier(.6, 0, .25, 1) .15s backwards; }
 .opening .intro:not(.ready) .intro-mark { visibility: hidden; }
 .opening { overflow: hidden; }
 
 /* --- 收尾：再写一遍 --- */
-.motion #write-end .pen { stroke-dashoffset: 1; }
+.motion .end-mark .pen { stroke-dashoffset: 1; }
 .motion .end-mark .play { opacity: 0; scale: 1.5; }
-.motion.ended #write-end .pen { stroke-dashoffset: 0; transition: stroke-dashoffset 1.5s cubic-bezier(.6, 0, .25, 1) .1s; }
+.motion.ended .end-mark .pen { stroke-dashoffset: 0; transition: stroke-dashoffset 1.5s cubic-bezier(.6, 0, .25, 1) .1s; }
 .motion.ended .end-mark .play { opacity: 1; scale: 1; transition: opacity .2s 1.25s, scale .5s var(--ease) 1.25s; }
 
 /* --- 滚动渐显 --- */

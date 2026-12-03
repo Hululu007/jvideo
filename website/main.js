@@ -248,7 +248,7 @@ if (motion && matchMedia("(hover: hover) and (pointer: fine)").matches) {
 
 /* ---------- 开场 ---------- */
 const title = $("h1");
-$("#write .pen").addEventListener("animationend", () => mark.classList.add("done"));
+$(".mark .pen").addEventListener("animationend", () => mark.classList.add("done"));
 (() => {
   if (!root.classList.contains("opening")) { title.classList.add("in"); return; }
   const intro = $(".intro"), im = $(".intro-mark");
