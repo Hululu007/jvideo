@@ -688,7 +688,21 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 		})
-		group("签名服务", func() {
+		ui.Text(c, "签名服务").FontSize(12).FontWeight(600).TextColor(pal.faint).Margin(18, 4, 8, 4)
+		warnBg := onOff(pal.dark, ui.RGBA(245, 158, 11, 0.12), ui.RGBA(245, 158, 11, 0.10))
+		warnBd := onOff(pal.dark, ui.RGBA(251, 191, 36, 0.28), ui.RGBA(217, 119, 6, 0.28))
+		warnInk := onOff(pal.dark, ui.Hex("#fbbf24"), ui.Hex("#b45309"))
+		warnBody := onOff(pal.dark, ui.RGBA(253, 230, 138, 0.88), ui.RGBA(146, 64, 14, 0.90))
+		ui.Row(c.Key("hg-signer-warning")).Gap(10).Padding(10, 14).Margin(0, 0, 10, 0).Radius(12).
+			AlignItems(ui.Start).Background(warnBg).Border(1, warnBd).Children(func() {
+			ui.Icon(c, iconWarning).Size(15, 15).TextColor(warnInk).Margin(2, 0, 0, 0)
+			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				ui.Text(c, "安全警告：仅限自建或可信签名服务").FontSize(12.5).FontWeight(600).TextColor(warnInk)
+				ui.Text(c, "日常请留空使用内置签名。配置外部签名服务会将红果请求参数发送至该服务器，请勿填写不可信的第三方地址，远程服务建议使用 HTTPS 并配置 Token。").
+					FontSize(11.5).LineHeight(1.45).TextColor(warnBody)
+			})
+		})
+		group("", func() {
 			row("地址", "留空使用内置签名", func() {
 				field("hgSignerURL", &a.hgSignerURLBox, &a.hgSignerURL, "https://...", "红果签名服务地址")
 			})
