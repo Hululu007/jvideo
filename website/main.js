@@ -49,3 +49,29 @@ copy.addEventListener("click", async () => {
   }
   setTimeout(() => { copy.textContent = "复制"; }, 2000);
 });
+
+// 主站同源提供 latest.json，发新版后页面自动跟上；取不到就保留页面里的版本
+(async () => {
+  const root = document.documentElement;
+  const get = async (url) => {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(url);
+    return r;
+  };
+  try {
+    const latest = await (await get("latest.json")).json();
+    const version = latest.tag_name.replace(/^v/, "");
+    if (!/^\d+\.\d+\.\d+$/.test(version) || version === root.dataset.version) return;
+    const name = `jvideo-setup-${version}-amd64.exe`;
+    const asset = latest.assets.find((a) => a.name === name);
+    const sums = await (await get(`releases/v${version}/SHA256SUMS.txt`)).text();
+    const sha = sums.split("\n").map((l) => l.trim().split(/\s+/)).find((l) => l[1] === name)[0];
+    if (!/^[0-9a-f]{64}$/.test(sha)) return;
+    const fill = (sel, text) => document.querySelectorAll(sel).forEach((el) => { el.textContent = text; });
+    document.querySelectorAll("[data-dl]").forEach((a) => { a.href = `https://download.imfourj.cn/jvideo/releases/v${version}/${name}`; });
+    fill("[data-ver]", version);
+    fill("[data-size]", `${Math.round(asset.size / 1e6)} MB`);
+    fill("[data-sha]", sha);
+    root.dataset.version = version;
+  } catch { /* 保留现有版本 */ }
+})();

@@ -43,7 +43,7 @@ def stamp(html, latest, sums):
 
 def main():
     out = Path(sys.argv[1])
-    shutil.copytree(SRC, out, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.py", "*.md"))
+    shutil.copytree(SRC, out, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.py", "*.md", "__pycache__"))
     page = out / "index.html"
     try:
         latest = json.loads(fetch(f"{MIRROR}/latest.json"))
