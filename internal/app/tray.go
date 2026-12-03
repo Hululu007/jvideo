@@ -7,7 +7,7 @@ import (
 	"github.com/egoist/mygo"
 )
 
-// tray.png is logo.png at 32 pixels, the size a tray icon is drawn at.
+// tray.png is the Jvideo app icon at 32 pixels, the size a tray icon is drawn at.
 //
 //go:embed tray.png
 var trayPNG []byte

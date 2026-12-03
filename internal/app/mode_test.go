@@ -134,8 +134,13 @@ func TestModeSwitchLazyHGAndDouyinRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.brandMenuOpen || !tt.HasText("免费短剧 · 漫剧 · 榜单") {
+	if !a.brandMenuOpen || !tt.HasText("红果短剧") || !tt.HasText("哔哩哔哩") {
 		t.Fatalf("brand popover did not open: open=%v texts=%q", a.brandMenuOpen, tt.Texts())
+	}
+	for _, hidden := range []string{"刷抖音 · 直播 · 精选", "免费短剧 · 漫剧 · 榜单", "B站首页 · 热门 · 弹幕"} {
+		if tt.HasText(hidden) {
+			t.Fatalf("brand popover unexpectedly showed subtitle %q", hidden)
+		}
 	}
 	if err := tt.Click("切换到 红果短剧"); err != nil {
 		t.Fatal(err)
@@ -186,7 +191,7 @@ func TestBrandMenuEscapeAndOutsideClick(t *testing.T) {
 
 	a.brandMenuOpen = true
 	tt.Frame()
-	if !tt.HasText("刷抖音 · 直播 · 精选") {
+	if !tt.HasText("抖音") || !tt.HasText("红果短剧") || !tt.HasText("哔哩哔哩") {
 		t.Fatalf("expected brand menu visible: %q", tt.Texts())
 	}
 

@@ -429,41 +429,37 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 		})
 
 	type modeItem struct {
-		mode     appMode
-		icon     *ui.Bitmap
-		title    string
-		subtitle string
-		hint     string
+		mode  appMode
+		icon  *ui.Bitmap
+		title string
+		hint  string
 	}
 	items := []modeItem{
 		{
-			mode:     modeDouyin,
-			icon:     logo,
-			title:    "抖音",
-			subtitle: "刷抖音 · 直播 · 精选",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘1", "Ctrl+1"),
+			mode:  modeDouyin,
+			icon:  logo,
+			title: "抖音",
+			hint:  onOff(runtime.GOOS == "darwin", "⌘1", "Ctrl+1"),
 		},
 		{
-			mode:     modeHongguo,
-			icon:     hongguoLogo,
-			title:    "红果短剧",
-			subtitle: "免费短剧 · 漫剧 · 榜单",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘2", "Ctrl+2"),
+			mode:  modeHongguo,
+			icon:  hongguoLogo,
+			title: "红果短剧",
+			hint:  onOff(runtime.GOOS == "darwin", "⌘2", "Ctrl+2"),
 		},
 		{
-			mode:     modeBili,
-			icon:     biliLogo,
-			title:    "哔哩哔哩",
-			subtitle: "B站首页 · 热门 · 弹幕",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘3", "Ctrl+3"),
+			mode:  modeBili,
+			icon:  biliLogo,
+			title: "哔哩哔哩",
+			hint:  onOff(runtime.GOOS == "darwin", "⌘3", "Ctrl+3"),
 		},
 	}
 
-	ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(272).Padding(6).Gap(4).Radius(14).
+	ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(220).Padding(6).Gap(4).Radius(14).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75).Children(func() {
 		for _, it := range items {
 			active := a.mode == it.mode
-			b := ui.ButtonBase(c.Key("mode:"+it.mode.String())).Row().Padding(9, 10).Gap(10).Radius(10).
+			b := ui.ButtonBase(c.Key("mode:"+it.mode.String())).Row().Padding(8, 10).Gap(10).Radius(10).
 				AlignItems(ui.Center).FocusRing(false).Label("切换到 " + it.title)
 			switch {
 			case b.Hovered():
@@ -472,12 +468,9 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 				b.Background(pal.press)
 			}
 			b.Children(func() {
-				ui.Image(c, it.icon).Size(28, 28)
-				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, it.title).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
-						TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
-					ui.Text(c, it.subtitle).FontSize(11.5).TextColor(pal.muted).SingleLine()
-				})
+				ui.Image(c, it.icon).Size(24, 24)
+				ui.Text(c, it.title).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
+					TextColor(onOff(active, pal.strong, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, it.hint).FontSize(11).TextColor(pal.faint).SingleLine()
 					ui.Box(c).Size(14, 14).Center().Children(func() {
