@@ -267,8 +267,9 @@ type app struct {
 	dySync    accountSync    // when Douyin's account and follows were last fetched (platform.go)
 	relations relationDialog // the 关注 / 粉丝 lists, opened from the counts (chrome.go)
 
-	picks, feed *page  // the roots: 精选's covers, 推荐's videos one by one
-	theme       string // "", "light", or "dark"; "" follows system appearance
+	picks, feed *page          // the roots: 精选's covers, 推荐's videos one by one
+	theme       string         // "", "light", or "dark"; "" follows system appearance
+	themeFx     themeTransition // radial circular reveal when toggling light/dark theme
 	startPage   string // Douyin startup page key ("" = 推荐)
 	winBg       string // the window's background color, as last set (view)
 	img         *images    // covers and avatars

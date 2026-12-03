@@ -62,9 +62,11 @@ var (
 )
 
 func (a *app) view(c *ui.Context) {
+	a.advanceThemeTransition(c)
 	pal = paletteFor(a.isDark(), a.mode)
 	_ = c.WindowHidden() // have MyGo build once on SurfaceHidden so tray hibernation clears retained scenes and timers
 	if a.inTray {
+		a.finishThemeTransitionForTray()
 		a.mainVideo.hide()
 		a.mainVideo.player = nil
 		a.syncAwake()
@@ -156,7 +158,8 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1) }) // ⌘+ where + takes Shift
 	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1) })
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
-	ui.Themed(c, &mt).Background(ui.Transparent).Fill().Children(func() {
+	themed := ui.Themed(c.Key("app-themed"), &mt).Background(ui.Transparent).Fill()
+	themed.Children(func() {
 		root := ui.Box(c).Fill()
 		shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.dialogOpen || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
@@ -282,7 +285,11 @@ func (a *app) view(c *ui.Context) {
 	}
 		a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
 		a.indicatorElsewhere(c)
+		a.themeTransitionOverlay(c)
 	})
+	if a.themeFx.capturePending {
+		themed.Effect(&a.themeFx)
+	}
 	a.settleSpeed(c)
 	if a.toast != "" {
 		c.Toast(a.toast)

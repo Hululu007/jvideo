@@ -418,8 +418,28 @@ func (a *app) topRight(c *ui.Context) {
 		a.updatePill(c)
 		themeIcon := onOff(pal.dark, iconSun, iconMoon)
 		themeLabel := onOff(pal.dark, "切换浅色主题", "切换深色主题")
-		if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
-			a.toggleTheme()
+		tb := ui.ButtonBase(c.Key("theme")).Size(32, 32).Center().Radius(999).
+			Label(themeLabel).TextColor(pal.muted).FocusRing(false)
+		tbg := ui.Transparent
+		if tb.Hovered() {
+			tbg = ui.RGBA(128, 128, 128, 0.2)
+		}
+		tb.Background(tb.AnimateColor("bg", tbg, ui.Animation{Duration: 120 * time.Millisecond}))
+		tb.Children(func() {
+			pose := ui.Pose{}
+			if tb.Pressed() {
+				pose.Scale = 0.86
+			}
+			ui.Icon(c.Key("theme-icon"), themeIcon).Size(16, 16).
+				ContentTransition(ui.ContentTransition{}).
+				AnimatePose(pose, ui.Snappy)
+		})
+		if tb.Clicked() {
+			var origin ui.Point
+			if b := tb.Bounds(); b.W > 0 && b.H > 0 {
+				origin = ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+			}
+			a.toggleThemeAt(c, origin)
 		}
 		if a.showsPlayer() && w >= 1120 && a.upd.found == nil {
 			tip := "小竖屏"
