@@ -73,19 +73,22 @@ jobs:
       - name: 运行单元测试
         shell: pwsh
         run: |
-          go test -count=1 ./internal/bili ./internal/dy ./internal/hg/hgsign ./internal/hub ./internal/sign
+          go test -count=1 ./internal/bili ./internal/dy ./internal/hg/hgsign ./internal/hub ./internal/installer ./internal/sign
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: 构建 Windows NSIS 安装包
+      - name: 构建 Windows 现代中文安装包
         shell: pwsh
         env:
           JVIDEO_VERSION: ${{ steps.version.outputs.number }}
         run: |
           $ErrorActionPreference = 'Stop'
-          go tool mygo build -platform windows/amd64 -version "$env:JVIDEO_VERSION" -o dist
+          go tool mygo build -platform windows/amd64 -version "$env:JVIDEO_VERSION" -skip-installer -o dist
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
           $setup = "dist/windows-amd64/jvideo-setup-$($env:JVIDEO_VERSION)-amd64.exe"
+          go run ./cmd/pack-installer -stage dist/windows-amd64 -version "$env:JVIDEO_VERSION" -arch amd64 -out $setup
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
           if (-not (Test-Path $setup) -or (Get-Item $setup).Length -le 0) {
             throw "未找到 Windows 安装包: $setup"
           }

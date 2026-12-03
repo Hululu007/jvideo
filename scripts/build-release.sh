@@ -6,6 +6,7 @@ build_root="$repo/build.noindex"
 keep_releases=${KEEP_RELEASES:-1}
 platforms=${PLATFORMS:-darwin/arm64,darwin/amd64,windows/amd64}
 prune_only=0
+skip_installer=0
 mygo_args=()
 
 die() { printf 'build-release: %s\n' "$*" >&2; exit 1; }
@@ -49,6 +50,9 @@ while [[ $# -gt 0 ]]; do
     -sign|--sign)
       [[ $# -ge 2 ]] || die "missing value for $1"
       mygo_args+=("$1" "$2"); shift ;;
+    -skip-installer|--skip-installer)
+      skip_installer=1
+      mygo_args+=("$1") ;;
     -*)
       mygo_args+=("$1") ;;
     *)
@@ -118,9 +122,32 @@ output=$(mktemp -d "$build_root/release-${version}-${short_commit}.XXXXXX")
 printf 'Building Jvideo %s (%s) for %s\nOutput: %s\n' "$version" "$short_commit" "$platforms" "$output"
 # makensis aborts under the C locale when launched from GUI apps.
 export LC_ALL=en_US.UTF-8
+use_modern_win_installer=0
+if [[ $skip_installer -eq 0 && -d "$snapshot/cmd/pack-installer" ]]; then
+  use_modern_win_installer=1
+  mygo_args+=("-skip-installer")
+fi
 (
   cd "$snapshot"
   go tool mygo build -platform "$platforms" ${mygo_args[@]+"${mygo_args[@]}"} -o "$output"
+  if [[ $use_modern_win_installer -eq 1 ]]; then
+    IFS=',' read -r -a target_list <<< "$platforms"
+    for target in "${target_list[@]}"; do
+      case "$target" in
+        windows/*)
+          win_arch=${target#windows/}
+          win_stage="$output/windows-${win_arch}"
+          if [[ -d "$win_stage" ]]; then
+            go run ./cmd/pack-installer \
+              -stage "$win_stage" \
+              -version "$version" \
+              -arch "$win_arch" \
+              -out "$win_stage/jvideo-setup-${version}-${win_arch}.exe"
+          fi
+          ;;
+      esac
+    done
+  fi
 )
 
 printf '%s\n' "$commit" > "$output/SOURCE_COMMIT"
