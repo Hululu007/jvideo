@@ -10,8 +10,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/deepfry666/myvideo/releases/latest"><img src="https://img.shields.io/github/v/release/deepfry666/myvideo?style=flat-square&label=最新版本&color=cf3325" alt="最新正式版"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/deepfry666/myvideo?style=flat-square&label=开源协议&color=191613" alt="Apache-2.0"></a>
+  <a href="https://github.com/deepfry666/myvideo/releases/latest"><img src="https://img.shields.io/github/v/release/deepfry666/myvideo?style=flat-square&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=cf3325" alt="最新正式版"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/deepfry666/myvideo?style=flat-square&label=%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE&color=191613" alt="Apache-2.0"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-191613?style=flat-square" alt="Windows x64">
 </p>
 
