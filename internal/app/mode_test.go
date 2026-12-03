@@ -344,8 +344,8 @@ func TestHGSettingsReconfigureAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || !tt.HasText("绕过系统代理") || !tt.HasText("留空使用内置签名") {
-		t.Fatalf("settings did not open on the Hongguo page: %q", tt.Texts())
+	if !a.settingsOpen || !tt.HasText("绕过系统代理") || !tt.HasText("留空使用内置签名") || !tt.HasText("安全警告：仅限自建或可信签名服务") {
+		t.Fatalf("settings did not open on the Hongguo page with signer warning: %q", tt.Texts())
 	}
 
 	// Toggling direct switch immediately calls Reconfigure.

@@ -405,21 +405,40 @@ func (a *app) neteaseSeekRelative(d time.Duration) {
 func (a *app) neteaseCyclePlayMode() {
 	n := a.ensureNetease()
 	p := n.player
-	p.playMode = (p.playMode + 1) % 3
-	if p.audio != nil {
-		p.audio.SetLoop(p.playMode == neteaseModeSingleLoop)
-	}
+	a.neteaseSetPlayMode((p.playMode + 1) % 3)
 	a.toast = "播放模式：" + p.playMode.label()
 }
 
+func (a *app) neteaseSetPlayMode(m neteasePlayMode) {
+	a.neteasePlayMode = m
+	if a.netease == nil || a.netease.player == nil {
+		return
+	}
+	p := a.netease.player
+	p.playMode = m
+	if p.audio != nil {
+		p.audio.SetLoop(p.playMode == neteaseModeSingleLoop)
+	}
+}
+
+func (a *app) neteaseSetShowTrans(on bool) {
+	a.neteaseShowTransOff = !on
+	if a.netease != nil && a.netease.player != nil {
+		a.netease.player.showTrans = on
+	}
+}
+
 func (a *app) neteaseSetQuality(q netease.Quality) {
-	n := a.ensureNetease()
+	a.neteaseQuality = q
+	if a.netease == nil {
+		return
+	}
+	n := a.netease
 	n.qualityOpen = false
 	if n.player.quality == q {
 		return
 	}
 	n.player.quality = q
-	a.neteaseQuality = q
 	a.toast = "音质已切换为 " + q.Detail()
 	if n.player.current != nil {
 		pos := a.neteasePosition()

@@ -1316,7 +1316,7 @@ func (a *app) neteaseLyricsOverlay(c *ui.Context, n *neteaseApp) {
 						ui.Text(c, "译").FontSize(12.5).FontWeight(700).TextColor(onOff(p.showTrans, pal.accent, pal.muted))
 					})
 					if tb.Clicked() {
-						p.showTrans = !p.showTrans
+						a.neteaseSetShowTrans(!p.showTrans)
 					}
 				}
 			}

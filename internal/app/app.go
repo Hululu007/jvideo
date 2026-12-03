@@ -356,8 +356,9 @@ type app struct {
 	qualityOpen bool    // the bar's menus
 	speedOpen   bool
 	volumeOpen  bool
-	pip         *mygo.Window // 小窗, which shows the current video over other windows
-	pipOn       bool
+	pip               *mygo.Window // 小窗, which shows the current video over other windows
+	pipOn             bool
+	biliAutoPipActive bool // true when the active 小窗 was opened automatically by Bilibili navigation
 	alwaysOnTop bool    // 窗口置顶: session-only, resets to false on restart
 	seeThrough  float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
 	// closeAction controls what closing the main window does (ask / tray / quit);
@@ -451,7 +452,19 @@ type app struct {
 	bili          *biliApp
 	netease       *neteaseApp
 
-	neteaseQuality netease.Quality
+	neteaseStartPage    string          // "", "playlists", "toplists", "mine"
+	neteaseQuality      netease.Quality
+	neteasePlayMode     neteasePlayMode
+	neteaseShowTransOff bool
+
+	biliStartPage   string // "", "dynamic", "popular", "rank", "pgc", "live", "mine"
+	biliAutoPipOff  bool   // false (default): leaving a playing Bilibili video/live opens 小窗 automatically
+	biliAutoNextOff bool   // false (default): auto-advance Bilibili parts / PGC episodes
+	biliQuality     int    // 0 for auto, or Bilibili QN (120, 116, 112, 80, 64, 32, 16)
+
+	hgStartPage   string // "", "rank", "filter", "new", "track"
+	hgAutoNextOff bool   // false (default): auto-advance Hongguo episodes
+	hgQuality     string // "" or 智能 for Hongguo's pick
 
 	subSize              float32 // 字幕大小, a scale of subSizes; 0 for 标准
 	hgDirect             bool
@@ -1002,11 +1015,19 @@ func (a *app) sendBullet(s *slot) {
 // setPip opens 小窗, which plays the current video over other windows, or
 // closes it; the main window shows the video's cover meanwhile.
 func (a *app) setPip(on bool) {
+	a.setPipMode(on, false)
+}
+
+// setPipMode opens or closes 小窗; when inactive is true (used by automatic
+// Bilibili PiP on page navigation), the floating window is shown without
+// stealing keyboard focus from the main window.
+func (a *app) setPipMode(on, inactive bool) {
 	if on == a.pipOn {
 		return
 	}
 	a.pipOn = on
 	if !on {
+		a.biliAutoPipActive = false
 		a.pipVideo.hide()
 		if a.pip != nil {
 			w := a.pip
@@ -1028,16 +1049,20 @@ func (a *app) setPip(on bool) {
 		MinHeight:       135,
 		StateKey:        "pip",
 		Frameless:       true,
+		Hidden:          inactive,
 		BackgroundColor: "#000000",
 		Content:         ui.View(a.pipView),
 	})
 	a.pip.SetAlwaysOnTop(true)
 	a.pip.SetOpacity(1 - a.seeThrough)
+	if inactive {
+		a.pip.ShowInactive()
+	}
 	w := a.pip
 	w.OnClosed(func() {
 		if a.pip == w { // closed from its own window
 			a.pipVideo.hide()
-			a.pip, a.pipOn = nil, false
+			a.pip, a.pipOn, a.biliAutoPipActive = nil, false, false
 			a.stopDetachedBiliPip()
 			a.redraw()
 		}
@@ -1780,7 +1805,7 @@ func (a *app) escape() {
 				return
 			}
 		}
-		a.biliPop()
+		a.biliPopExit()
 		return
 	}
 	if a.mode == modeNetease {
@@ -2401,8 +2426,14 @@ func (a *app) prepare(s *slot) {
 // save downloads the video at the chosen quality to Downloads, through the
 // platform's own client: streaming does not retain a full file.
 func (a *app) save(s *slot) {
+	if s.saved == "保存中…" {
+		return
+	}
 	if s.v.IsAlbum() {
 		a.savePhotos(s, true)
+		return
+	}
+	if a.c == nil {
 		return
 	}
 	home, err := os.UserHomeDir()

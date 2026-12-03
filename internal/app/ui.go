@@ -1322,6 +1322,15 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	if portrait {
 		base = portraitBarBase(live, compactTime)
 	}
+	if w <= 0 {
+		if winW, _ := c.Size(); winW > 0 {
+			if a.theater {
+				w = winW
+			} else {
+				w = max(0, winW-contentLeft-16)
+			}
+		}
+	}
 	fit := a.fitFor(c, s.vp, w, base, a.commentsPanel(c))
 	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait)
 	var of time.Duration
@@ -1424,6 +1433,9 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					a.toggleLater(s.v)
 				}
 			}
+			if !live && show[barSave] {
+				a.saveButton(c, s)
+			}
 			if !portrait && show[barPip] && iconButton(c.Key("pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 				a.setPip(!a.pipOn)
 			}
@@ -1459,6 +1471,7 @@ const (
 	barDanmaku
 	barClear
 	barNext
+	barSave
 	barPip
 	barPortrait
 	barLater
@@ -1469,7 +1482,20 @@ const (
 
 // barWidth is how much of the bar each takes with the gap before it, as laid
 // out (measured 2026-11-24, the definition's widest, 1080P).
-var barWidth = [barItems]float32{76, 51, 72, 51, 75, 75, 39, 39, 39, 36, 270}
+var barWidth = [barItems]float32{
+	barSkipLive:   76,
+	barSpeed:      51,
+	barQuality:    72,
+	barDanmaku:    51,
+	barClear:      75,
+	barNext:       75,
+	barSave:       39,
+	barPip:        39,
+	barPortrait:   39,
+	barLater:      39,
+	barDanmakuSet: 36,
+	barInput:      270,
+}
 
 // barFit is which items a bar w wide shows: as many as fit, in barItem's
 // order, so that a narrower video, as with the comments open beside it,
@@ -2497,6 +2523,27 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 // opened, a 图文 post at once, neither while a save is on its way.
 func canSave(s *slot) bool {
 	return (s.vp != nil || s.v.IsAlbum()) && s.saved != "保存中…"
+}
+
+// saveButton is the bottom bar's one-click download button for videos and 图文
+// posts, mirroring the state shown in the right-click and 更多 menus.
+func (a *app) saveButton(c *ui.Context, s *slot) {
+	ic, color := iconDownload, white
+	label := onOff(s.v.IsAlbum(), "保存全部图片", "下载")
+	tip := onOff(s.v.IsAlbum(), "保存全部图片到「下载」", "下载到「下载」文件夹")
+	switch {
+	case s.saved == "保存中…":
+		label, tip = "保存中…", "保存中…"
+	case strings.HasPrefix(s.saved, "已存到"):
+		ic, color = iconCheck, vid.accent
+		label, tip = "已下载", "已下载，点击重新下载"
+	}
+	b := iconButton(c.Key("save"), ic, 17, color, label).Tooltip(tip)
+	if !canSave(s) {
+		b.Disabled(true).Opacity(0.4)
+	} else if b.Clicked() {
+		a.save(s)
+	}
 }
 
 // moreMenu drops from the rail's 更多: saving the video to Downloads,
@@ -3636,4 +3683,5 @@ var (
 	iconFitVideo    = strokeIcon(`<path d="M3 4v16M21 4v16"/><path d="M7 12h4m-2-2 2 2-2 2"/><path d="M17 12h-4m2-2-2 2 2 2"/>`)
 	iconPin         = strokeIcon(pinHeadPath + `<path d="M12 17v5"/>`)
 	iconPinFilled   = fillIcon(pinHeadPath + `<rect x="11.1" y="16.5" width="1.8" height="5.5" rx="0.9"/>`)
+	iconWarning     = strokeIcon(`<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><circle cx="12" cy="17" r=".8" fill="currentColor"/>`)
 )

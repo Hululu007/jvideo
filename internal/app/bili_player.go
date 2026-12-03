@@ -492,7 +492,54 @@ func (a *app) biliSetPip(on bool) {
 	if on && (a.theater || a.fullScreen()) {
 		a.setFullScreen(false)
 	}
+	a.biliAutoPipActive = false
 	a.setPip(on)
+}
+
+func (a *app) biliAutoPipEnabled() bool {
+	return !a.biliAutoPipOff
+}
+
+// biliShouldAutoPip reports whether an actively playing Bilibili video or live
+// stream should automatically transition into 小窗 when the user navigates away
+// from its player page.
+func (a *app) biliShouldAutoPip() bool {
+	if a.biliAutoPipOff || a.mode != modeBili || a.bili == nil || a.pipOn {
+		return false
+	}
+	if bp := a.bili.player; bp != nil && bp.pl.vp != nil && !bp.paused && !bp.finished && bp.errMsg == "" {
+		return true
+	}
+	if lp := a.bili.live; lp != nil && lp.pl.vp != nil && !lp.paused && lp.errMsg == "" {
+		return true
+	}
+	return false
+}
+
+// biliTryAutoPip enters 小窗 automatically if an active Bilibili video or live
+// room is currently playing and auto-PiP is enabled.
+func (a *app) biliTryAutoPip() bool {
+	if !a.biliShouldAutoPip() {
+		return false
+	}
+	if a.theater || a.fullScreen() {
+		a.setFullScreen(false)
+	}
+	a.biliAutoPipActive = true
+	a.setPipMode(true, true)
+	return a.pipOn
+}
+
+// biliMaybeDockAutoPip closes an auto-opened 小窗 when navigation returns to
+// the watch or live page that owns the active player, restoring it seamlessly
+// to the main stage.
+func (a *app) biliMaybeDockAutoPip() {
+	if !a.pipOn || !a.biliAutoPipActive || a.mode != modeBili || a.bili == nil {
+		return
+	}
+	if (a.biliPlaying() && a.bili.player != nil) || (a.biliLivePlaying() && a.bili.live != nil) {
+		a.setPip(false)
+	}
 }
 
 func (a *app) biliDropStackKind(kind biliPageKind) {
@@ -641,6 +688,7 @@ func (a *app) biliOpenVideoAt(v bili.Video, resume time.Duration) {
 		detail:       bili.VideoDetail{Video: v},
 		drawerTab:    biliDrawerTabComments,
 		activeSubIdx: -1,
+		wantQN:       a.biliQuality,
 		resume:       max(0, resume),
 		comments:     newBiliCommentFeed(v.AID),
 	}
@@ -1128,12 +1176,23 @@ func (a *app) biliSeekRelative(delta time.Duration) {
 	a.biliSeek(bp, bp.currentPos()+delta)
 }
 
+func (a *app) setBiliDefaultQuality(qn int) {
+	qn = parseBiliQuality(qn)
+	if a.biliQuality == qn {
+		return
+	}
+	a.biliQuality = qn
+	if a.bili != nil && a.bili.player != nil {
+		a.biliSetQuality(qn, biliQualitySettingLabel(qn))
+	}
+}
+
 func (a *app) biliSetQuality(qn int, label string) {
 	if a.bili == nil || a.bili.player == nil {
 		return
 	}
 	bp := a.bili.player
-	if bp.wantQN == qn && bp.pb.Quality == qn {
+	if bp.wantQN == qn && (qn == 0 || bp.pb.Quality == qn) {
 		return
 	}
 	bp.wantQN = qn
@@ -1305,14 +1364,14 @@ func (a *app) biliTick(bp *biliPlayer, at, dur time.Duration) {
 	}
 	if bp.ended(at, dur) {
 		bp.finished = true
-		if bp.pgc != nil && bp.pgcEpIdx+1 < len(bp.pgc.Episodes) {
+		if !a.biliAutoNextOff && bp.pgc != nil && bp.pgcEpIdx+1 < len(bp.pgc.Episodes) {
 			nextIdx := bp.pgcEpIdx + 1
 			a.post(func() {
 				if a.bili == b && b.player == bp && bp.pgcEpIdx+1 == nextIdx {
 					a.biliPlayPGCEpisode(nextIdx)
 				}
 			})
-		} else if bp.partIdx+1 < len(bp.detail.Pages) {
+		} else if !a.biliAutoNextOff && bp.partIdx+1 < len(bp.detail.Pages) {
 			nextIdx := bp.partIdx + 1
 			a.post(func() {
 				if a.bili == b && b.player == bp && bp.partIdx+1 == nextIdx {

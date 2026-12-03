@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
+	"douyin/internal/netease"
 )
 
 // The settings start from the defaults, open from the dock, take a
@@ -29,13 +30,17 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || !tt.HasText("播完自动下一个") || !tt.HasText("清晰度") || !tt.HasText("全局倍速") {
+	if !a.settingsOpen || a.settingsPage != settingsDouyin || !tt.HasText("播完自动下一个") || !tt.HasText("清晰度") {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
 	// About tab is removed; each remaining page shows alone, chosen at the side.
 	if tt.HasText("关于") {
 		t.Fatalf("unexpected 关于 tab in settings: %q", tt.Texts())
 	}
+	if err := tt.Click("连播开关"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if err := tt.Click("弹幕"); err != nil {
 		t.Fatal(err)
 	}
@@ -47,10 +52,9 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("连播开关"); err != nil {
-		t.Fatal(err)
+	if !tt.HasText("全局倍速") {
+		t.Fatalf("播放 page: %q", tt.Texts())
 	}
-	tt.Frame()
 	if err := tt.Click("全局倍速选择"); err != nil {
 		t.Fatal(err)
 	}
@@ -566,5 +570,171 @@ func TestNoOrbitInDouyinAndHongguoDocks(t *testing.T) {
 	}
 	if a.hg == nil || a.hg.root != hgRootDiscover {
 		t.Fatalf("Hongguo default root = %v, want hgRootDiscover", a.hg)
+	}
+}
+
+func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.loadSettings(file)
+	tt := newTester(a)
+
+	// Opening settings in each mode lands directly on that interface's own page.
+	modeCases := []struct {
+		mode     appMode
+		wantPage settingsPage
+		wantText string
+	}{
+		{modeDouyin, settingsDouyin, "跳过直播"},
+		{modeHongguo, settingsHongguo, "自动连播下一集"},
+		{modeBili, settingsBili, "离开播放页自动小窗"},
+		{modeNetease, settingsNetease, "显示翻译歌词"},
+	}
+	for _, tc := range modeCases {
+		a.mode = tc.mode
+		a.settingsOpen, a.settingsWasOpen = true, false
+		tt.Frame()
+		if a.settingsPage != tc.wantPage {
+			t.Fatalf("mode %v opened settingsPage=%v, want %v", tc.mode, a.settingsPage, tc.wantPage)
+		}
+		if !tt.HasText(tc.wantText) {
+			t.Fatalf("mode %v settings missing %q: %q", tc.mode, tc.wantText, tt.Texts())
+		}
+		a.settingsOpen = false
+		tt.Frame()
+	}
+
+	// Visiting Bili & NetEase settings tabs from Douyin mode must keep both lazily uninitialized.
+	a.mode = modeDouyin
+	a.bili, a.netease = nil, nil
+	a.settingsOpen, a.settingsWasOpen = true, false
+	tt.Frame()
+	for _, tab := range []string{"播放", "弹幕", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键"} {
+		if !tt.HasText(tab) {
+			t.Fatalf("settings sidebar missing %q: %q", tab, tt.Texts())
+		}
+	}
+
+	// Edit 红果短剧 settings via UI.
+	if err := tt.Click("红果短剧"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("红果启动默认页选择"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("榜单"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("红果自动连播开关"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("红果清晰度"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("720P"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	// Edit 哔哩哔哩 settings via UI.
+	if err := tt.Click("哔哩哔哩"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.bili != nil {
+		t.Fatal("opening Bilibili settings tab should not eagerly initialize Bilibili service")
+	}
+	if err := tt.Click("B站启动默认页选择"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("热门"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("B站自动小窗开关"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("B站自动连播开关"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("B站清晰度"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("1080P"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	// Edit 网易云音乐 settings via UI.
+	if err := tt.Click("网易云音乐"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.netease != nil {
+		t.Fatal("opening NetEase settings tab should not eagerly initialize NetEase service")
+	}
+	if err := tt.Click("网易云启动默认页选择"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("歌单"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("网易云音质"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("无损"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("网易云播放模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("随机播放"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("翻译歌词开关"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+
+	// Reload settings into a fresh app and verify full persistence + mode initialization.
+	reloaded := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	reloaded.loadSettings(file)
+	if reloaded.hgStartPage != "rank" || !reloaded.hgAutoNextOff || reloaded.hgQuality != "720P" {
+		t.Fatalf("hongguo settings reload mismatch: start=%q autoNextOff=%v quality=%q",
+			reloaded.hgStartPage, reloaded.hgAutoNextOff, reloaded.hgQuality)
+	}
+	if reloaded.biliStartPage != "popular" || !reloaded.biliAutoPipOff || !reloaded.biliAutoNextOff || reloaded.biliQuality != 80 {
+		t.Fatalf("bili settings reload mismatch: start=%q autoPipOff=%v autoNextOff=%v qn=%d",
+			reloaded.biliStartPage, reloaded.biliAutoPipOff, reloaded.biliAutoNextOff, reloaded.biliQuality)
+	}
+	if reloaded.neteaseStartPage != "playlists" || reloaded.neteaseQuality != netease.QualityLossless ||
+		reloaded.neteasePlayMode != neteaseModeShuffle || !reloaded.neteaseShowTransOff {
+		t.Fatalf("netease settings reload mismatch: start=%q quality=%v playMode=%v showTransOff=%v",
+			reloaded.neteaseStartPage, reloaded.neteaseQuality, reloaded.neteasePlayMode, reloaded.neteaseShowTransOff)
+	}
+
+	if parseHGStartPageRoot(reloaded.hgStartPage) != hgRootRank {
+		t.Fatalf("hg start root = %v, want hgRootRank", parseHGStartPageRoot(reloaded.hgStartPage))
+	}
+	if parseBiliStartPageRoot(reloaded.biliStartPage) != biliRootPopular {
+		t.Fatalf("bili start root = %v, want biliRootPopular", parseBiliStartPageRoot(reloaded.biliStartPage))
+	}
+	if parseNeteaseStartPageRoot(reloaded.neteaseStartPage) != neteaseRootPlaylists {
+		t.Fatalf("netease start root = %v, want neteaseRootPlaylists", parseNeteaseStartPageRoot(reloaded.neteaseStartPage))
 	}
 }

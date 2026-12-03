@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
@@ -29,25 +31,26 @@ func (p *stubPlatform) ExistingInstall() installer.ExistingInstall { return p.ex
 func (p *stubPlatform) FreeDiskSpace(string) (uint64, error)       { return p.freeSpace, nil }
 func (p *stubPlatform) HasRunningApp(string) (bool, error)         { return p.running, nil }
 func (p *stubPlatform) CloseRunningApp(string) error               { p.running = false; return nil }
-func (p *stubPlatform) CreateShortcut(lnk, target, _, _ string) error {
+func (p *stubPlatform) CreateShortcut(lnk, target, _, _, _ string) error {
 	if p.shortcuts == nil {
 		p.shortcuts = map[string]string{}
 	}
 	p.shortcuts[lnk] = target
 	return nil
 }
-func (p *stubPlatform) RemoveShortcut(lnk string) error                 { delete(p.shortcuts, lnk); return nil }
-func (p *stubPlatform) DesktopShortcutPath() string                     { return "/desktop/Jvideo.lnk" }
-func (p *stubPlatform) StartMenuShortcutPath() string                   { return "/startmenu/Jvideo.lnk" }
-func (p *stubPlatform) WriteUninstallRegistry(installer.Metadata, string) error {
+func (p *stubPlatform) RemoveShortcut(lnk string) error { delete(p.shortcuts, lnk); return nil }
+func (p *stubPlatform) DesktopShortcutPath() string     { return "/desktop/Jvideo.lnk" }
+func (p *stubPlatform) StartMenuShortcutPath() string   { return "/startmenu/Jvideo.lnk" }
+func (p *stubPlatform) WriteUninstallRegistry(installer.Metadata, string, string) error {
 	p.regWritten = true
 	return nil
 }
-func (p *stubPlatform) DeleteUninstallRegistry() error        { p.regDeleted = true; return nil }
-func (p *stubPlatform) DeleteLoginEntry() error               { return nil }
-func (p *stubPlatform) RemoveUserDataDirs() error             { p.userWiped = true; return nil }
-func (p *stubPlatform) LaunchApp(exe string) error            { p.launched = exe; return nil }
-func (p *stubPlatform) ScheduleSelfDeleteDir(string) error    { return nil }
+func (p *stubPlatform) DeleteUninstallRegistry() error     { p.regDeleted = true; return nil }
+func (p *stubPlatform) DeleteLoginEntry() error            { return nil }
+func (p *stubPlatform) RemoveUserDataDirs() error          { p.userWiped = true; return nil }
+func (p *stubPlatform) LaunchApp(exe string) error         { p.launched = exe; return nil }
+func (p *stubPlatform) ScheduleSelfDeleteDir(string) error { return nil }
+func (p *stubPlatform) RefreshShellIcons(...string)        {}
 
 func makeTestBundle(t *testing.T) *installer.Bundle {
 	t.Helper()
@@ -132,7 +135,7 @@ func TestInstallerUIChineseCustomOptionsAndContextMenu(t *testing.T) {
 	if err := tt.Click("自定义安装选项"); err != nil {
 		t.Fatal(err)
 	}
-	tt.Frame()
+	tt.Advance(450 * time.Millisecond)
 	if !tt.HasText("创建桌面快捷方式") || !tt.HasText("浏览…") {
 		t.Fatalf("custom options did not expand: %q", tt.Texts())
 	}
@@ -195,5 +198,111 @@ func TestUninstallerUI(t *testing.T) {
 	waitScreen(t, s, tt, screenUninstallDone)
 	if !tt.HasText("已卸载 Jvideo") || !plat.regDeleted {
 		t.Fatalf("expected uninstall complete, texts=%q regDeleted=%v", tt.Texts(), plat.regDeleted)
+	}
+}
+
+func TestInstallerUIContentNotObscuredByBackdrop(t *testing.T) {
+	bundle := makeTestBundle(t)
+	for _, tc := range []struct {
+		name   string
+		dark   bool
+		screen setupScreen
+		cta    string
+	}{
+		{"light-ready", false, screenInstallReady, "立即安装"},
+		{"dark-ready", true, screenInstallReady, "立即安装"},
+		{"light-done", false, screenInstallDone, "立即启动 Jvideo"},
+		{"dark-done", true, screenInstallDone, "立即启动 Jvideo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dest := filepath.Join(t.TempDir(), "Jvideo")
+			plat := &stubPlatform{defaultDir: dest, freeSpace: 64 << 30}
+			s := newSetupApp(cliArgs{}, bundle, plat)
+			s.dark = tc.dark
+			s.themePicked = true
+			s.screen = tc.screen
+			s.finalInstallDir = dest
+
+			tt := ui.NewTester(s.view, winWidth, winHeight)
+			img := tt.Image()
+			r, ok := tt.Find(tc.cta)
+			if !ok {
+				t.Fatalf("CTA %q not found", tc.cta)
+			}
+
+			// The CTA button fills with accent #fe2c55; if the backdrop veil paints above
+			// the frame, these pixels are washed out to light white/gray or dark #0b0c10.
+			accentPixels := 0
+			total := 0
+			x0, x1 := int(r.X)+2, int(r.X+r.W)-2
+			y0, y1 := int(r.Y)+2, int(r.Y+r.H)-2
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					px := img.RGBAAt(x, y)
+					total++
+					if px.R > 220 && px.G < 80 && px.B < 110 {
+						accentPixels++
+					}
+				}
+			}
+			if total == 0 || accentPixels < total/3 {
+				sample := img.RGBAAt(int(r.X)+6, int(r.Y+r.H/2))
+				t.Fatalf("CTA %q obscured by backdrop: accentPixels=%d/%d sampleRGBA=%+v rect=%+v",
+					tc.cta, accentPixels, total, sample, r)
+			}
+		})
+	}
+}
+
+func TestInstallerUIProgressAndCelebrationAnimations(t *testing.T) {
+	bundle := makeTestBundle(t)
+	dest := filepath.Join(t.TempDir(), "Jvideo")
+	plat := &stubPlatform{defaultDir: dest, freeSpace: 64 << 30}
+	s := newSetupApp(cliArgs{}, bundle, plat)
+	s.dark = false
+	s.themePicked = true
+	s.screen = screenInstalling
+	s.progress = installer.Progress{Fraction: 0.52, Stage: "正在解压应用文件…", Detail: "Jvideo.exe"}
+
+	tt := ui.NewTester(s.view, winWidth, winHeight)
+	tt.Advance(300 * time.Millisecond)
+	if !tt.HasText("检查运行环境") || !tt.HasText("解压应用文件") || !tt.HasText("快捷方式与注册") || !tt.HasText("52%") {
+		t.Fatalf("missing progress milestone texts: %q", tt.Texts())
+	}
+
+	// Transition to install done and advance through the celebration animation to rest.
+	s.mu.Lock()
+	s.screen = screenInstallDone
+	s.finalInstallDir = dest
+	s.mu.Unlock()
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Advance(1400 * time.Millisecond)
+	if !tt.HasText("Jvideo 安装完成") || !tt.HasText("立即启动 Jvideo") {
+		t.Fatalf("missing install done texts after celebration: %q", tt.Texts())
+	}
+
+	// Verify ReduceMotion renders cleanly without panics or stuck layout.
+	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
+	tt.Frame()
+	if !tt.HasText("Jvideo 安装完成") {
+		t.Fatalf("missing text under ReduceMotion: %q", tt.Texts())
+	}
+}
+
+func TestInstallerLogoMatchesJvideoBrand(t *testing.T) {
+	img, err := png.Decode(bytes.NewReader(logoPNG))
+	if err != nil {
+		t.Fatalf("decode embedded logo.png: %v", err)
+	}
+	b := img.Bounds()
+	if b.Dx() != b.Dy() || b.Dx() < 128 {
+		t.Fatalf("unexpected logo dimensions: %dx%d", b.Dx(), b.Dy())
+	}
+	// Verify the center play triangle uses the Jvideo red accent rather than
+	// the legacy cyan/black tie icon.
+	r, g, bl, a := img.At(b.Min.X+b.Dx()/2, b.Min.Y+b.Dy()/2).RGBA()
+	if a>>8 < 200 || r>>8 < 180 || g>>8 > 120 || bl>>8 > 100 {
+		t.Fatalf("center pixel (%d,%d,%d,%d) does not match Jvideo red play triangle", r>>8, g>>8, bl>>8, a>>8)
 	}
 }

@@ -41,12 +41,22 @@ type settings struct {
 	Muted          bool     `json:"muted"`
 	AutoUpdate     bool     `json:"autoUpdate"`
 	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
-	StartPage      string   `json:"startPage,omitempty"` // "" (推荐), "picks", "follow", "friends", "live", "drama"
-	Mode           string   `json:"mode,omitempty"`
-	NeteaseQuality string   `json:"neteaseQuality,omitempty"`
-	HGDirect      *bool   `json:"hgDirect,omitempty"`
-	HGSignerURL   string  `json:"hgSignerURL,omitempty"`
-	HGSignerToken string  `json:"hgSignerToken,omitempty"`
+	StartPage        string `json:"startPage,omitempty"`        // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
+	Mode             string `json:"mode,omitempty"`
+	HGStartPage      string `json:"hgStartPage,omitempty"`      // Hongguo: "" (发现), "rank", "filter", "new", "track"
+	HGAutoNext       *bool  `json:"hgAutoNext,omitempty"`       // nil or true: auto-advance Hongguo episodes
+	HGQuality        string `json:"hgQuality,omitempty"`        // "" or 智能 for Hongguo's pick
+	BiliStartPage    string `json:"biliStartPage,omitempty"`    // Bilibili: "" (首页), "dynamic", "popular", "rank", "pgc", "live", "mine"
+	BiliAutoPip      *bool  `json:"biliAutoPip,omitempty"`      // nil or true: auto-open 小窗 when leaving a playing Bilibili video/live
+	BiliAutoNext     *bool  `json:"biliAutoNext,omitempty"`     // nil or true: auto-advance Bilibili parts / PGC episodes
+	BiliQuality      int    `json:"biliQuality,omitempty"`      // 0 for auto, or Bilibili QN
+	NeteaseStartPage string `json:"neteaseStartPage,omitempty"` // NetEase: "" (发现), "playlists", "toplists", "mine"
+	NeteaseQuality   string `json:"neteaseQuality,omitempty"`
+	NeteasePlayMode  string `json:"neteasePlayMode,omitempty"`  // "" (列表循环), "single", "shuffle"
+	NeteaseShowTrans *bool  `json:"neteaseShowTrans,omitempty"` // nil or true: show translated lyrics
+	HGDirect         *bool  `json:"hgDirect,omitempty"`
+	HGSignerURL      string `json:"hgSignerURL,omitempty"`
+	HGSignerToken    string `json:"hgSignerToken,omitempty"`
 	SubtitleSize  float32 `json:"subtitleSize,omitempty"` // 字幕大小, a scale of subSizes; 0 for 标准
 	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
 	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
@@ -100,7 +110,17 @@ func (s settings) equal(other settings) bool {
 		s.Theme == other.Theme &&
 		s.StartPage == other.StartPage &&
 		s.Mode == other.Mode &&
+		s.HGStartPage == other.HGStartPage &&
+		eqBoolPtr(s.HGAutoNext, other.HGAutoNext, true) &&
+		s.HGQuality == other.HGQuality &&
+		s.BiliStartPage == other.BiliStartPage &&
+		eqBoolPtr(s.BiliAutoPip, other.BiliAutoPip, true) &&
+		eqBoolPtr(s.BiliAutoNext, other.BiliAutoNext, true) &&
+		s.BiliQuality == other.BiliQuality &&
+		s.NeteaseStartPage == other.NeteaseStartPage &&
 		s.NeteaseQuality == other.NeteaseQuality &&
+		s.NeteasePlayMode == other.NeteasePlayMode &&
+		eqBoolPtr(s.NeteaseShowTrans, other.NeteaseShowTrans, true) &&
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
@@ -155,7 +175,17 @@ func (a *app) loadSettings(file string) {
 	a.theme = s.Theme
 	a.startPage = parseStartPage(s.StartPage)
 	a.mode = parseAppMode(s.Mode)
+	a.hgStartPage = parseHGStartPage(s.HGStartPage)
+	a.hgAutoNextOff = s.HGAutoNext != nil && !*s.HGAutoNext
+	a.hgQuality = parseHGQuality(s.HGQuality)
+	a.biliStartPage = parseBiliStartPage(s.BiliStartPage)
+	a.biliAutoPipOff = s.BiliAutoPip != nil && !*s.BiliAutoPip
+	a.biliAutoNextOff = s.BiliAutoNext != nil && !*s.BiliAutoNext
+	a.biliQuality = parseBiliQuality(s.BiliQuality)
+	a.neteaseStartPage = parseNeteaseStartPage(s.NeteaseStartPage)
 	a.neteaseQuality = netease.ParseQuality(s.NeteaseQuality)
+	a.neteasePlayMode = parseNeteasePlayMode(s.NeteasePlayMode)
+	a.neteaseShowTransOff = s.NeteaseShowTrans != nil && !*s.NeteaseShowTrans
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
@@ -187,49 +217,62 @@ func (a *app) loadSettings(file string) {
 func (a *app) current() settings {
 	hgDirect := a.hgDirect
 	dm := a.danmakuStyle()
-	var dmMerge *bool
-	if a.dmMergeOff {
+	boolFalse := func(off bool) *bool {
+		if !off {
+			return nil
+		}
 		f := false
-		dmMerge = &f
+		return &f
 	}
+	dmMerge := boolFalse(a.dmMergeOff)
 	bossKey := ""
 	if a.bossKey.key != 0 {
 		bossKey = a.bossKey.String()
 	}
 	return settings{
-		AutoNext:       a.autoNext,
-		SkipLive:       a.skipLive,
-		LoudnessNorm:   a.loudnessNorm,
-		Danmaku:        !a.dmOff,
-		DanmakuSpeed:   dm.Speed,
-		DanmakuSize:    dm.Size,
-		DanmakuWeight:  dm.Weight,
-		DanmakuStroke:  dm.Stroke,
-		DanmakuOpacity: dm.Opacity,
-		DanmakuArea:    dm.Area,
-		DanmakuMerge:   dmMerge,
-		DanmakuBlock:   a.dmBlock,
-		Quality:        a.quality,
-		LiveQuality:    a.liveQuality,
-		Volume:         a.volume,
-		PlaybackSpeed:  a.playSpeed(),
-		SpeedStep:      a.playSpeedStep(),
-		Muted:          a.muted,
-		AutoUpdate:     a.upd.auto,
-		Theme:          a.theme,
-		StartPage:      a.startPage,
-		Mode:           a.mode.String(),
-		NeteaseQuality: string(a.neteaseQuality),
-		HGDirect:       &hgDirect,
-		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
-		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
-		SubtitleSize:   a.subSize,
-		SeeThrough:     a.seeThrough,
-		CloseAction:    onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
-		CloseToTray:    a.closeAction == closeActionTray,
-		UIScale:        onOff(a.uiScale == 1, 0, a.uiScale),
-		KeyBindings:    a.keyOverrides,
-		BossKey:        bossKey,
+		AutoNext:         a.autoNext,
+		SkipLive:         a.skipLive,
+		LoudnessNorm:     a.loudnessNorm,
+		Danmaku:          !a.dmOff,
+		DanmakuSpeed:     dm.Speed,
+		DanmakuSize:      dm.Size,
+		DanmakuWeight:    dm.Weight,
+		DanmakuStroke:    dm.Stroke,
+		DanmakuOpacity:   dm.Opacity,
+		DanmakuArea:      dm.Area,
+		DanmakuMerge:     dmMerge,
+		DanmakuBlock:     a.dmBlock,
+		Quality:          a.quality,
+		LiveQuality:      a.liveQuality,
+		Volume:           a.volume,
+		PlaybackSpeed:    a.playSpeed(),
+		SpeedStep:        a.playSpeedStep(),
+		Muted:            a.muted,
+		AutoUpdate:       a.upd.auto,
+		Theme:            a.theme,
+		StartPage:        a.startPage,
+		Mode:             a.mode.String(),
+		HGStartPage:      a.hgStartPage,
+		HGAutoNext:       boolFalse(a.hgAutoNextOff),
+		HGQuality:        a.hgQuality,
+		BiliStartPage:    a.biliStartPage,
+		BiliAutoPip:      boolFalse(a.biliAutoPipOff),
+		BiliAutoNext:     boolFalse(a.biliAutoNextOff),
+		BiliQuality:      a.biliQuality,
+		NeteaseStartPage: a.neteaseStartPage,
+		NeteaseQuality:   string(a.neteaseQuality),
+		NeteasePlayMode:  neteasePlayModeKey(a.neteasePlayMode),
+		NeteaseShowTrans: boolFalse(a.neteaseShowTransOff),
+		HGDirect:         &hgDirect,
+		HGSignerURL:      strings.TrimSpace(a.hgSignerURL),
+		HGSignerToken:    strings.TrimSpace(a.hgSignerToken),
+		SubtitleSize:     a.subSize,
+		SeeThrough:       a.seeThrough,
+		CloseAction:      onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
+		CloseToTray:      a.closeAction == closeActionTray,
+		UIScale:          onOff(a.uiScale == 1, 0, a.uiScale),
+		KeyBindings:      a.keyOverrides,
+		BossKey:          bossKey,
 	}
 }
 
@@ -256,6 +299,21 @@ func (a *app) saveSettings() {
 
 // qualityChoices are the settings dialog's definitions, Douyin's pick first.
 var qualityChoices = []string{"智能", "4K", "2K", "1080P", "720P", "540P"}
+
+var hgQualityChoices = []string{"智能", "1080P", "720P", "540P"}
+
+func parseHGQuality(s string) string {
+	switch strings.ToUpper(strings.TrimSpace(s)) {
+	case "1080P":
+		return "1080P"
+	case "720P":
+		return "720P"
+	case "540P":
+		return "540P"
+	default:
+		return ""
+	}
+}
 
 type startPageSpec struct {
 	key   string
@@ -290,18 +348,208 @@ func parseStartPage(s string) string {
 	}
 }
 
+var hgStartPages = []startPageSpec{
+	{key: "", label: "发现"},
+	{key: "rank", label: "榜单"},
+	{key: "filter", label: "分类"},
+	{key: "new", label: "上新"},
+	{key: "track", label: "追剧"},
+}
+
+func parseHGStartPage(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "rank":
+		return "rank"
+	case "filter":
+		return "filter"
+	case "new":
+		return "new"
+	case "track":
+		return "track"
+	default:
+		return ""
+	}
+}
+
+func parseHGStartPageRoot(s string) hgRootKind {
+	switch parseHGStartPage(s) {
+	case "rank":
+		return hgRootRank
+	case "filter":
+		return hgRootFilter
+	case "new":
+		return hgRootNew
+	case "track":
+		return hgRootTrack
+	default:
+		return hgRootDiscover
+	}
+}
+
+var biliStartPages = []startPageSpec{
+	{key: "", label: "首页"},
+	{key: "dynamic", label: "动态"},
+	{key: "popular", label: "热门"},
+	{key: "rank", label: "排行榜"},
+	{key: "pgc", label: "番剧"},
+	{key: "live", label: "直播"},
+	{key: "mine", label: "我的"},
+}
+
+func parseBiliStartPage(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "dynamic":
+		return "dynamic"
+	case "popular":
+		return "popular"
+	case "rank":
+		return "rank"
+	case "pgc":
+		return "pgc"
+	case "live":
+		return "live"
+	case "mine":
+		return "mine"
+	default:
+		return ""
+	}
+}
+
+func parseBiliStartPageRoot(s string) biliRootKind {
+	switch parseBiliStartPage(s) {
+	case "dynamic":
+		return biliRootDynamic
+	case "popular":
+		return biliRootPopular
+	case "rank":
+		return biliRootRank
+	case "pgc":
+		return biliRootPGC
+	case "live":
+		return biliRootLive
+	case "mine":
+		return biliRootMine
+	default:
+		return biliRootHome
+	}
+}
+
+type biliQualitySpec struct {
+	qn    int
+	label string
+}
+
+var biliQualitySpecs = []biliQualitySpec{
+	{qn: 0, label: "智能"},
+	{qn: 120, label: "4K"},
+	{qn: 116, label: "1080P60"},
+	{qn: 112, label: "1080P+"},
+	{qn: 80, label: "1080P"},
+	{qn: 64, label: "720P"},
+	{qn: 32, label: "480P"},
+	{qn: 16, label: "360P"},
+}
+
+func parseBiliQuality(qn int) int {
+	for _, spec := range biliQualitySpecs {
+		if spec.qn == qn {
+			return qn
+		}
+	}
+	return 0
+}
+
+func biliQualitySettingLabel(qn int) string {
+	for _, spec := range biliQualitySpecs {
+		if spec.qn == qn {
+			return spec.label
+		}
+	}
+	return "智能"
+}
+
+var neteaseStartPages = []startPageSpec{
+	{key: "", label: "发现"},
+	{key: "playlists", label: "歌单"},
+	{key: "toplists", label: "排行榜"},
+	{key: "mine", label: "我的"},
+}
+
+func parseNeteaseStartPage(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "playlists":
+		return "playlists"
+	case "toplists":
+		return "toplists"
+	case "mine":
+		return "mine"
+	default:
+		return ""
+	}
+}
+
+func parseNeteaseStartPageRoot(s string) neteaseRootKind {
+	switch parseNeteaseStartPage(s) {
+	case "playlists":
+		return neteaseRootPlaylists
+	case "toplists":
+		return neteaseRootToplists
+	case "mine":
+		return neteaseRootMine
+	default:
+		return neteaseRootDiscover
+	}
+}
+
+type neteasePlayModeSpec struct {
+	mode  neteasePlayMode
+	key   string
+	label string
+}
+
+var neteasePlayModeSpecs = []neteasePlayModeSpec{
+	{mode: neteaseModeListLoop, key: "", label: "列表循环"},
+	{mode: neteaseModeSingleLoop, key: "single", label: "单曲循环"},
+	{mode: neteaseModeShuffle, key: "shuffle", label: "随机播放"},
+}
+
+func parseNeteasePlayMode(s string) neteasePlayMode {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "single":
+		return neteaseModeSingleLoop
+	case "shuffle":
+		return neteaseModeShuffle
+	default:
+		return neteaseModeListLoop
+	}
+}
+
+func neteasePlayModeKey(m neteasePlayMode) string {
+	switch m {
+	case neteaseModeSingleLoop:
+		return "single"
+	case neteaseModeShuffle:
+		return "shuffle"
+	default:
+		return ""
+	}
+}
+
 // settingsPage is a page of the settings, which the dialog's side lists.
 type settingsPage int
 
 const (
 	settingsPlay settingsPage = iota
 	settingsDanmaku
+	settingsDouyin
 	settingsHongguo
+	settingsBili
+	settingsNetease
 	settingsKeys
 	settingsAccount
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "红果短剧", "快捷键", "账号"}
+var settingsPageNames = [...]string{"播放", "弹幕", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键", "账号"}
 
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
@@ -310,12 +558,18 @@ func (a *app) openSettings(p settingsPage) {
 
 // settingsDialog is the settings, over the window while open: its pages
 // listed down the side, the one chosen beside them in cards of rows. It
-// opens on the mode's own page.
+// opens on the active interface's own page.
 func (a *app) settingsDialog(c *ui.Context) {
 	if a.settingsOpen && !a.settingsWasOpen {
 		switch a.mode {
+		case modeDouyin:
+			a.settingsPage = settingsDouyin
 		case modeHongguo:
 			a.settingsPage = settingsHongguo
+		case modeBili:
+			a.settingsPage = settingsBili
+		case modeNetease:
+			a.settingsPage = settingsNetease
 		default:
 			a.settingsPage = settingsPlay
 		}
@@ -339,17 +593,20 @@ func (a *app) settingsDialog(c *ui.Context) {
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).Grow(1).Background(ui.Transparent).Children(func() {
 			ui.Row(c).Grow(1).AlignItems(ui.Stretch).Children(func() {
-				ui.Column(c.Key("settings-nav")).Width(172).Padding(22, 12, 22, 12).Gap(2).
+				ui.Column(c.Key("settings-nav")).Width(172).Padding(18, 12, 18, 12).Gap(2).
 					Background(onOff(pal.dark, pal.raised, pal.bg)).Role(ui.RoleTabList).Children(func() {
-					ui.Text(c, "设置").FontSize(17).FontWeight(700).TextColor(pal.strong).Padding(0, 10, 14, 10)
+					ui.Text(c, "设置").FontSize(17).FontWeight(700).TextColor(pal.strong).Padding(0, 10, 12, 10)
 					for i, name := range settingsPageNames {
 						p := settingsPage(i)
 						if p == settingsAccount && a.c == nil && a.mode != modeHongguo && a.mode != modeBili && a.mode != modeNetease {
 							continue
 						}
+						if p == settingsDouyin || p == settingsKeys {
+							ui.Box(c.Key("settings-nav-div-" + name)).Height(1).Margin(6, 10).Background(pal.hairline)
+						}
 						on := p == a.settingsPage
 						b := ui.ButtonBase(c.Key("settings-nav-" + name)).Role(ui.RoleTab).AccessSelected(on).Label(name).
-							Height(36).PaddingX(12).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
+							Height(34).PaddingX(12).Radius(8).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
 						switch {
 						case on:
 							b.Background(pal.press)
@@ -487,40 +744,90 @@ func (a *app) settingsBody(c *ui.Context) {
 			}
 		})
 	}
+	startPageRow := func(key, note, labelName string, specs []startPageSpec, cur *string) {
+		row("启动默认页", note, func() {
+			labels := make([]string, len(specs))
+			label := specs[0].label
+			for i, sp := range specs {
+				labels[i] = sp.label
+				if sp.key == *cur {
+					label = sp.label
+				}
+			}
+			if ui.Select(c.Key(key), &label, labels).Width(120).Label(labelName).Changed() {
+				*cur = specs[slices.Index(labels, label)].key
+			}
+		})
+	}
+	douyinAccountRow := func() {
+		who := "没登录"
+		if a.signedIn {
+			who = a.me.Name
+		}
+		row("抖音账号", who, func() {
+			if !a.signedIn {
+				if ui.Button(c.Key("login"), "扫码登录").Clicked() {
+					a.settingsOpen = false
+					a.openLogin()
+				}
+			} else if ui.Button(c.Key("logout"), "退出登录").Clicked() {
+				a.settingsOpen = false
+				a.logout()
+			}
+		})
+	}
+	biliAccountRow := func() {
+		signedIn := a.bili != nil && a.bili.signedIn
+		who := "没登录"
+		if signedIn {
+			who = a.bili.account.Name
+			if who == "" {
+				who = "已登录"
+			}
+		}
+		row("哔哩哔哩账号", who, func() {
+			if !signedIn {
+				if ui.Button(c.Key("bili-settings-login"), "扫码登录").Clicked() {
+					a.settingsOpen = false
+					a.biliOpenLogin()
+				}
+			} else if ui.Button(c.Key("bili-settings-logout"), "退出登录").Clicked() {
+				a.settingsOpen = false
+				a.biliLogout()
+			}
+		})
+	}
+	neteaseAccountRow := func() {
+		signedIn := a.netease != nil && a.netease.signedIn
+		who := "没登录"
+		if signedIn {
+			who = a.netease.account.Nickname
+			if who == "" {
+				who = "已登录"
+			}
+		}
+		row("网易云音乐账号", who, func() {
+			if !signedIn {
+				if ui.Button(c.Key("netease-settings-login"), "扫码登录").Clicked() {
+					a.settingsOpen = false
+					a.neteaseOpenLogin()
+				}
+			} else if ui.Button(c.Key("netease-settings-logout"), "退出登录").Clicked() {
+				a.settingsOpen = false
+				a.neteaseLogout()
+			}
+		})
+	}
 	switch a.settingsPage {
 	case settingsPlay:
-		q := a.quality
-		if q == "" {
-			q = "智能"
-		}
 		group("", func() {
-			row("启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", func() {
-				labels := make([]string, len(douyinStartPages))
-				label := douyinStartPages[0].label
-				for i, sp := range douyinStartPages {
-					labels[i] = sp.label
-					if sp.key == a.startPage {
-						label = sp.label
-					}
-				}
-				if ui.Select(c.Key("startPage"), &label, labels).Width(120).Label("启动默认页选择").Changed() {
-					a.startPage = douyinStartPages[slices.Index(labels, label)].key
-				}
-			})
-			row("连播", "播完自动下一个", func() { ui.Switch(c.Key("autoNext"), &a.autoNext).Label("连播开关") })
-			row("跳过直播", "推荐、关注等视频流自动跳过直播间（「直播」页不受影响）", func() {
-				on := a.skipLive
-				if ui.Switch(c.Key("skipLive"), &on).Label("跳过直播开关").Changed() {
-					a.setSkipLive(on)
-				}
-			})
-			row("音量均衡", "自动平衡不同视频和直播间的响度差异", func() {
+			row("音量均衡", "自动平衡不同视频、直播间和音乐的响度差异", func() {
 				on := a.loudnessNorm
 				if ui.Switch(c.Key("loudnessNorm"), &on).Label("音量均衡开关").Changed() {
 					a.setLoudnessNorm(on)
 				}
 			})
-			row("全局倍速", "切换及重启后保留，直播除外", func() {
+			row("全局倍速", "切换及重启后保留，直播和音乐除外", func() {
 				choices := speeds
 				if sp := a.playSpeed(); !slices.Contains(speeds, sp) { // set by the speed keys
 					i := slices.IndexFunc(speeds, func(p float64) bool { return p < sp })
@@ -561,11 +868,6 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.subSize = subSizes[slices.Index(labels, label)].scale
 				}
 			})
-			row("清晰度", "智能：按网速自动选择", func() {
-				if ui.Select(c.Key("quality"), &q, qualityChoices).Width(120).Label("清晰度").Changed() {
-					a.setQuality(q)
-				}
-			})
 		})
 		group("窗口", func() {
 			row("界面大小", "文字和按钮一起放大缩小，也可按 "+zoomKeyName, func() {
@@ -598,6 +900,31 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 			bossKeyRow("老板键", "全局快捷键，按下立即暂停并隐藏到托盘，再按恢复")
 		})
+	case settingsDouyin:
+		q := a.quality
+		if q == "" {
+			q = "智能"
+		}
+		group("播放", func() {
+			startPageRow("startPage", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", "启动默认页选择", douyinStartPages, &a.startPage)
+			row("连播", "播完自动下一个", func() { ui.Switch(c.Key("autoNext"), &a.autoNext).Label("连播开关") })
+			row("跳过直播", "推荐、关注等视频流自动跳过直播间（「直播」页不受影响）", func() {
+				on := a.skipLive
+				if ui.Switch(c.Key("skipLive"), &on).Label("跳过直播开关").Changed() {
+					a.setSkipLive(on)
+				}
+			})
+			row("清晰度", "智能：按网速自动选择", func() {
+				if ui.Select(c.Key("quality"), &q, qualityChoices).Width(120).Label("清晰度").Changed() {
+					a.setQuality(q)
+				}
+			})
+		})
+		if a.c != nil {
+			group("账号", func() {
+				douyinAccountRow()
+			})
+		}
 	case settingsDanmaku:
 		on := !a.dmOff
 		group("", func() {
@@ -672,7 +999,25 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 		})
 	case settingsHongguo:
-		group("", func() {
+		hgQ := a.hgQuality
+		if hgQ == "" {
+			hgQ = "智能"
+		}
+		hgAutoNext := !a.hgAutoNextOff
+		group("播放", func() {
+			startPageRow("hgStartPage", "打开红果短剧时默认进入的页面", "红果启动默认页选择", hgStartPages, &a.hgStartPage)
+			row("自动连播下一集", "播完当前剧集后自动切换到下一集", func() {
+				if ui.Switch(c.Key("hgAutoNext"), &hgAutoNext).Label("红果自动连播开关").Changed() {
+					a.hgAutoNextOff = !hgAutoNext
+				}
+			})
+			row("清晰度", "智能：按网速自动选择", func() {
+				if ui.Select(c.Key("hgQuality"), &hgQ, hgQualityChoices).Width(120).Label("红果清晰度").Changed() {
+					a.setHGDefaultQuality(hgQ)
+				}
+			})
+		})
+		group("网络与账号", func() {
 			row("绕过系统代理", "红果接口和视频直连", func() {
 				if ui.Switch(c.Key("hgDirect"), &a.hgDirect).Label("红果直连开关").Changed() {
 					a.reconfigureHG()
@@ -688,13 +1033,93 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 		})
-		group("签名服务", func() {
+		ui.Text(c, "签名服务").FontSize(12).FontWeight(600).TextColor(pal.faint).Margin(18, 4, 8, 4)
+		warnBg := onOff(pal.dark, ui.RGBA(245, 158, 11, 0.12), ui.RGBA(245, 158, 11, 0.10))
+		warnBd := onOff(pal.dark, ui.RGBA(251, 191, 36, 0.28), ui.RGBA(217, 119, 6, 0.28))
+		warnInk := onOff(pal.dark, ui.Hex("#fbbf24"), ui.Hex("#b45309"))
+		warnBody := onOff(pal.dark, ui.RGBA(253, 230, 138, 0.88), ui.RGBA(146, 64, 14, 0.90))
+		ui.Row(c.Key("hg-signer-warning")).Gap(10).Padding(10, 14).Margin(0, 0, 10, 0).Radius(12).
+			AlignItems(ui.Start).Background(warnBg).Border(1, warnBd).Children(func() {
+			ui.Icon(c, iconWarning).Size(15, 15).TextColor(warnInk).Margin(2, 0, 0, 0)
+			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+				ui.Text(c, "安全警告：仅限自建或可信签名服务").FontSize(12.5).FontWeight(600).TextColor(warnInk)
+				ui.Text(c, "日常请留空使用内置签名。配置外部签名服务会将红果请求参数发送至该服务器，请勿填写不可信的第三方地址，远程服务建议使用 HTTPS 并配置 Token。").
+					FontSize(11.5).LineHeight(1.45).TextColor(warnBody)
+			})
+		})
+		group("", func() {
 			row("地址", "留空使用内置签名", func() {
 				field("hgSignerURL", &a.hgSignerURLBox, &a.hgSignerURL, "https://...", "红果签名服务地址")
 			})
 			row("Token", "可选", func() {
 				field("hgSignerToken", &a.hgSignerTokenBox, &a.hgSignerToken, "Token", "红果签名服务 Token")
 			})
+		})
+	case settingsBili:
+		autoPip := !a.biliAutoPipOff
+		biliAutoNext := !a.biliAutoNextOff
+		group("播放", func() {
+			startPageRow("biliStartPage", "打开哔哩哔哩时默认进入的页面", "B站启动默认页选择", biliStartPages, &a.biliStartPage)
+			row("离开播放页自动小窗", "视频、番剧或直播播放时，返回或切换页面自动弹出小窗继续播放", func() {
+				if ui.Switch(c.Key("biliAutoPip"), &autoPip).Label("B站自动小窗开关").Changed() {
+					a.biliAutoPipOff = !autoPip
+				}
+			})
+			row("分 P / 番剧自动连播", "播完当前分 P 或剧集后自动播放下一集", func() {
+				if ui.Switch(c.Key("biliAutoNext"), &biliAutoNext).Label("B站自动连播开关").Changed() {
+					a.biliAutoNextOff = !biliAutoNext
+				}
+			})
+			row("默认清晰度", "智能：按账号权限自动选择最高画质", func() {
+				labels := make([]string, len(biliQualitySpecs))
+				for i, spec := range biliQualitySpecs {
+					labels[i] = spec.label
+				}
+				label := biliQualitySettingLabel(a.biliQuality)
+				if ui.Select(c.Key("biliQuality"), &label, labels).Width(120).Label("B站清晰度").Changed() {
+					a.setBiliDefaultQuality(biliQualitySpecs[slices.Index(labels, label)].qn)
+				}
+			})
+		})
+		group("账号", func() {
+			biliAccountRow()
+		})
+	case settingsNetease:
+		showTrans := !a.neteaseShowTransOff
+		group("播放", func() {
+			startPageRow("neteaseStartPage", "打开网易云音乐时默认进入的页面", "网易云启动默认页选择", neteaseStartPages, &a.neteaseStartPage)
+			row("默认音质", "无损音质可能需要网易云会员账号", func() {
+				labels := make([]string, len(netease.AllQualities))
+				curQ := netease.ParseQuality(string(a.neteaseQuality))
+				label := curQ.Label()
+				for i, q := range netease.AllQualities {
+					labels[i] = q.Label()
+				}
+				if ui.Select(c.Key("neteaseQuality"), &label, labels).Width(120).Label("网易云音质").Changed() {
+					a.neteaseSetQuality(netease.AllQualities[slices.Index(labels, label)])
+				}
+			})
+			row("默认播放模式", "队列播完后的切换方式", func() {
+				labels := make([]string, len(neteasePlayModeSpecs))
+				label := neteasePlayModeSpecs[0].label
+				for i, spec := range neteasePlayModeSpecs {
+					labels[i] = spec.label
+					if spec.mode == a.neteasePlayMode {
+						label = spec.label
+					}
+				}
+				if ui.Select(c.Key("neteasePlayMode"), &label, labels).Width(120).Label("网易云播放模式").Changed() {
+					a.neteaseSetPlayMode(neteasePlayModeSpecs[slices.Index(labels, label)].mode)
+				}
+			})
+			row("显示翻译歌词", "外语歌曲在歌词页同时显示中文翻译", func() {
+				if ui.Switch(c.Key("neteaseShowTrans"), &showTrans).Label("翻译歌词开关").Changed() {
+					a.neteaseSetShowTrans(showTrans)
+				}
+			})
+		})
+		group("账号", func() {
+			neteaseAccountRow()
 		})
 	case settingsKeys:
 		for _, g := range keyGroups {
@@ -765,69 +1190,21 @@ func (a *app) settingsBody(c *ui.Context) {
 			return
 		}
 		if a.mode == modeBili {
-			b := a.ensureBili()
-			who := "没登录"
-			if b.signedIn {
-				who = b.account.Name
-				if who == "" {
-					who = "已登录"
-				}
-			}
+			a.ensureBili()
 			group("", func() {
-				row("哔哩哔哩账号", who, func() {
-					if !b.signedIn {
-						if ui.Button(c.Key("bili-settings-login"), "扫码登录").Clicked() {
-							a.settingsOpen = false
-							a.biliOpenLogin()
-						}
-					} else if ui.Button(c.Key("bili-settings-logout"), "退出登录").Clicked() {
-						a.settingsOpen = false
-						a.biliLogout()
-					}
-				})
+				biliAccountRow()
 			})
 			return
 		}
 		if a.mode == modeNetease {
-			n := a.ensureNetease()
-			who := "没登录"
-			if n.signedIn {
-				who = n.account.Nickname
-				if who == "" {
-					who = "已登录"
-				}
-			}
+			a.ensureNetease()
 			group("", func() {
-				row("网易云音乐账号", who, func() {
-					if !n.signedIn {
-						if ui.Button(c.Key("netease-settings-login"), "扫码登录").Clicked() {
-							a.settingsOpen = false
-							a.neteaseOpenLogin()
-						}
-					} else if ui.Button(c.Key("netease-settings-logout"), "退出登录").Clicked() {
-						a.settingsOpen = false
-						a.neteaseLogout()
-					}
-				})
+				neteaseAccountRow()
 			})
 			return
 		}
-		who := "没登录"
-		if a.signedIn {
-			who = a.me.Name
-		}
 		group("", func() {
-			row("抖音账号", who, func() {
-				if !a.signedIn {
-					if ui.Button(c.Key("login"), "扫码登录").Clicked() {
-						a.settingsOpen = false
-						a.openLogin()
-					}
-				} else if ui.Button(c.Key("logout"), "退出登录").Clicked() {
-					a.settingsOpen = false
-					a.logout()
-				}
-			})
+			douyinAccountRow()
 		})
 	}
 }

@@ -576,6 +576,61 @@ func TestSaveButton(t *testing.T) {
 	}
 }
 
+// The bottom bar has a one-click 下载 button beside 稍后再看 / 小窗: disabled
+// until the video is ready, saves without pausing, reflects 保存中… and 已下载,
+// and does not appear on live streams.
+func TestBarSaveButton(t *testing.T) {
+	p := stub("推荐", 1)
+	s := p.list[0]
+	s.v.PlayURL = "https://v.test/video.mp4"
+	gate := make(chan struct{})
+	c, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		<-gate
+		w.Write([]byte("mp4data"))
+	})
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	a := withRoots(&app{pages: []*page{p}, dir: t.TempDir(), c: c, posted: make(chan func(), 8)})
+	tt := newTester(a)
+
+	// Before the video is ready, clicking the bar's 下载 button does nothing.
+	tt.Click("下载")
+	if s.saved != "" {
+		t.Fatalf("saving before video ready: %q", s.saved)
+	}
+
+	ready(t, s)
+	tt.Frame()
+	if err := tt.Click("下载"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.paused || s.saved != "保存中…" {
+		t.Fatalf("after bar click: paused %v, saved %q", a.paused, s.saved)
+	}
+	if _, ok := tt.Find("保存中…"); !ok {
+		t.Fatalf("bar button did not switch to 保存中…")
+	}
+
+	close(gate)
+	waitFor(t, a, tt, func() bool { return strings.HasPrefix(s.saved, "已存到") })
+	if _, ok := tt.Find("已下载"); !ok {
+		t.Fatalf("bar button did not switch to 已下载")
+	}
+	if _, err := os.Stat(filepath.Join(home, "Downloads", fileName("抖音", s.v))); err != nil {
+		t.Fatalf("saved file missing: %v", err)
+	}
+
+	// Live rooms do not show a download button in the bar.
+	s.v.Live = &dy.Live{RoomID: "1", HLS: "https://live.test/a.m3u8"}
+	s.saved = ""
+	tt.Frame()
+	if _, ok := tt.Find("下载"); ok {
+		t.Fatalf("live room unexpectedly showed 下载 button in bar")
+	}
+}
+
 // The rail has Douyin's column: the counts, sharing, whose panel copies the
 // video's link, 听抖音, which puts the cover in the picture's place and plays
 // on, and 更多's menu, whose 复制链接 copies it too.
@@ -1491,7 +1546,7 @@ func TestBarFitsNarrowVideo(t *testing.T) {
 				t.Fatalf("%v comments %v: no progress", size, comments)
 			}
 			left, right := bar.X-12, bar.X+bar.W+12 // the progress is inset 12 from the video's edges
-			for _, l := range []string{"暂停", "00:00 / 04:20", "弹幕", "弹幕内容", "发送弹幕", "连播", "清屏", "清晰度：智能", "倍速：倍速", "稍后再看", "小窗", "音量", "网页全屏", "全屏"} {
+			for _, l := range []string{"暂停", "00:00 / 04:20", "弹幕", "弹幕内容", "发送弹幕", "连播", "清屏", "清晰度：智能", "倍速：倍速", "稍后再看", "下载", "小窗", "音量", "网页全屏", "全屏"} {
 				r, ok := tt.Find(l)
 				switch {
 				case !ok && (l == "全屏" || l == "网页全屏" || l == "暂停" || l == "00:00 / 04:20"):

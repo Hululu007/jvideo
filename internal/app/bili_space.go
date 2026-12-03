@@ -780,7 +780,7 @@ func (a *app) biliOpenSpace(mid int64, name, avatar string) {
 		return
 	}
 	b := a.ensureBili()
-	if !a.pipOn {
+	if !a.pipOn && !a.biliTryAutoPip() {
 		a.biliHidePlayer()
 		a.biliStopLive()
 	}

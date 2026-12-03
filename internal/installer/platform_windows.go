@@ -208,20 +208,26 @@ $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut($env:JVIDEO_LNK_PATH)
 $lnk.TargetPath = $env:JVIDEO_LNK_TARGET
 $lnk.WorkingDirectory = $env:JVIDEO_LNK_WORKDIR
-$lnk.IconLocation = $env:JVIDEO_LNK_TARGET + ',0'
+$icon = $env:JVIDEO_LNK_ICON
+if (-not $icon) { $icon = $env:JVIDEO_LNK_TARGET + ',0' }
+$lnk.IconLocation = $icon
 if ($env:JVIDEO_LNK_DESC) { $lnk.Description = $env:JVIDEO_LNK_DESC }
 $lnk.Save()
 `
 
-func (windowsPlatform) CreateShortcut(lnkPath, targetExe, workDir, desc string) error {
+func (windowsPlatform) CreateShortcut(lnkPath, targetExe, workDir, iconLocation, desc string) error {
 	if err := os.MkdirAll(filepath.Dir(lnkPath), 0o755); err != nil {
 		return err
+	}
+	if strings.TrimSpace(iconLocation) == "" {
+		iconLocation = targetExe + ",0"
 	}
 	code, err := runHiddenPowerShell(
 		shortcutScript,
 		"JVIDEO_LNK_PATH="+lnkPath,
 		"JVIDEO_LNK_TARGET="+targetExe,
 		"JVIDEO_LNK_WORKDIR="+workDir,
+		"JVIDEO_LNK_ICON="+iconLocation,
 		"JVIDEO_LNK_DESC="+desc,
 	)
 	if err != nil {
@@ -245,7 +251,7 @@ func (windowsPlatform) RemoveShortcut(lnkPath string) error {
 	return os.Remove(lnkPath)
 }
 
-func (windowsPlatform) WriteUninstallRegistry(meta Metadata, installDir string) error {
+func (windowsPlatform) WriteUninstallRegistry(meta Metadata, installDir, iconLocation string) error {
 	k, _, err := registry.CreateKey(registry.CURRENT_USER, uninstallRegPath, registry.SET_VALUE)
 	if err != nil {
 		return err
@@ -261,11 +267,14 @@ func (windowsPlatform) WriteUninstallRegistry(meta Metadata, installDir string) 
 	if pub == "" {
 		pub = Publisher
 	}
+	if strings.TrimSpace(iconLocation) == "" {
+		iconLocation = filepath.Join(installDir, exeName) + ",0"
+	}
 
 	strs := map[string]string{
 		"DisplayName":          AppName,
 		"DisplayVersion":       meta.Version,
-		"DisplayIcon":          filepath.Join(installDir, exeName) + ",0",
+		"DisplayIcon":          iconLocation,
 		"Publisher":            pub,
 		"InstallLocation":      installDir,
 		"UninstallString":      fmt.Sprintf(`"%s" --uninstall`, uninst),
@@ -330,5 +339,32 @@ func (windowsPlatform) ScheduleSelfDeleteDir(dir string) error {
 	return cmd.Start()
 }
 
-// Unused import guard for unsafe (used by future Win32 helpers if needed).
-var _ = unsafe.Sizeof(0)
+var (
+	shell32DLL         = windows.NewLazySystemDLL("shell32.dll")
+	procSHChangeNotify = shell32DLL.NewProc("SHChangeNotify")
+)
+
+func (windowsPlatform) RefreshShellIcons(paths ...string) {
+	const (
+		shcneUpdateItem   = 0x00002000
+		shcneAssocChanged = 0x08000000
+		shcnfIDList       = 0x0000
+		shcnfPathW        = 0x0005
+		shcnfFlush        = 0x1000
+	)
+	for _, p := range paths {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if ptr, err := windows.UTF16PtrFromString(p); err == nil {
+			_, _, _ = procSHChangeNotify.Call(
+				shcneUpdateItem,
+				shcnfPathW|shcnfFlush,
+				uintptr(unsafe.Pointer(ptr)),
+				0,
+			)
+		}
+	}
+	_, _, _ = procSHChangeNotify.Call(shcneAssocChanged, shcnfIDList|shcnfFlush, 0, 0)
+}
