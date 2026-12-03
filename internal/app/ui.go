@@ -1008,6 +1008,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		a.contextMenu(picture, func(m *ui.Menu) { a.stageContextMenu(m, p, s) })
 
 		picture.Children(func() {
+			var incoming ui.Element
 			if s.opened() && a.listen { // 听抖音: the sound goes on, the picture gives way to the cover
 				if bmp := a.img.get(s.v.Poster); bmp != nil {
 					ui.Image(c, bmp).Fill().Fit(ui.Contain).Opacity(0.35)
@@ -1034,14 +1035,17 @@ func (a *app) stage(c *ui.Context, p *page) {
 			} else if s.v.IsAlbum() {
 				a.albumPicture(c, s, &a.mainVideo, radius)
 			} else {
-				if s.vp != nil {
-					a.mainVideo.video(c, s.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
-				}
-				if !videoPictureReady(s.vp) {
-					a.playbackCover(c, a.img.get(s.v.Poster), ui.Contain)
-				}
+				incoming = ui.Box(c.Key("incoming-video")).Absolute().Top(0).Left(0).Fill().PassThrough()
+				incoming.Children(func() {
+					if s.vp != nil {
+						a.mainVideo.video(c, s.vp, false, picture, radius).Fill().Fit(ui.Contain)
+					}
+					if !videoPictureReady(s.vp) {
+						a.playbackCover(c, a.img.get(s.v.Poster), ui.Contain)
+					}
+				})
 			}
-			a.slideIn(c, s, s.v.Poster, a.img, bounds.H)
+			a.slideIn(c, s, s.v.Poster, a.img, bounds.H, incoming)
 			if a.paused && s.opened() {
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
 					ui.Icon(c, iconPlay).Size(60, 60).TextColor(white).Opacity(0.85)
@@ -1156,10 +1160,9 @@ type slide struct {
 
 const slideTime = 320 * time.Millisecond
 
-// slideIn draws the step to what shows, to, whose cover from img is cover,
-// over the picture (whose native layer cannot move) and h tall, until it is
-// over; then the picture shows as it is.
-func (a *app) slideIn(c *ui.Context, to any, cover string, img *images, h float32) {
+// slideIn moves the outgoing cover and incoming picture together. Stages
+// without a movable picture use their cover for the incoming page too.
+func (a *app) slideIn(c *ui.Context, to any, cover string, img *images, h float32, incoming ui.Element) {
 	sl := a.slide
 	if sl == nil || h <= 0 {
 		return
@@ -1179,15 +1182,20 @@ func (a *app) slideIn(c *ui.Context, to any, cover string, img *images, h float3
 		return
 	}
 	off := h * float32(sl.dir)
-	box.Background(ui.RGB(0, 0, 0)).Children(func() {
-		for _, it := range []struct {
-			url string
-			y   float32
-		}{{sl.from, -off * t}, {cover, off * (1 - t)}} {
-			page := ui.Box(c).Absolute().Left(0).Right(0).Top(it.y).Height(h)
-			if bmp := img.get(it.url); bmp != nil {
+	y := off * (1 - t)
+	if incoming.Valid() {
+		incoming.Top(y)
+	}
+	box.Children(func() {
+		drawCover := func(url string, top float32) {
+			page := ui.Box(c).Absolute().Left(0).Right(0).Top(top).Height(h).Background(ui.RGB(0, 0, 0))
+			if bmp := img.get(url); bmp != nil {
 				page.Children(func() { ui.Image(c, bmp).Fill().Fit(ui.Contain) })
 			}
+		}
+		drawCover(sl.from, y-off)
+		if !incoming.Valid() {
+			drawCover(cover, y)
 		}
 	})
 }

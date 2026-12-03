@@ -1587,7 +1587,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			if !videoPictureReady(hp.pl.vp) {
 				a.hgPlaybackCover(c, h, hp.coverOf(hp.epIdx))
 			}
-			a.slideIn(c, epKey, hp.coverOf(hp.epIdx), h.img, bounds.H)
+			a.slideIn(c, epKey, hp.coverOf(hp.epIdx), h.img, bounds.H, ui.Element{})
 			if hp.paused && hp.pl.vp != nil && hp.errInfo.Kind == hg.ErrKindNone {
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
 					ui.Icon(c, iconPlay).Size(60, 60).TextColor(white).Opacity(0.85)
