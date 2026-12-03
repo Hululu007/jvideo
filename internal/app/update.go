@@ -10,22 +10,23 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// MyDouyin updates itself with MyGo's signed updates: mygo build signs each
-// release's archive and manifest with the key whose public half mygo.json
-// holds, and they go up with the GitHub release. The app reads the latest
-// release's manifest at launch and every few hours, unless the settings
-// turn that off, and when asked there; a newer version shows as a compact pill
-// in the top-right bar, and clicking it opens the release notes and install
-// dialog. A build of go build, which has no key, never checks.
+// Jvideo checks its own releases from the domestic direct mirror first
+// (download.imfourj.cn/jvideo/latest.json) and falls back to the
+// deepfry666/myvideo GitHub Release API. Packaged builds check shortly after
+// launch and every few hours unless disabled in settings, and users can also
+// check manually in settings. A newer version shows as a compact pill in the
+// top-right bar; clicking it opens the release notes and install dialog.
 
 // updateEvery is how often the app checks again while it runs.
 const updateEvery = 6 * time.Hour
 
-// release is a newer version, its notes, and how to install it.
+// release is a newer version, its notes, and how to install (or open) it.
 type release struct {
-	Version string
-	Notes   string
-	install func(ctx context.Context, progress func(done, total int64)) error
+	Version  string
+	Notes    string
+	openOnly bool
+	pageURL  string
+	install  func(ctx context.Context, progress func(done, total int64)) error
 }
 
 // updates is where updating is at, on the main thread like the rest of app.
@@ -43,20 +44,17 @@ type updates struct {
 	err        string // why installing failed
 }
 
-// watchUpdates checks for a newer version now and every updateEvery, when
-// the build can update itself.
+// watchUpdates wires Jvideo's release checker and, for packaged builds, checks
+// shortly after launch and every updateEvery while running.
 func (a *app) watchUpdates() {
-	if !mygo.Updater.Enabled() {
+	updater := defaultReleaseUpdater()
+	a.upd.check = updater.Check
+	go cleanupStaleUpdateDirs(5 * time.Second)
+	if strings.TrimSpace(mygo.App.Version()) == "" {
 		return
 	}
-	a.upd.check = func(ctx context.Context) (*release, error) {
-		u, err := mygo.Updater.Check(ctx)
-		if err != nil || u == nil {
-			return nil, err
-		}
-		return &release{Version: u.Version, Notes: strings.TrimSpace(u.Notes), install: u.Install}, nil
-	}
 	go func() {
+		time.Sleep(5 * time.Second)
 		for {
 			a.post(func() {
 				if a.upd.auto {
@@ -91,6 +89,7 @@ func (a *app) checkUpdate(manual bool) {
 				}
 			case r == nil:
 				u.latest = true
+				u.found = nil
 			case !u.busy:
 				prev := ""
 				if u.found != nil {
@@ -108,12 +107,21 @@ func (a *app) checkUpdate(manual bool) {
 // percent is a share from 0 to 1 as people read it.
 func percent(f float64) string { return fmt.Sprintf("%d%%", int(f*100)) }
 
-// installUpdate downloads the version found, checks it and puts it in place,
-// then starts it.
+// installUpdate downloads and verifies the release installer and starts a
+// silent upgrade (or opens the release page on non-Windows/dev builds).
 func (a *app) installUpdate() {
 	u := &a.upd
 	r := u.found
 	if r == nil || u.busy {
+		return
+	}
+	if r.openOnly {
+		u.err = ""
+		if err := r.install(context.Background(), nil); err != nil {
+			u.err = "打开发布页失败：" + err.Error()
+			return
+		}
+		u.dialogOpen = false
 		return
 	}
 	u.busy, u.progress, u.err, u.dismissed = true, 0, "", false
@@ -136,9 +144,21 @@ func (a *app) installUpdate() {
 				u.err = "更新没装上：" + err.Error()
 				return
 			}
-			mygo.App.Relaunch()
+			a.quitForUpdate()
 		})
 	}()
+}
+
+// quitForUpdate exits the running Jvideo process cleanly (bypassing close-to-tray)
+// so the silent setup executable can replace files and relaunch the new version.
+func (a *app) quitForUpdate() {
+	a.saveSettings()
+	a.quitting = true
+	if a.quitFn != nil {
+		a.quitFn()
+		return
+	}
+	mygo.App.Quit()
 }
 
 func (a *app) showUpdatePill() bool {
@@ -226,7 +246,11 @@ func (a *app) updateDialog(c *ui.Context) {
 				})
 			})
 		} else {
-			ui.Text(c, "包含最新功能改进与问题修复，点击下方按钮下载并重启应用。").FontSize(13).TextColor(pal.muted)
+			fallbackText := "包含最新功能改进与问题修复，点击下方按钮下载并重启应用。"
+			if r.openOnly {
+				fallbackText = "包含最新功能改进与问题修复，点击下方按钮前往发布页下载最新版本。"
+			}
+			ui.Text(c, fallbackText).FontSize(13).TextColor(pal.muted)
 		}
 
 		if u.busy {
@@ -267,12 +291,15 @@ func (a *app) updateDialog(c *ui.Context) {
 				}
 			}
 			btnText := "更新并重启"
+			if r.openOnly {
+				btnText = "前往下载"
+			}
 			switch {
 			case u.busy && u.progress < 1:
 				btnText = "下载中…"
 			case u.busy:
 				btnText = "安装中…"
-			case u.err != "":
+			case u.err != "" && !r.openOnly:
 				btnText = "重试更新"
 			}
 			primary := ui.ButtonBase(c.Key("update-install")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).
