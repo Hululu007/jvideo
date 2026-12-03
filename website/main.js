@@ -56,25 +56,30 @@ function show(i) {
   });
   movePill();
 }
-function go(i, focus) {
-  const top = story.getBoundingClientRect().top + scrollY;
-  scrollTo({ top: top + (story.offsetHeight - innerHeight) * ((i + .5) / tabs.length), behavior: "smooth" });
-  if (focus) tabs[i].focus({ preventScroll: true });
-}
 tabs.forEach((tab, i) => {
-  tab.addEventListener("click", () => go(i));
+  tab.addEventListener("click", () => show(i));
   tab.addEventListener("keydown", (e) => {
     const n = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
     if (n === undefined) return;
     e.preventDefault();
-    go((n + tabs.length) % tabs.length, true);
+    const to = (n + tabs.length) % tabs.length;
+    show(to);
+    tabs[to].focus();
   });
 });
+// 触屏左右滑也能切
+let startX = 0, startY = 0;
+chaps.addEventListener("touchstart", (e) => { startX = e.touches[0].clientX; startY = e.touches[0].clientY; }, { passive: true });
+chaps.addEventListener("touchend", (e) => {
+  const dx = e.changedTouches[0].clientX - startX, dy = e.changedTouches[0].clientY - startY;
+  if (Math.abs(dx) < 48 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+  show(clamp(step - Math.sign(dx), 0, tabs.length - 1));
+}, { passive: true });
 movePill();
 new ResizeObserver(movePill).observe(bar);
 document.fonts.ready.then(movePill);
 // 提前取好后面几张，切换时不闪黑
-once(story, 0, () => $$(".shot", story).forEach((img) => { img.loading = "eager"; }), "100% 0px");
+for (const el of [story, $(".themes")]) once(el, 0, () => $$("img", el).forEach((img) => { img.loading = "eager"; }), "150% 0px");
 
 /* ---------- 滚动驱动 ---------- */
 const nav = $(".nav"), read = $(".read");
@@ -83,30 +88,86 @@ const darks = $$("[data-dark]");
 const hero = $(".hero"), ink = $(".ink"), pitch = $(".pitch"), layer = $(".layer"), cue = $(".cue");
 const merge = $(".merge"), lines = $$(".lines p"), flies = $$(".fly"), one = $(".one");
 const themes = $(".themes"), day = $(".day");
-const pipe = $(".pipe"), pipeItems = $$(".pipe li");
+const pipe = $(".pipe");
 const floats = $$("[data-speed]");
-const final = $(".final"), endPen = $("#write-end .pen"), endPlay = $(".end-mark .play"), endMark = $(".end-mark");
+const final = $(".final");
 // 四个图标的起点（屏宽、屏高比例）、转角、远近
 const spots = [[-.33, -.25, -14, 1.1], [.34, -.28, 10, .86], [-.35, .27, 9, .92], [.33, .26, -11, 1.16]];
+const menu = $(".menu"), toggle = $(".toggle"), totop = $(".totop");
 let box = {}, w = 0, h = 0, narrow = false;
 
 function measure() {
   w = innerWidth; h = innerHeight; narrow = w <= 860;
+  nav.style.setProperty("--mw", `${menu.scrollWidth || 560}px`);
   const at = (el) => { const r = el.getBoundingClientRect(); return { top: r.top + scrollY, height: r.height }; };
-  box = { merge: at(merge), story: at(story), themes: at(themes), pipe: at(pipe), final: at(final), hero: at(hero),
+  box = { merge: at(merge), story: at(story).top, themes: at(themes), pipe: at(pipe), final: at(final), hero: at(hero),
     darks: darks.map(at), links: links.map(([, s]) => at(s)), page: document.documentElement.scrollHeight - h,
     floats: floats.map((el) => { const t = el.style.transform; el.style.transform = ""; const b = at(el); el.style.transform = t; return b; }) };
 }
 const through = (b, y) => clamp((y - b.top) / (b.height - h || 1));
 
+let frame = 0;
+const tick = () => { frame ||= requestAnimationFrame(() => { frame = 0; update(); }); };
+// 四合一的时间线：四句话依次出现 → 停一下 → 合成一个。滚到就自己放完
+const SAY = 1400, HOLD = 800, JOIN = 2200;
+let playing = 0, clock = 0, waiting = false;
+const settled = () => scrollY > box.merge.top - h * .15;
+function play() {
+  const mine = playing = performance.now();
+  let prev = mine;
+  requestAnimationFrame(function step(t) {
+    if (playing !== mine) return;
+    clock += Math.max(0, t - prev);
+    prev = t;
+    if (scrollY > box.merge.top + 40 && clock > SAY) clock = Math.max(clock, SAY + HOLD);   // 已经往下走了就不等
+    waiting = clock >= SAY + HOLD && clock < SAY + HOLD + 100 && !settled();   // 画面到位了再合成
+    if (waiting) clock = SAY + HOLD;
+    mergeScene(clamp((clock - SAY - HOLD) / JOIN), clamp(clock / SAY));
+    if (!waiting && clock < SAY + HOLD + JOIN) requestAnimationFrame(step);
+  });
+}
+function mergeScene(p, enter) {
+  const join = inOut(span(p, .14, .62)), born = ease(span(p, .52, .72)), said = ease(span(p, .6, .78));
+  flies.forEach((el, i) => {
+    const [sx, sy, turn, depth] = spots[i];
+    const come = ease(span(enter, i * .2, .4 + i * .2));
+    const x = sx * w * (narrow ? .9 : 1) * (1 - join);
+    const ty = (sy * h + (1 - come) * h * .3 * depth) * (1 - join) - h * .06 * join;
+    const s = depth * (.8 + come * .2) * (1 - join * .3);
+    el.style.transform = `translate3d(${x.toFixed(1)}px, ${ty.toFixed(1)}px, 0) rotate(${(turn * (1 - join) + (i - 1.5) * 8 * join * (1 - join)).toFixed(1)}deg) scale(${s.toFixed(3)})`;
+    el.style.opacity = come * (1 - span(p, .56, .64));
+  });
+  lines.forEach((el, i) => {
+    const last = i === 4;
+    const a = last ? said : ease(span(enter, i * .2, .4 + i * .2)), b = last ? 0 : span(p, .1 + i * .03, .26 + i * .03);
+    el.style.opacity = a * (1 - b);
+    el.style.transform = `translate3d(0, ${((1 - a) * 40 - b * 40).toFixed(1)}px, 0)`;
+  });
+  one.style.opacity = span(p, .54, .62);
+  one.style.transform = `scale(${(.5 + born * .5).toFixed(3)})`;
+}
+let last = scrollY, turn = last, opened = 0;
+function setMenu(on) {
+  if (on) opened = scrollY;
+  nav.classList.toggle("open", on);
+  toggle.setAttribute("aria-expanded", on);
+  toggle.setAttribute("aria-label", on ? "收起导航" : "展开导航");
+}
 function update() {
   const y = scrollY;
   // 导航：吸顶、深浅、当前位置、阅读进度
   nav.classList.toggle("stuck", y > 24);
+  // 往下滑收进右上角；往回滑一小段或回到顶部再展开
+  if (y <= 120) { nav.classList.remove("compact"); turn = y; }
+  else if (y > last) { turn = y; nav.classList.add("compact"); if (y - opened > 60) setMenu(false); }
+  else if (turn - y > 140) nav.classList.remove("compact");
+  if (Math.abs(y - opened) > 120) setMenu(false);
+  last = y;
+  totop.classList.toggle("on", y > h * .9);
   const line = y + 34;
   let dark = box.darks.some((b) => line >= b.top && line < b.top + b.height);
   const tp = motion ? through(box.themes, y) : 1;
-  if (line >= box.themes.top && line < box.themes.top + box.themes.height) dark = motion ? tp < .5 : line < box.themes.top + box.themes.height / 2;
+  if (line >= box.themes.top && line < box.themes.top + box.themes.height) dark = motion ? tp <= .3 : line < box.themes.top + box.themes.height / 2;
   nav.classList.toggle("dark", dark);
   let here = -1;
   box.links.forEach((b, i) => { if (y + h * .4 >= b.top) here = i; });
@@ -120,72 +181,48 @@ function update() {
     ink.style.transform = `translate3d(0, ${(y * k).toFixed(1)}px, 0) rotate(${(narrow ? 0 : y * .012).toFixed(2)}deg)`;
     layer.setAttribute("transform", `translate(0 ${(-y * (narrow ? .05 : .16)).toFixed(1)})`);
     pitch.style.transform = narrow ? "" : `translate3d(0, ${(y * .1).toFixed(1)}px, 0)`;
-    hero.style.opacity = 1 - span(y, box.hero.height * .55, box.hero.height * .95);
     cue.style.opacity = 1 - span(y, 0, 160);
   }
 
-  // 四合一：四句话各点亮一个图标，然后合成一个
-  if (y > box.merge.top - h && y < box.merge.top + box.merge.height) {
-    const p = through(box.merge, y), enter = span(y, box.merge.top - h, box.merge.top);
-    const join = inOut(span(p, .6, .8));
-    flies.forEach((el, i) => {
-      const [sx, sy, turn, depth] = spots[i];
-      const lit = span(p, i * .14, i * .14 + .05) * (1 - span(p, .56, .6)) * (1 - span(p, i * .14 + .12, i * .14 + .17));
-      const x = sx * w * (narrow ? .9 : 1) * (1 - join), drift = (1 - enter) * h * .35 * depth - p * h * .06 * depth;
-      const ty = (sy * h + drift) * (1 - join) - h * .06 * join;
-      const s = depth * (1 + lit * .22) * (1 - join * .3);
-      el.style.transform = `translate3d(${x.toFixed(1)}px, ${ty.toFixed(1)}px, 0) rotate(${(turn * (1 - join) + (i - 1.5) * 8 * join * (1 - join)).toFixed(1)}deg) scale(${s.toFixed(3)})`;
-      el.style.opacity = (p < .56 ? .5 + .5 * Math.max(lit, span(p, .52, .56)) : 1) * (1 - span(p, .77, .81)) * ease(enter);
-    });
-    lines.forEach((el, i) => {
-      const last = i === 4;
-      const a = last ? span(p, .82, .9) : span(p, i * .14, i * .14 + .04) , b = last ? 0 : span(p, i * .14 + .11, i * .14 + .15);
-      const first = i === 0 ? ease(span(enter, .6, 1)) : a;
-      el.style.opacity = (last ? a : first) * (1 - b);
-      el.style.transform = `translate3d(0, ${((1 - ease(last ? a : first)) * 48 - b * 48).toFixed(1)}px, 0)`;
-    });
-    const born = span(p, .77, .86), pop = ease(born);
-    one.style.opacity = span(p, .77, .8);
-    one.style.transform = `scale(${(.5 + pop * .5).toFixed(3)})`;
-  }
-
-  // 四个平台：窗口扶正，然后一屏一个
-  if (y > box.story.top - h && y < box.story.top + box.story.height) {
-    const up = ease(span(y, box.story.top - h * .9, box.story.top));
-    chaps.style.setProperty("--tilt", `${((1 - up) * 22).toFixed(2)}deg`);
-    chaps.style.setProperty("--zoom", (.82 + up * .18).toFixed(3));
-    show(Math.min(tabs.length - 1, Math.floor(through(box.story, y) * tabs.length)));
-  }
-
-  // 深浅切换
-  if (y > box.themes.top - h && y < box.themes.top + box.themes.height) day.style.setProperty("--x", `${(112 - inOut(span(tp, .12, .88)) * 124).toFixed(2)}%`);
-
-  // 画面链路
-  const pp = span(y + h, box.pipe.top + h * .25, box.pipe.top + box.pipe.height + h * .42);
-  pipe.style.setProperty("--p", pp.toFixed(4));
-  pipeItems.forEach((li, i) => li.classList.toggle("on", pp >= i / pipeItems.length - .001 && pp > 0));
+  // 到了就播，播就播完；离开往回滚再重来
+  const seen = (top, at) => y + h * at >= top;
+  if (!playing && seen(box.merge.top, .55)) play();
+  else if (waiting && settled()) play();
+  if (playing && !seen(box.merge.top, .95)) { playing = 0; clock = 0; waiting = false; mergeScene(0, 0); }
+  chaps.classList.toggle("up", seen(box.story, .6));
+  day.classList.toggle("on", tp > .3);
+  if (seen(box.pipe.top, .72)) pipe.classList.add("on");
+  if (seen(box.final.top, .5)) root.classList.add("ended");
 
   // 图片视差
   floats.forEach((el, i) => {
     const b = box.floats[i], mid = b.top + b.height / 2 - (y + h / 2);
     if (Math.abs(mid) < h * 1.4) el.style.transform = `translate3d(0, ${(-mid * el.dataset.speed).toFixed(1)}px, 0)`;
   });
-
-  // 收尾：再写一遍，这次由滚动来写
-  const fp = span(y + h, box.final.top + h * .2, box.final.top + h * 1.0);
-  endPen.style.strokeDashoffset = 1 - inOut(clamp(fp / .85));
-  const pr = ease(span(fp, .82, 1));
-  endPlay.style.opacity = pr;
-  endPlay.style.scale = 1.5 - pr * .5;
-  endMark.style.transform = `translate3d(0, ${((1 - fp) * 90).toFixed(1)}px, 0)`;
 }
-let frame = 0;
-const tick = () => { frame ||= requestAnimationFrame(() => { frame = 0; update(); }); };
 addEventListener("scroll", tick, { passive: true });
 new ResizeObserver(() => { measure(); tick(); }).observe(document.body);
 addEventListener("resize", () => { measure(); tick(); });
 measure();
 update();
+
+/* ---------- 收起的导航：悬停、点按或键盘都能展开 ---------- */
+const navBar = $(".nav nav");
+navBar.addEventListener("pointerenter", (e) => { if (e.pointerType === "mouse" && w > 1000) setMenu(true); });
+navBar.addEventListener("pointerleave", (e) => { if (e.pointerType === "mouse" && w > 1000) setMenu(false); });
+toggle.addEventListener("click", () => {
+  const on = !nav.classList.contains("open");
+  setMenu(on);
+  if (on) $("a", menu).focus({ preventScroll: true });
+});
+navBar.addEventListener("focusout", (e) => { if (!navBar.contains(e.relatedTarget)) setMenu(false); });
+menu.addEventListener("click", (e) => { if (e.target.closest("a")) setMenu(false); });
+addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || !nav.classList.contains("open")) return;
+  setMenu(false);
+  toggle.focus({ preventScroll: true });
+});
+addEventListener("pointerdown", (e) => { if (!navBar.contains(e.target)) setMenu(false); });
 
 /* ---------- 丝绸光：高光跟着指针走，停下就不再逐帧 ---------- */
 const mark = $(".mark");
@@ -236,6 +273,7 @@ $("#write .pen").addEventListener("animationend", () => mark.classList.add("done
     intro.animate([{ clipPath: "inset(0 0 0 0)" }, { clipPath: "inset(0 0 100% 0)" }], t).finished.then(() => {
       mark.getAnimations().forEach((a) => a.cancel());
       mark.style.transform = mark.style.transformOrigin = "";
+      root.classList.add("opened");   // 首屏已由开场写好，不再重播
       root.classList.remove("opening");
       intro.remove();
       measure();
