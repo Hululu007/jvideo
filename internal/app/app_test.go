@@ -549,8 +549,8 @@ func TestSave(t *testing.T) {
 	}
 }
 
-// 下载, in the rail's 更多, is off until the video is ready, does not pause,
-// and shows its progress.
+// 下载, in the rail's 更多, is off until the video is ready, asks for
+// confirmation before starting, does not pause, and shows its progress.
 func TestSaveButton(t *testing.T) {
 	p := stub("推荐", 1)
 	s := p.list[0]
@@ -571,14 +571,21 @@ func TestSaveButton(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.paused || s.saved != "保存中…" || a.moreOpen {
-		t.Fatalf("after click: paused %v, saved %q, menu open %v", a.paused, s.saved, a.moreOpen)
+	if a.paused || s.saved != "" || a.moreOpen || a.dlConfirm == nil {
+		t.Fatalf("after click before confirm: paused %v, saved %q, menu open %v, confirm %v", a.paused, s.saved, a.moreOpen, a.dlConfirm)
+	}
+	if err := tt.Click("开始下载"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.paused || s.saved != "保存中…" || a.dlConfirm != nil {
+		t.Fatalf("after confirm: paused %v, saved %q, confirm %v", a.paused, s.saved, a.dlConfirm)
 	}
 }
 
-// The bottom bar has a one-click 下载 button beside 稍后再看 / 小窗: disabled
-// until the video is ready, saves without pausing, reflects 保存中… and 已下载,
-// and does not appear on live streams.
+// The bottom bar has a 下载 button beside 稍后再看 / 小窗: disabled until the
+// video is ready, asks for confirmation before saving without pausing, reflects
+// 保存中… and 已下载, and does not appear on live streams.
 func TestBarSaveButton(t *testing.T) {
 	p := stub("推荐", 1)
 	s := p.list[0]
@@ -606,8 +613,15 @@ func TestBarSaveButton(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if a.paused || s.saved != "" || a.dlConfirm == nil {
+		t.Fatalf("after bar click before confirm: paused %v, saved %q, confirm %v", a.paused, s.saved, a.dlConfirm)
+	}
+	if err := tt.Click("开始下载"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if a.paused || s.saved != "保存中…" {
-		t.Fatalf("after bar click: paused %v, saved %q", a.paused, s.saved)
+		t.Fatalf("after confirm: paused %v, saved %q", a.paused, s.saved)
 	}
 	if _, ok := tt.Find("保存中…"); !ok {
 		t.Fatalf("bar button did not switch to 保存中…")

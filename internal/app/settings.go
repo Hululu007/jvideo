@@ -44,6 +44,8 @@ type settings struct {
 	AutoCheckUpdate *bool    `json:"autoCheckUpdate,omitempty"` // nil or true enables automatic update checks
 	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
 	StartPage        string `json:"startPage,omitempty"`        // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
+	DownloadDir      string `json:"downloadDir,omitempty"`      // Douyin download directory; "" for ~/Downloads
+	DownloadConfirm  *bool  `json:"downloadConfirm,omitempty"`  // nil or true: confirm before starting a download
 	Mode             string `json:"mode,omitempty"`
 	HGStartPage      string `json:"hgStartPage,omitempty"`      // Hongguo: "" (发现), "rank", "filter", "new", "track"
 	HGAutoNext       *bool  `json:"hgAutoNext,omitempty"`       // nil or true: auto-advance Hongguo episodes
@@ -111,6 +113,8 @@ func (s settings) equal(other settings) bool {
 		eqBoolPtr(s.AutoCheckUpdate, other.AutoCheckUpdate, true) &&
 		s.Theme == other.Theme &&
 		s.StartPage == other.StartPage &&
+		s.DownloadDir == other.DownloadDir &&
+		eqBoolPtr(s.DownloadConfirm, other.DownloadConfirm, true) &&
 		s.Mode == other.Mode &&
 		s.HGStartPage == other.HGStartPage &&
 		eqBoolPtr(s.HGAutoNext, other.HGAutoNext, true) &&
@@ -180,6 +184,8 @@ func (a *app) loadSettings(file string) {
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.theme = s.Theme
 	a.startPage = parseStartPage(s.StartPage)
+	a.downloadDir = strings.TrimSpace(s.DownloadDir)
+	a.downloadConfirmOff = s.DownloadConfirm != nil && !*s.DownloadConfirm
 	a.mode = parseAppMode(s.Mode)
 	a.hgStartPage = parseHGStartPage(s.HGStartPage)
 	a.hgAutoNextOff = s.HGAutoNext != nil && !*s.HGAutoNext
@@ -258,6 +264,8 @@ func (a *app) current() settings {
 		AutoCheckUpdate:  autoCheckUpdate,
 		Theme:            a.theme,
 		StartPage:        a.startPage,
+		DownloadDir:      strings.TrimSpace(a.downloadDir),
+		DownloadConfirm:  boolFalse(a.downloadConfirmOff),
 		Mode:             a.mode.String(),
 		HGStartPage:      a.hgStartPage,
 		HGAutoNext:       boolFalse(a.hgAutoNextOff),
@@ -949,6 +957,49 @@ func (a *app) settingsBody(c *ui.Context) {
 			row("清晰度", "智能：按网速自动选择", func() {
 				if ui.Select(c.Key("quality"), &q, qualityChoices).Width(120).Label("清晰度").Changed() {
 					a.setQuality(q)
+				}
+			})
+		})
+		group("下载", func() {
+			dlDir, _, custom, _ := a.resolvedDownloadDir()
+			dirNote := "默认：系统「下载」文件夹"
+			if dlDir != "" {
+				if custom {
+					dirNote = dlDir
+				} else {
+					dirNote = "默认：" + dlDir
+				}
+			}
+			row("下载目录", dirNote, func() {
+				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+					pickBtn := ui.Button(c.Key("download-dir-pick"), onOff(a.pickingDownloadDir, "选择中…", "选择目录")).Label("选择下载目录")
+					if a.pickingDownloadDir {
+						pickBtn.Disabled(true)
+					} else if pickBtn.Clicked() {
+						a.chooseDownloadDir(dlDir, func(picked string) {
+							a.downloadDir = picked
+							a.saveSettings()
+							a.toast = "下载目录已设为 " + picked
+						})
+					}
+					if dlDir != "" {
+						if ui.Button(c.Key("download-dir-open"), "打开").Label("打开下载目录").Clicked() {
+							a.openDownloadPath(dlDir, false)
+						}
+					}
+					if custom {
+						if ui.Button(c.Key("download-dir-reset"), "恢复默认").Label("恢复默认下载目录").Clicked() {
+							a.downloadDir = ""
+							a.saveSettings()
+							a.toast = "已恢复默认下载目录"
+						}
+					}
+				})
+			})
+			confirmBefore := !a.downloadConfirmOff
+			row("下载前确认", "点击下载时先确认保存位置和文件名，避免误触直接开始下载", func() {
+				if ui.Switch(c.Key("downloadConfirm"), &confirmBefore).Label("下载前确认开关").Changed() {
+					a.downloadConfirmOff = !confirmBefore
 				}
 			})
 		})

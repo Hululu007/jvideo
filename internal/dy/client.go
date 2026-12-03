@@ -2323,9 +2323,24 @@ func (c *Client) Image(u string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 }
 
+// DownloadProgress reports the byte progress of an in-flight download.
+type DownloadProgress struct {
+	Downloaded int64 // bytes written so far
+	Total      int64 // expected total bytes from Content-Length, or -1 if unknown
+}
+
 // Download saves a video to dst. The CDN refuses a request without the Referer.
 func (c *Client) Download(u, dst string) error {
-	req, err := http.NewRequest("GET", u, nil)
+	return c.DownloadWithProgress(context.Background(), u, dst, nil)
+}
+
+// DownloadWithProgress saves a media file to dst, calling onProgress as bytes
+// arrive and aborting cleanly if ctx is canceled.
+func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProgress func(DownloadProgress)) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
 	if err != nil {
 		return err
 	}
@@ -2335,7 +2350,7 @@ func (c *Client) Download(u, dst string) error {
 	if c.http != nil {
 		tr = c.http.Transport
 	}
-	resp, err := (&http.Client{Timeout: 5 * time.Minute, Transport: tr}).Do(req)
+	resp, err := (&http.Client{Timeout: 10 * time.Minute, Transport: tr}).Do(req)
 	if err != nil {
 		return err
 	}
@@ -2350,13 +2365,52 @@ func (c *Client) Download(u, dst string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(f, resp.Body)
+	total := resp.ContentLength
+	var downloaded int64
+	lastReport := time.Time{}
+	if onProgress != nil {
+		onProgress(DownloadProgress{Downloaded: 0, Total: total})
+		lastReport = time.Now()
+	}
+	buf := make([]byte, 32*1024)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			nw, werr := f.Write(buf[:n])
+			downloaded += int64(nw)
+			if werr != nil {
+				err = werr
+				break
+			}
+			if nw != n {
+				err = io.ErrShortWrite
+				break
+			}
+			if onProgress != nil && time.Since(lastReport) >= 80*time.Millisecond {
+				onProgress(DownloadProgress{Downloaded: downloaded, Total: total})
+				lastReport = time.Now()
+			}
+		}
+		if rerr != nil {
+			if rerr != io.EOF {
+				err = rerr
+			}
+			break
+		}
+	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err != nil {
 		os.Remove(dst + ".part")
 		return err
+	}
+	if onProgress != nil {
+		finalTotal := total
+		if finalTotal < 0 {
+			finalTotal = downloaded
+		}
+		onProgress(DownloadProgress{Downloaded: downloaded, Total: finalTotal})
 	}
 	return os.Rename(dst+".part", dst)
 }

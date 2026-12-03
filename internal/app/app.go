@@ -490,6 +490,15 @@ type app struct {
 	openNeteaseTrack     func(ctx context.Context, rawURL string, opts media.StreamOptions) (neteaseAudioPlayer, error)
 	openExternalURL      func(rawURL string) error // test hook for external browser launches
 
+	downloadDir          string // custom Douyin download folder; "" for system Downloads
+	downloadConfirmOff   bool   // false (default): ask for confirmation before starting a download
+	pickingDownloadDir   bool
+	dlConfirm            *downloadConfirm // confirmation modal before starting a Douyin download
+	downloads            []*downloadTask  // active and recently finished Douyin download tasks
+	nextDownloadID       int
+	pickDownloadDirFn    func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
+	openDownloadPathFn   func(path string, reveal bool) error            // test hook; nil uses mygo.Shell
+
 	web       web  // the app's Douyin page, which logs in and writes (web.go)
 	signedIn  bool // WebKit holds a login
 	loginOpen bool // Douyin's login shows over the window
@@ -2425,39 +2434,11 @@ func (a *app) prepare(s *slot) {
 	}()
 }
 
-// save downloads the video at the chosen quality to Downloads, through the
-// platform's own client: streaming does not retain a full file.
+// save downloads the video at the chosen quality to the configured download
+// directory, through the platform's own client: streaming does not retain a
+// full file.
 func (a *app) save(s *slot) {
-	if s.saved == "保存中…" {
-		return
-	}
-	if s.v.IsAlbum() {
-		a.savePhotos(s, true)
-		return
-	}
-	if a.c == nil {
-		return
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		s.saved = "下载失败：" + err.Error()
-		return
-	}
-	s.saved = "保存中…"
-	u := videoQuality(s.v, a.quality).URL
-	dst := filepath.Join(home, "Downloads", fileName("抖音", s.v))
-	download := a.c.Download
-	go func() {
-		err := download(u, dst)
-		a.post(func() {
-			if err != nil {
-				s.saved = "下载失败：" + err.Error()
-			} else {
-				s.saved = "已存到 下载/" + filepath.Base(dst)
-			}
-			a.toast = s.saved
-		})
-	}()
+	a.startDownload(s, downloadVideo, "", 0)
 }
 
 // fileName is a video's name in Downloads: its platform, author and id,
