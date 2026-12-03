@@ -1134,6 +1134,25 @@ func (a *app) stage(c *ui.Context, p *page) {
 		a.controls(c, s, at, bounds.W, alpha, wantControls)
 		a.boostBadge(c)
 		a.stageIndicator(c)
+		a.startMutedPill(c)
+	})
+}
+
+// startMutedPill says 启动时静音 is why the video is silent; a click ends it.
+func (a *app) startMutedPill(c *ui.Context) {
+	if !a.startMuted {
+		return
+	}
+	ui.Row(c.Key("start-muted")).Absolute().Top(56).Left(0).Right(0).Justify(ui.Center).PassThrough().ZIndex(20).Children(func() {
+		b := ui.ButtonBase(c.Key("start-unmute")).Row().AlignItems(ui.Center).Gap(6).PaddingY(8).PaddingX(16).Radius(100).
+			Background(ui.RGBA(0, 0, 0, 0.65)).Border(1, white.Alpha(0.2)).Label("开启声音")
+		if b.Clicked() {
+			a.setVolume(onOff(a.volume == 0, 0.5, a.volume), false)
+		}
+		b.Children(func() {
+			ui.Icon(c, iconMuted).Size(16, 16).TextColor(white)
+			ui.Text(c, "已静音，点击开启声音").FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+		})
 	})
 }
 

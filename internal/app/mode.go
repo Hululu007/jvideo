@@ -423,6 +423,7 @@ func (a *app) switchMode(next appMode) {
 	}
 
 	a.mode = next
+	a.muteAtStart()
 	if a.win != nil {
 		a.win.SetTitle(a.windowTitle())
 	}

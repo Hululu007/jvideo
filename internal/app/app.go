@@ -335,6 +335,9 @@ type app struct {
 	liveQuality string  // the live room definition chosen, "" or "智能" for live default
 	volume      float64 // 0 to 1
 	muted       bool
+	startMuteOff bool // 启动时静音 turned off
+	startMuted   bool // muted by 启动时静音, not by the user: never saved
+	soundChosen  bool // the user set the sound since launch
 	clear       bool    // 清屏: the video alone, without its text, rail or bullet comments
 	theater             bool           // 网页全屏: the video fills the window, the dock and bars away
 	theaterPrev         bool           // theater as it was when full screen came on, which leaving it by toggle restores (#24)
@@ -924,8 +927,27 @@ func (a *app) loudness() float64 {
 	return a.volume
 }
 
-// setVolume sets the sound of every video, muted or at v from 0 to 1.
+// setVolume is the user setting the sound of every video, muted or at v from
+// 0 to 1, which ends 启动时静音.
 func (a *app) setVolume(v float64, muted bool) {
+	a.startMuted, a.soundChosen = false, true
+	a.applyVolume(v, muted)
+}
+
+// muteAtStart keeps Douyin, which plays on its own as it opens, silent until
+// the user sets the sound (启动时静音). The other modes play only what is
+// picked, so leaving Douyin brings the sound back.
+func (a *app) muteAtStart() {
+	want := a.mode == modeDouyin && !a.startMuteOff && !a.soundChosen
+	if want == a.startMuted || (want && a.muted) {
+		return
+	}
+	a.startMuted = want
+	a.applyVolume(a.volume, want)
+}
+
+// applyVolume puts the sound in place on every player.
+func (a *app) applyVolume(v float64, muted bool) {
 	a.volume, a.muted = max(0, min(1, v)), muted
 	g := a.loudness()
 	volumeNow.Store(g)
@@ -962,7 +984,7 @@ func (a *app) setVolume(v float64, muted bool) {
 func (a *app) setLoudnessNorm(on bool) {
 	a.loudnessNorm = on
 	loudnessNormNow.Store(on)
-	a.setVolume(a.volume, a.muted) // each player sets its sound with loudnessNormNow
+	a.applyVolume(a.volume, a.muted) // each player sets its sound with loudnessNormNow
 }
 
 // toggleLater puts v in 稍后再看, or takes it out: at once on screen, then
@@ -3146,6 +3168,7 @@ func Run() error {
 	a.web.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	a.muteAtStart()
 	a.pages = []*page{a.initialPage()}
 	a.openHubLog()
 	os.RemoveAll(a.dir) // leftovers of a crashed run
