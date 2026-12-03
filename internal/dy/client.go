@@ -47,20 +47,25 @@ type Client struct {
 	// replyPageUntil holds a UnixNano deadline while Replies routes through
 	// pageGet, and reads Douyin holds back for verification go to the page:
 	// after the page passed it, or answered replies the client could not.
-	replyPageUntil atomic.Int64
-	replyCooldown  time.Duration
-	nowFunc        func() time.Time
-	needAnon       atomic.Bool
-	anonMu         sync.Mutex
-	anonNextTry    atomic.Int64
-	anonCooldown   time.Duration
+	replyPageUntil      atomic.Int64
+	replyCooldown       time.Duration
+	nowFunc             func() time.Time
+	needAnon            atomic.Bool
+	anonMu              sync.Mutex
+	anonNextTry         atomic.Int64
+	anonCooldown        time.Duration
+	downloadIdleTimeout time.Duration
 }
 
 const (
-	replyPageCooldown    = 10 * time.Minute
-	anonRegisterTimeout  = 10 * time.Second
-	anonRegisterCooldown = 5 * time.Second
+	replyPageCooldown          = 10 * time.Minute
+	anonRegisterTimeout        = 10 * time.Second
+	anonRegisterCooldown       = 5 * time.Second
+	defaultDownloadIdleTimeout = 60 * time.Second
 )
+
+// ErrDownloadStalled reports that a media download received no data within the idle timeout.
+var ErrDownloadStalled = errors.New("dy: download stalled")
 
 var errBadCookies = errors.New("dy: corrupt cookies.json")
 
@@ -2518,13 +2523,57 @@ func (c *Client) Download(u, dst string) error {
 	return c.DownloadWithProgress(context.Background(), u, dst, nil)
 }
 
+func (c *Client) downloadIdle() time.Duration {
+	if c != nil && c.downloadIdleTimeout > 0 {
+		return c.downloadIdleTimeout
+	}
+	return defaultDownloadIdleTimeout
+}
+
 // DownloadWithProgress saves a media file to dst, calling onProgress as bytes
-// arrive and aborting cleanly if ctx is canceled.
+// arrive and aborting cleanly if ctx is canceled or the stream stalls.
 func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProgress func(DownloadProgress)) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	idleTimeout := c.downloadIdle()
+	reqCtx, cancelReq := context.WithCancelCause(ctx)
+	defer cancelReq(nil)
+
+	var (
+		stalled    atomic.Bool
+		bodyMu     sync.Mutex
+		activeBody io.Closer
+	)
+	closeActiveBody := func() {
+		bodyMu.Lock()
+		b := activeBody
+		bodyMu.Unlock()
+		if b != nil {
+			_ = b.Close()
+		}
+	}
+	timer := time.AfterFunc(idleTimeout, func() {
+		stalled.Store(true)
+		cancelReq(ErrDownloadStalled)
+		closeActiveBody()
+	})
+	defer timer.Stop()
+
+	mapErr := func(e error) error {
+		if e == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if stalled.Load() || errors.Is(context.Cause(reqCtx), ErrDownloadStalled) {
+			return ErrDownloadStalled
+		}
+		return e
+	}
+
+	req, err := http.NewRequestWithContext(reqCtx, "GET", u, nil)
 	if err != nil {
 		return err
 	}
@@ -2534,21 +2583,33 @@ func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProg
 	if c.http != nil {
 		tr = c.http.Transport
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Minute, Transport: tr}).Do(req)
+	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
-		return err
+		return mapErr(err)
 	}
 	defer resp.Body.Close()
+
+	bodyMu.Lock()
+	activeBody = resp.Body
+	alreadyStalled := stalled.Load()
+	bodyMu.Unlock()
+	if alreadyStalled {
+		return mapErr(ErrDownloadStalled)
+	}
+	timer.Reset(idleTimeout)
+
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("dy: download %s", resp.Status)
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	f, err := os.Create(dst + ".part")
+	f, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".*.part")
 	if err != nil {
 		return err
 	}
+	tmpPath := f.Name()
 	total := resp.ContentLength
 	var downloaded int64
 	lastReport := time.Time{}
@@ -2560,6 +2621,7 @@ func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProg
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			timer.Reset(idleTimeout)
 			nw, werr := f.Write(buf[:n])
 			downloaded += int64(nw)
 			if werr != nil {
@@ -2582,13 +2644,18 @@ func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProg
 			break
 		}
 	}
+	timer.Stop()
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil {
-		os.Remove(dst + ".part")
-		return err
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
 	}
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return mapErr(err)
+	}
+	_ = os.Chmod(tmpPath, 0o644)
 	if onProgress != nil {
 		finalTotal := total
 		if finalTotal < 0 {
@@ -2596,5 +2663,9 @@ func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProg
 		}
 		onProgress(DownloadProgress{Downloaded: downloaded, Total: finalTotal})
 	}
-	return os.Rename(dst+".part", dst)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
