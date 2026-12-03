@@ -505,6 +505,8 @@ func (a *app) topRight(c *ui.Context) {
 					a.biliOpenLogin()
 				}
 			}
+		} else if a.mode == modeNetease && a.netease != nil {
+			a.neteaseAccountCapsule(c, nameW)
 		}
 		ui.Box(c.Key("settings-wrap")).Children(func() {
 			if iconButton(c.Key("settings"), iconSettings, 16, onOff(a.settingsOpen, pal.strong, pal.muted), "设置").Clicked() {

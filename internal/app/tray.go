@@ -234,6 +234,8 @@ func (a *app) pausePlayback() {
 		if lp := a.bili.live; !lp.paused {
 			a.biliToggleLivePlay()
 		}
+	case a.neteasePlaying():
+		a.neteaseTogglePlay()
 	}
 }
 
@@ -282,6 +284,11 @@ func (a *app) closeIdleHTTPConnections() {
 	}
 	if a.bili != nil && a.bili.svc != nil {
 		if ic, ok := a.bili.svc.(idleCloser); ok {
+			ic.CloseIdleConnections()
+		}
+	}
+	if a.netease != nil && a.netease.svc != nil {
+		if ic, ok := a.netease.svc.(idleCloser); ok {
 			ic.CloseIdleConnections()
 		}
 	}
@@ -342,6 +349,7 @@ func (a *app) hibernateForTray() {
 		_ = a.hg.hist.Flush()
 	}
 	a.biliSuspend()
+	a.neteaseHibernate()
 
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
@@ -373,6 +381,9 @@ func (a *app) hibernateForTray() {
 	}
 	if a.bili != nil {
 		a.bili.img.clear()
+	}
+	if a.netease != nil && a.netease.img != nil {
+		a.netease.img.clear()
 	}
 	a.clearDanmakuCanvases()
 	clear(a.dmBadges)
@@ -493,6 +504,8 @@ func (a *app) resumeFromTray() {
 		if a.bili != nil {
 			a.biliEnsureActiveLoaded()
 		}
+	case modeNetease:
+		a.neteaseEnsureActiveLoaded()
 	default:
 		if len(a.pages) > 0 {
 			a.fill()

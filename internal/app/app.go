@@ -26,6 +26,7 @@ import (
 	"douyin/internal/hg"
 	"douyin/internal/hub"
 	"douyin/internal/media"
+	"douyin/internal/netease"
 )
 
 // slot holds a feed entry, its playback state, and its player while visible.
@@ -441,6 +442,9 @@ type app struct {
 	brandMenuOpen bool
 	hg            *hgApp
 	bili          *biliApp
+	netease       *neteaseApp
+
+	neteaseQuality netease.Quality
 
 	subSize              float32 // 字幕大小, a scale of subSizes; 0 for 标准
 	hgDirect             bool
@@ -460,6 +464,8 @@ type app struct {
 	openHGStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	newBiliService       func(bili.Config) bili.Service // test hook for lazy Bilibili service creation
 	openBiliStream       func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
+	newNeteaseService    func(netease.Config) netease.Service // test hook for lazy NetEase service creation
+	openNeteaseTrack     func(ctx context.Context, rawURL string, opts media.StreamOptions) (neteaseAudioPlayer, error)
 	openExternalURL      func(rawURL string) error // test hook for external browser launches
 
 	web       web  // the app's Douyin page, which logs in and writes (web.go)
@@ -918,6 +924,7 @@ func (a *app) setVolume(v float64, muted bool) {
 	}
 	a.hgApplyVolume(g, muted)
 	a.biliApplyVolume(g, muted)
+	a.neteaseApplyVolume(g, muted)
 }
 
 // setLoudnessNorm turns 音量均衡 on or off for every stream, open or not.
@@ -1728,6 +1735,12 @@ func (a *app) escape() {
 			}
 		}
 		a.biliPop()
+		return
+	}
+	if a.mode == modeNetease {
+		if a.neteaseHandleEscape() {
+			return
+		}
 		return
 	}
 	if a.dmSettingsOpen {
@@ -2720,6 +2733,8 @@ func (a *app) syncAwake() {
 	case (a.biliLivePlaying() || a.biliHasLiveInPip()) && a.bili.live != nil:
 		vp := a.bili.live.pl.vp
 		on, display = vp != nil && vp.Playing(), true
+	case a.neteasePlaying():
+		on, display = true, false
 	}
 	if on == (a.awake != nil) && (!on || display == a.awakeDisplay) {
 		return
@@ -3129,6 +3144,7 @@ func Run() error {
 			}
 			a.hgClose()
 			a.biliClose()
+			a.neteaseClose()
 			a.keepWatched()
 			if a.hub != nil {
 				_ = a.hub.Flush()
@@ -3158,6 +3174,9 @@ func Run() error {
 		case modeBili:
 			a.ensureBili()
 			a.biliEnsureActiveLoaded()
+		case modeNetease:
+			a.ensureNetease()
+			a.neteaseEnsureActiveLoaded()
 		default:
 			a.startDouyinServices()
 		}

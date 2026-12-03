@@ -737,6 +737,10 @@ func (a *app) seekBy() func(d time.Duration) {
 		if a.biliPlaying() {
 			return a.biliSeekRelative
 		}
+	case modeNetease:
+		if a.neteaseHasTrack() {
+			return a.neteaseSeekRelative
+		}
 	}
 	return nil
 }
@@ -764,6 +768,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	case a.hgPlaying() && a.hg.player != nil:
 		scope = scopeHG
 	case a.biliPlaying() || a.biliLivePlaying():
+	case a.mode == modeNetease && a.neteaseHasTrack():
 	case s != nil:
 		scope = scopeDouyin
 	default:
@@ -831,6 +836,8 @@ func (a *app) playPause(blocked, shortVideoBlocked bool) func() {
 		return a.biliTogglePlay
 	case a.biliLivePlaying():
 		return a.biliToggleLivePlay
+	case a.mode == modeNetease && a.neteaseHasTrack():
+		return a.neteaseTogglePlay
 	}
 	return nil
 }

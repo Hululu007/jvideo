@@ -20,8 +20,11 @@ type Music struct {
 	done       chan struct{}
 	closeOnce  sync.Once
 
-	mu  sync.Mutex
-	err error
+	mu    sync.Mutex
+	loop  bool
+	ended bool
+	onEnd func()
+	err   error
 }
 
 // musicReadyWait bounds how long OpenMusic waits for AVPlayer to read the
@@ -40,7 +43,7 @@ func OpenMusic(ctx context.Context, url string, opts StreamOptions, start, end t
 	if end <= start {
 		end = 0
 	}
-	m := &Music{l: l, start: max(0, start), end: end, stop: make(chan struct{}), done: make(chan struct{})}
+	m := &Music{l: l, start: max(0, start), end: end, loop: true, stop: make(chan struct{}), done: make(chan struct{})}
 	wait, cancel := context.WithTimeout(ctx, musicReadyWait)
 	defer cancel()
 	if err := l.waitAudio(wait); err != nil {
@@ -117,25 +120,96 @@ func (m *Music) run() {
 				return
 			default:
 			}
-			m.l.Seek(m.start)
+			m.mu.Lock()
+			loop := m.loop
+			cb := m.onEnd
+			wasEnded := m.ended
+			if !loop {
+				m.ended = true
+			}
+			m.mu.Unlock()
+			if loop {
+				m.l.Seek(m.start)
+			} else {
+				m.l.Pause()
+				if !wasEnded && cb != nil {
+					go cb()
+				}
+			}
 		case err != nil:
 			m.mu.Lock()
 			m.err = err
 			m.mu.Unlock()
 			return
 		case m.end > 0 && m.Playing() && !m.l.Seeking() && m.l.Position() >= m.end:
-			m.l.Seek(m.start)
+			m.mu.Lock()
+			loop := m.loop
+			cb := m.onEnd
+			wasEnded := m.ended
+			if !loop {
+				m.ended = true
+			}
+			m.mu.Unlock()
+			if loop {
+				m.l.Seek(m.start)
+			} else {
+				m.l.Pause()
+				if !wasEnded && cb != nil {
+					go cb()
+				}
+			}
 		}
 	}
 }
 
-func (m *Music) Play()                   { m.l.Play() }
+func (m *Music) Play() {
+	m.mu.Lock()
+	m.ended = false
+	m.mu.Unlock()
+	m.l.Play()
+}
 func (m *Music) Pause()                  { m.l.Pause() }
 func (m *Music) SetMuted(muted bool)     { m.l.SetMuted(muted) }
 func (m *Music) SetVolume(v float64)     { m.l.SetVolume(v) }
 func (m *Music) SetLoudnessNorm(on bool) { m.l.SetLoudnessNorm(on) }
 func (m *Music) Position() time.Duration { return m.l.Position() }
 func (m *Music) Duration() time.Duration { return m.l.Duration() }
+
+// Seek moves playback to at, clamping to [0, Duration].
+func (m *Music) Seek(at time.Duration) {
+	if at < 0 {
+		at = 0
+	}
+	if dur := m.l.Duration(); dur > 0 && at > dur {
+		at = dur
+	}
+	m.mu.Lock()
+	m.ended = false
+	m.mu.Unlock()
+	m.l.Seek(at)
+}
+
+// SetLoop controls whether the track repeats automatically at its end.
+func (m *Music) SetLoop(loop bool) {
+	m.mu.Lock()
+	m.loop = loop
+	m.mu.Unlock()
+}
+
+// OnEnd registers a callback invoked on a separate goroutine when non-looping
+// playback reaches the end of the track.
+func (m *Music) OnEnd(fn func()) {
+	m.mu.Lock()
+	m.onEnd = fn
+	m.mu.Unlock()
+}
+
+// Ended reports whether a non-looping track has played to its end.
+func (m *Music) Ended() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ended
+}
 
 // Playing reports whether the music plays, not paused or closed.
 func (m *Music) Playing() bool {

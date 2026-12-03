@@ -19,6 +19,8 @@ func (a *app) hubEnsure(src hub.Source) {
 		a.ensureHG()
 	case hub.Bili:
 		a.ensureBili()
+	case hub.Netease:
+		a.ensureNetease()
 	}
 }
 
@@ -34,6 +36,9 @@ func (a *app) hubProviders() []hub.Provider {
 	}
 	if a.bili != nil && a.bili.svc != nil {
 		ps = append(ps, biliHubProvider{a: a, b: a.bili})
+	}
+	if a.netease != nil && a.netease.svc != nil {
+		ps = append(ps, neteaseHubProvider{a: a, n: a.netease})
 	}
 	return ps
 }
@@ -234,6 +239,40 @@ func (p biliHubProvider) Search(ctx context.Context, q string) ([]hub.Item, erro
 			Author:   v.Owner.Name,
 			Cover:    v.Cover,
 			Duration: v.Duration,
+		})
+	}
+	return out, nil
+}
+
+type neteaseHubProvider struct {
+	a *app
+	n *neteaseApp
+}
+
+func (p neteaseHubProvider) Source() hub.Source { return hub.Netease }
+
+func (p neteaseHubProvider) Recent(context.Context) ([]hub.Item, error) {
+	// Local hub history records played NetEase tracks automatically.
+	return nil, nil
+}
+
+func (p neteaseHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error) {
+	songs, _, err := p.n.svc.SearchSongs(ctx, q, 0, 10)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]hub.Item, 0, len(songs))
+	for _, s := range songs {
+		if s.ID <= 0 {
+			continue
+		}
+		out = append(out, hub.Item{
+			Source:   hub.Netease,
+			ID:       strconv.FormatInt(s.ID, 10),
+			Title:    s.Name,
+			Author:   s.ArtistText(),
+			Cover:    s.CoverURL,
+			Duration: s.Duration,
 		})
 	}
 	return out, nil

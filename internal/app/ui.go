@@ -92,6 +92,8 @@ func (a *app) view(c *ui.Context) {
 		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.brandMenuOpen || a.hgModalOpen() || a.picViewer.open
 	case modeBili:
 		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.pipOn || a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.brandMenuOpen || a.biliModalOpen() || a.picViewer.open
+	case modeNetease:
+		a.mainVideo.off = true
 	default:
 		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.dialogOpen || a.closePromptOpen || a.loginOpen && a.login.verify && a.web.v != nil
 	}
@@ -116,8 +118,9 @@ func (a *app) view(c *ui.Context) {
 	biliPlayerInputFocused := a.mode == modeBili && a.bili != nil &&
 		((a.bili.player != nil && (c.Focused(a.bili.player.dmInputBox) || c.Focused(a.bili.player.cmInputBox))) ||
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
-	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.hubUI.open
-	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+	neteaseSearchFocused := a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox)
+	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open
+	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.dialogOpen && !liveInputFocused && !commentInputFocused {
 		letters := !modalOpen && !textFocused
 		onArrow(c, ui.KeyDown, letters, func() { a.step(1) })
@@ -130,6 +133,10 @@ func (a *app) view(c *ui.Context) {
 	if a.biliPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.biliStepPart(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.biliStepPart(-1) })
+	}
+	if a.mode == modeNetease && a.neteaseHasTrack() && !modalOpen && !textFocused {
+		onArrow(c, ui.KeyDown, false, func() { a.neteaseStepTrack(1) })
+		onArrow(c, ui.KeyUp, false, func() { a.neteaseStepTrack(-1) })
 	}
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
 	c.OnShortcut(0, ui.KeyBack, a.escape) // a mouse's back button
@@ -165,6 +172,10 @@ func (a *app) view(c *ui.Context) {
 		}
 		if a.mode == modeBili {
 			a.biliView(c)
+			return
+		}
+		if a.mode == modeNetease {
+			a.neteaseView(c)
 			return
 		}
 		if chat := a.liveChat; chat != nil && chat.view != nil {
@@ -234,6 +245,9 @@ func (a *app) view(c *ui.Context) {
 	if a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox) {
 		a.biliSearchList(c)
 	}
+	if a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox) {
+		a.neteaseSearchList(c)
+	}
 	a.brandMenu(c, a.brandMenuLeft())
 	a.settingsDialog(c)
 	a.closePromptDialog(c)
@@ -255,6 +269,10 @@ func (a *app) view(c *ui.Context) {
 		a.biliLoginDialog(c)
 		a.biliAccountDialog(c)
 		a.biliFavDialog(c)
+	}
+	if a.mode == modeNetease {
+		a.neteaseLoginDialog(c)
+		a.neteaseAccountDialog(c)
 	}
 		a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
 		a.indicatorElsewhere(c)

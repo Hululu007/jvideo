@@ -160,3 +160,40 @@ func TestMusicRefusedFails(t *testing.T) {
 		t.Fatalf("failed after %v", took)
 	}
 }
+
+// Non-looping music fires OnEnd once at EOF, marks Ended, and supports Seek.
+func TestMusicSeekAndOnEnd(t *testing.T) {
+	dir := t.TempDir()
+	writeToneWAV(t, filepath.Join(dir, "tone.wav"), 1.2)
+	srv := musicServer(t, dir)
+
+	m, err := OpenMusic(t.Context(), srv.URL+"/tone.wav", musicOpts, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	ended := make(chan struct{}, 2)
+	m.SetLoop(false)
+	m.OnEnd(func() { ended <- struct{}{} })
+	m.SetMuted(true)
+	m.Seek(700 * time.Millisecond)
+	m.Play()
+
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatalf("OnEnd did not fire; pos=%v dur=%v playing=%v ended=%v", m.Position(), m.Duration(), m.Playing(), m.Ended())
+	}
+	if !m.Ended() {
+		t.Fatal("Ended() = false after OnEnd")
+	}
+	if m.Playing() {
+		t.Fatal("Playing() = true after non-looping end")
+	}
+	// Seeking clears Ended and allows replay.
+	m.Seek(200 * time.Millisecond)
+	if m.Ended() {
+		t.Fatal("Ended() = true after Seek")
+	}
+}

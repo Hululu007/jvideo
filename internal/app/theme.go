@@ -111,6 +111,7 @@ var (
 	douyinAccent  = ui.Hex("#fe2c55")
 	hongguoAccent = ui.Hex("#ff4d3d")
 	biliAccent    = ui.Hex("#fb7299")
+	neteaseAccent = ui.Hex("#ec4141")
 )
 
 // paletteFor returns the window palette for the given appearance and app mode
@@ -124,6 +125,8 @@ func paletteFor(dark bool, mode appMode) palette {
 		p.accent = hongguoAccent
 	case modeBili:
 		p.accent = biliAccent
+	case modeNetease:
+		p.accent = neteaseAccent
 	default:
 		p.accent = douyinAccent
 	}
