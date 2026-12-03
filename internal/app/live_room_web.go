@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/wv2"
 	"github.com/egoist/mygo"
 )
 
@@ -75,6 +76,7 @@ func (a *app) readGuestLiveRoom(ctx context.Context, chat *liveRoomView) {
 			return
 		}
 		if err == nil {
+			wv2.PrepareRuntime()
 			chat.view, err = a.win.NewWebView(mygo.WebViewOptions{URL: liveRoomURL(chat.room.WebRID), Page: mygo.PageOptions{
 				Untrusted: true, Session: mygo.NewEphemeralSession(), UserAgentSuffix: safariUA,
 				ContentRules: []*mygo.ContentRules{rules}, PreloadScript: liveBridge,
@@ -128,6 +130,7 @@ func (a *app) liveWritePage(ctx context.Context, chat *liveRoomView, gifts bool)
 			return
 		}
 		if chat.view == nil {
+			wv2.PrepareRuntime()
 			chat.view, err = a.win.NewWebView(mygo.WebViewOptions{URL: liveRoomURL(chat.room.WebRID), Page: mygo.PageOptions{
 				Untrusted: true, UserAgentSuffix: safariUA, ContentRules: []*mygo.ContentRules{rules},
 			}})

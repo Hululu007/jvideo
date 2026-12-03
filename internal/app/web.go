@@ -16,7 +16,10 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
+	"douyin/internal/wv2"
 )
+
+var installWebView2Fn = wv2.InstallRuntime
 
 // web is the app's Douyin page (dy.Web), in WebKit: the user logs in there
 // by scanning its code, and writes go from it, signed and bound to this
@@ -30,8 +33,9 @@ import (
 type web struct {
 	a        *app
 	v        *mygo.WebView
-	signOnly bool // loaded signPage rather than a full Douyin page
-	layout   bool // laid out under the app, for a script that finds things by their place
+	openFn   func(url string) error // test hook overriding NewWebView/LoadURL
+	signOnly bool                   // loaded signPage rather than a full Douyin page
+	layout   bool                   // laid out under the app, for a script that finds things by their place
 	idle     *time.Timer
 	idleGen  int
 	busy     int // scripts or navigation still using the page
@@ -74,6 +78,9 @@ func (w *web) open(url string) error {
 		return errors.New("窗口已关闭")
 	}
 	defer w.touch()
+	if w.openFn != nil {
+		return w.openFn(url)
+	}
 	if w.v != nil {
 		if url != "" {
 			w.signOnly = false
@@ -84,6 +91,7 @@ func (w *web) open(url string) error {
 	if w.a.win == nil {
 		return errors.New("窗口还没打开")
 	}
+	wv2.PrepareRuntime()
 	v, err := w.a.win.NewWebView(mygo.WebViewOptions{URL: url, Page: mygo.PageOptions{UserAgentSuffix: safariUA}})
 	if err != nil {
 		return err
@@ -342,6 +350,7 @@ func wholeRead(list func() ([]mygo.Cookie, error), mark func() error) ([]mygo.Co
 // siteCookies are the store's cookies of site and its subdomains, from a
 // whole read.
 func siteCookies(site string) ([]mygo.Cookie, error) {
+	wv2.PrepareRuntime()
 	var mark func() error
 	if runtime.GOOS == "darwin" {
 		mark = func() error { return mygo.Cookies.Set(readMark) }
@@ -429,7 +438,7 @@ func (a *app) startLogin() {
 			err = a.c.Logout() // cookies.json from elsewhere: no login of this device
 		}
 		a.post(func() {
-			if err != nil {
+			if err != nil && !wv2.IsRuntimeError(err) {
 				a.toast = "登录状态没读到：" + err.Error()
 			}
 			switch action {
@@ -453,14 +462,21 @@ func (a *app) startLogin() {
 // login is Douyin's login while it shows: its code, which the page under
 // the app makes and renews, drawn natively, and how the scan goes.
 type login struct {
-	src    string     // the code's data URL, as the page shows it
-	qr     *ui.Bitmap // the code, drawn
-	status string     // what the scan is at, for the panel
-	qrSlow bool
-	verify bool     // Douyin asks more than the scan: its page shows instead
-	hint   string   // over the page, instead of the usual line: its captcha does not load
-	stop   func()   // ends what waits for the verification (verify), if any
-	retry  []func() // what runs once Douyin's verification is passed
+	src               string     // the code's data URL, as the page shows it
+	qr                *ui.Bitmap // the code, drawn
+	status            string     // what the scan is at, for the panel
+	qrSlow            bool
+	verify            bool     // Douyin asks more than the scan: its page shows instead
+	hint              string   // over the page, instead of the usual line: its captcha does not load
+	stop              func()   // ends what waits for the verification (verify) or WebView2 install, if any
+	retry             []func() // what runs once Douyin's verification is passed
+	webviewMissing    bool     // Windows WebView2 Runtime is missing or incomplete
+	webviewErr        string   // original runtime error detail
+	webviewVerifyPath string   // non-empty when triggered from verify()
+	webviewInstalling bool
+	webviewProgress   float64
+	webviewStatus     string
+	webviewInstallErr string
 }
 
 // captchaLoadTimeout is how long a captcha may stay hidden before the panel
@@ -617,6 +633,10 @@ func (a *app) openLogin() {
 		return
 	}
 	if err := a.web.open(douyinHome); err != nil {
+		if wv2.IsRuntimeError(err) {
+			a.openWebView2Recovery(err, "", nil)
+			return
+		}
 		a.toast = "登录页打不开：" + err.Error()
 		return
 	}
@@ -631,6 +651,10 @@ func (a *app) reloadLogin() {
 		return
 	}
 	if err := a.web.open(douyinHome); err != nil {
+		if wv2.IsRuntimeError(err) {
+			a.openWebView2Recovery(err, "", nil)
+			return
+		}
 		a.toast = "登录页打不开：" + err.Error()
 		return
 	}
@@ -638,6 +662,112 @@ func (a *app) reloadLogin() {
 	a.login = login{status: "二维码载入中…"}
 	a.loginGen++
 	a.pollLogin(a.loginGen)
+}
+
+func (a *app) openWebView2Recovery(err error, verifyPath string, verifyRetry func()) {
+	var retries []func()
+	if verifyRetry != nil {
+		retries = []func(){verifyRetry}
+	}
+	a.loginOpen, a.web.layout = true, false
+	a.loginGen++
+	a.login = login{
+		webviewMissing:    true,
+		webviewErr:        err.Error(),
+		webviewVerifyPath: verifyPath,
+		retry:             retries,
+	}
+}
+
+func (a *app) startWebView2Install() {
+	if !a.loginOpen || !a.login.webviewMissing || a.login.webviewInstalling {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	a.login.webviewInstalling = true
+	a.login.webviewProgress = 0
+	a.login.webviewStatus = "正在准备下载微软 Edge WebView2 运行时…"
+	a.login.webviewInstallErr = ""
+	a.login.stop = cancel
+	gen := a.loginGen
+	go func() {
+		defer cancel()
+		err := installWebView2Fn(ctx, func(stage string, frac float64) {
+			a.post(func() {
+				if !a.loginOpen || a.loginGen != gen || !a.login.webviewMissing {
+					return
+				}
+				a.login.webviewStatus = stage
+				a.login.webviewProgress = frac
+			})
+		})
+		a.post(func() {
+			if !a.loginOpen || a.loginGen != gen || !a.login.webviewMissing {
+				return
+			}
+			a.login.webviewInstalling = false
+			a.login.stop = nil
+			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					a.login.webviewStatus = ""
+					return
+				}
+				a.login.webviewInstallErr = err.Error()
+				return
+			}
+			a.retryAfterWebView2(gen, true)
+		})
+	}()
+}
+
+func (a *app) retryAfterWebView2(gen int, fromInstall bool) {
+	if !a.loginOpen || a.loginGen != gen || !a.login.webviewMissing || a.login.webviewInstalling {
+		return
+	}
+	verifyPath := a.login.webviewVerifyPath
+	retries := a.login.retry
+	a.loginOpen = false
+	a.login = login{}
+	if verifyPath != "" {
+		var merged func()
+		if len(retries) > 0 {
+			merged = func() {
+				for _, fn := range retries {
+					if fn != nil {
+						fn()
+					}
+				}
+			}
+		}
+		a.verify(verifyPath, merged)
+	} else {
+		a.openLogin()
+	}
+	if a.loginOpen && a.login.webviewMissing {
+		if fromInstall {
+			a.login.webviewInstallErr = "安装程序已结束，但仍未检测到 WebView2 运行时；请确认已完成安装，或点击「浏览器下载」手动安装。"
+		} else {
+			a.login.webviewInstallErr = "仍未检测到 WebView2 运行时，请先点击「一键安装」或通过浏览器下载安装后再重试。"
+		}
+	}
+}
+
+func (a *app) openWebView2DownloadPage() {
+	openFn := a.openExternalURL
+	if openFn == nil {
+		openFn = mygo.Shell.OpenExternal
+	}
+	if err := openFn(wv2.DownloadURL); err != nil {
+		a.toast = "打不开浏览器：" + err.Error()
+	}
+}
+
+func (a *app) copyWebView2DownloadURL() {
+	if err := copyText(wv2.DownloadURL); err != nil {
+		a.toast = "复制失败：" + err.Error()
+		return
+	}
+	a.toast = "已复制 WebView2 下载链接"
 }
 
 func (a *app) pollLogin(gen int) {
@@ -835,7 +965,112 @@ func (a *app) loginPanel(c *ui.Context) {
 	ui.DialogBase(c.Key("login"), &a.loginOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.55))
 		panel.Radius(16).Clip().Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 10, 30, -6, pal.cardShadow).Label("扫码登录抖音")
+			Shadow(0, 10, 30, -6, pal.cardShadow).Label(onOff(l.webviewMissing, "缺少 WebView2 运行时", "扫码登录抖音"))
+		if l.webviewMissing {
+			panel.Width(460).Padding(18, 20, 20, 20).Gap(12)
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(9, 9).Radius(5).Background(pal.accent)
+				title := "需要安装 WebView2 运行时"
+				if strings.Contains(strings.ToLower(l.webviewErr), "incomplete") {
+					title = "需要修复 WebView2 运行时"
+				}
+				ui.Text(c, title).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+				if iconButton(c.Key("close-wv2"), iconClose, 16, pal.muted, "关闭").Clicked() {
+					a.loginOpen = false
+				}
+			})
+			actionName := "登录抖音"
+			if l.webviewVerifyPath != "" {
+				actionName = "完成抖音安全验证"
+			}
+			ui.Text(c, actionName+"需要系统组件 Microsoft Edge WebView2 Runtime，当前电脑未检测到可用运行时。").
+				FontSize(13).TextColor(pal.text)
+			ui.Column(c).Gap(6).Padding(10, 12).Radius(10).Background(pal.hover).Children(func() {
+				ui.Text(c, "点击「一键安装」会自动下载并运行微软官方安装程序（约 2 MB），完成后将自动返回登录页面，无需重启 Jvideo。").
+					FontSize(12).TextColor(pal.muted)
+			})
+			if l.webviewInstalling {
+				ui.Column(c).Gap(6).Children(func() {
+					ui.Row(c).AlignItems(ui.Center).Children(func() {
+						status := l.webviewStatus
+						if status == "" {
+							status = "正在下载微软 Edge WebView2 安装程序…"
+						}
+						right := ""
+						if l.webviewProgress > 0 && l.webviewProgress < 1 {
+							right = percent(l.webviewProgress)
+						}
+						ui.Text(c, status).FontSize(12).TextColor(pal.muted).Grow(1)
+						if right != "" {
+							ui.Text(c, right).FontSize(12).FontWeight(600).TextColor(pal.strong)
+						}
+					})
+					const trackW = float32(420)
+					fillW := max(float32(0), min(trackW, trackW*float32(l.webviewProgress)))
+					ui.Box(c).Width(trackW).Height(6).Radius(3).Clip().Background(pal.hover).Children(func() {
+						if fillW > 0 {
+							ui.Box(c).Width(fillW).Height(6).Radius(3).Background(pal.accent)
+						}
+					})
+				})
+			} else if l.webviewInstallErr != "" {
+				ui.Text(c, l.webviewInstallErr).FontSize(12).TextColor(pal.accent).MaxLines(3)
+			}
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
+				if !l.webviewInstalling {
+					browserBtn := ui.ButtonBase(c.Key("wv2-browser")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label("浏览器下载")
+					browserBtn.Background(onOff(browserBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
+						ui.Text(c, "浏览器下载").FontSize(12.5).TextColor(pal.muted)
+					})
+					if browserBtn.Clicked() {
+						a.openWebView2DownloadPage()
+					}
+					copyBtn := ui.ButtonBase(c.Key("wv2-copy")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label("复制链接")
+					copyBtn.Background(onOff(copyBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
+						ui.Text(c, "复制链接").FontSize(12.5).TextColor(pal.muted)
+					})
+					if copyBtn.Clicked() {
+						a.copyWebView2DownloadURL()
+					}
+				}
+				ui.Box(c).Grow(1)
+				if l.webviewInstalling {
+					cancelBtn := ui.ButtonBase(c.Key("wv2-cancel")).Height(32).PaddingX(12).Radius(8).Center().FocusRing(false).Label("取消")
+					cancelBtn.Background(onOff(cancelBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
+						ui.Text(c, "取消").FontSize(13).TextColor(pal.muted)
+					})
+					if cancelBtn.Clicked() && l.stop != nil {
+						l.stop()
+					}
+				} else {
+					retryBtn := ui.ButtonBase(c.Key("wv2-retry")).Height(32).PaddingX(12).Radius(8).Center().FocusRing(false).Label("已安装，重试")
+					retryBtn.Background(onOff(retryBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
+						ui.Text(c, "已安装，重试").FontSize(13).TextColor(pal.text)
+					})
+					if retryBtn.Clicked() {
+						a.retryAfterWebView2(a.loginGen, false)
+					}
+				}
+				primaryLabel := "一键安装"
+				switch {
+				case l.webviewInstalling && l.webviewProgress < 1:
+					primaryLabel = "下载中…"
+				case l.webviewInstalling:
+					primaryLabel = "安装中…"
+				case l.webviewInstallErr != "":
+					primaryLabel = "重新安装"
+				}
+				primary := ui.ButtonBase(c.Key("wv2-install")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).
+					Label(primaryLabel).Disabled(l.webviewInstalling)
+				primary.Background(onOff(l.webviewInstalling, pal.hover, onOff(primary.Hovered(), pal.accent.Alpha(0.9), pal.accent))).Children(func() {
+					ui.Text(c, primaryLabel).FontSize(13).FontWeight(600).TextColor(onOff(l.webviewInstalling, pal.faint, white))
+				})
+				if primary.Clicked() {
+					a.startWebView2Install()
+				}
+			})
+			return
+		}
 		if verify {
 			w, h := c.Size()
 			panel.Width(min(960, w-48)).Height(min(660, h-48))
@@ -886,8 +1121,8 @@ func (a *app) loginPanel(c *ui.Context) {
 		})
 	})
 	if wasOpen && !a.loginOpen {
-		verifying := a.login.stop != nil
-		if verifying {
+		verifying := a.login.verify && a.login.stop != nil
+		if a.login.stop != nil {
 			a.login.stop()
 		}
 		a.loginGen++
@@ -915,11 +1150,20 @@ func (a *app) verify(path string, retry func()) {
 	if a.loginOpen {
 		if a.login.verify && a.login.stop != nil { // one verification open already: runs this too once passed
 			a.login.retry = append(a.login.retry, retry)
+		} else if a.login.webviewMissing && retry != nil {
+			if a.login.webviewVerifyPath == "" {
+				a.login.webviewVerifyPath = path
+			}
+			a.login.retry = append(a.login.retry, retry)
 		}
 		return
 	}
 	wasFull := a.web.v != nil && !a.web.signOnly
 	if err := a.web.open(douyinHome); err != nil {
+		if wv2.IsRuntimeError(err) {
+			a.openWebView2Recovery(err, path, retry)
+			return
+		}
 		a.toast = "验证页打不开：" + err.Error()
 		return
 	}

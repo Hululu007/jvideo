@@ -109,6 +109,10 @@ func FormatBytes(n uint64) string {
 	}
 }
 
+type webView2Ensurer interface {
+	EnsureWebView2Runtime(ctx context.Context, report func(detail string)) error
+}
+
 // Install extracts bundle into opts.InstallDir, writes Uninstall.exe, creates
 // shortcuts, and registers the app in Windows Settings > Apps.
 func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOptions, report func(Progress)) (string, error) {
@@ -264,6 +268,15 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 		return dir, fmt.Errorf("写入卸载信息失败：%w", err)
 	}
 	plat.RefreshShellIcons(refreshPaths...)
+
+	if ensurer, ok := plat.(webView2Ensurer); ok {
+		// Best-effort: install WebView2 Runtime if missing so Douyin login works
+		// out of the box. Non-fatal on offline machines; Jvideo also provides
+		// in-app recovery when logging in.
+		_ = ensurer.EnsureWebView2Runtime(ctx, func(detail string) {
+			emit(0.98, "正在配置 WebView2 运行时…", detail)
+		})
+	}
 
 	emit(1.0, "安装完成", dir)
 	return dir, nil
