@@ -47,6 +47,10 @@ func TestCloseActionSettingsAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
+	if err := tt.Click("播放"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	tvClickScrolled(t, a, tt, "关闭主窗口时行为")
 	tt.Frame()
 	if err := tt.Click("保留到后台"); err != nil {

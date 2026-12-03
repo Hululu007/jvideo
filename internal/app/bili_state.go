@@ -360,7 +360,7 @@ func (a *app) biliSelectRoot(root biliRootKind) {
 		return
 	}
 	if len(b.stack) > 0 {
-		if !a.pipOn {
+		if !a.pipOn && !a.biliTryAutoPip() {
 			a.biliStopPlayer()
 			a.biliStopLive()
 		}
@@ -405,7 +405,7 @@ func (a *app) biliOpenMineTab(tab int) {
 	}
 	sameTab := len(b.stack) == 0 && b.root == biliRootMine && b.mine.tab == tab
 	if len(b.stack) > 0 {
-		if !a.pipOn {
+		if !a.pipOn && !a.biliTryAutoPip() {
 			a.biliStopPlayer()
 			a.biliStopLive()
 		}
@@ -781,7 +781,7 @@ func (a *app) biliSearch(raw string) {
 	}
 
 	if top := b.top(); top != nil && (top.kind == biliPagePlayer || top.kind == biliPageLive) {
-		if !a.pipOn {
+		if !a.pipOn && !a.biliTryAutoPip() {
 			a.biliStopPlayer()
 			a.biliStopLive()
 		}
@@ -820,7 +820,7 @@ func (a *app) biliSearchWord(q string) {
 	if b == nil || strings.TrimSpace(q) == "" {
 		return
 	}
-	if !a.pipOn {
+	if !a.pipOn && !a.biliTryAutoPip() {
 		a.biliHidePlayer()
 		a.biliStopLive()
 	}
@@ -1015,13 +1015,41 @@ func (a *app) biliPop() {
 	top := b.stack[len(b.stack)-1]
 	if !a.pipOn {
 		if top.kind == biliPagePlayer {
-			a.biliStopPlayer()
+			if !a.biliTryAutoPip() {
+				a.biliStopPlayer()
+			}
 		} else if top.kind == biliPageLive {
-			a.biliStopLive()
+			if !a.biliTryAutoPip() {
+				a.biliStopLive()
+			}
 		}
 	}
 	b.stack = b.stack[:len(b.stack)-1]
+	a.biliMaybeDockAutoPip()
 	a.biliEnsureActiveLoaded()
+}
+
+// biliPopExit handles Escape in Bilibili mode: when pressed directly on a
+// watch or live page that is not in 小窗, it exits and stops playback instead
+// of popping up an automatic mini-window. On other pages (such as UP space or
+// search pushed over a video), it pops back normally and docks auto-PiP.
+func (a *app) biliPopExit() {
+	b := a.bili
+	if b == nil || len(b.stack) == 0 {
+		return
+	}
+	top := b.stack[len(b.stack)-1]
+	if !a.pipOn && (top.kind == biliPagePlayer || top.kind == biliPageLive) {
+		if top.kind == biliPagePlayer {
+			a.biliStopPlayer()
+		} else {
+			a.biliStopLive()
+		}
+		b.stack = b.stack[:len(b.stack)-1]
+		a.biliEnsureActiveLoaded()
+		return
+	}
+	a.biliPop()
 }
 
 func biliFirstNonEmpty(vals ...string) string {
