@@ -38,14 +38,16 @@ type settings struct {
 	SpeedStep      float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
 	Muted          bool     `json:"muted"`
 	AutoUpdate     bool     `json:"autoUpdate"`
-	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
+	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
+	StartPage      string   `json:"startPage,omitempty"` // "" (推荐), "picks", "follow", "friends", "live", "drama"
 	Mode           string   `json:"mode,omitempty"`
 	HGDirect      *bool   `json:"hgDirect,omitempty"`
 	HGSignerURL   string  `json:"hgSignerURL,omitempty"`
 	HGSignerToken string  `json:"hgSignerToken,omitempty"`
 	SubtitleSize  float32 `json:"subtitleSize,omitempty"` // 字幕大小, a scale of subSizes; 0 for 标准
 	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
-	CloseToTray   bool    `json:"closeToTray,omitempty"`  // 关闭窗口时缩到托盘 rather than quit
+	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
+	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
 	UIScale       float32 `json:"uiScale,omitempty"`      // 界面大小, one of uiScales; 0 for 100%
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
@@ -93,12 +95,14 @@ func (s settings) equal(other settings) bool {
 		s.Muted == other.Muted &&
 		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
+		s.StartPage == other.StartPage &&
 		s.Mode == other.Mode &&
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
 		s.SubtitleSize == other.SubtitleSize &&
 		s.SeeThrough == other.SeeThrough &&
+		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
 		s.UIScale == other.UIScale &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
@@ -144,7 +148,8 @@ func (a *app) loadSettings(file string) {
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
 	a.setDanmakuBlock(s.DanmakuBlock)
-	a.orbit.theme = s.Theme
+	a.theme = s.Theme
+	a.startPage = parseStartPage(s.StartPage)
 	a.mode = parseAppMode(s.Mode)
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
@@ -159,7 +164,14 @@ func (a *app) loadSettings(file string) {
 	a.bossKey = parseBossKey(s.BossKey)
 	a.subSize = s.SubtitleSize
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
-	a.closeToTray = s.CloseToTray
+	switch {
+	case strings.TrimSpace(s.CloseAction) != "":
+		a.setCloseAction(parseCloseAction(s.CloseAction))
+	case s.CloseToTray:
+		a.setCloseAction(closeActionTray)
+	default:
+		a.setCloseAction(closeActionAsk)
+	}
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
 	}
@@ -199,14 +211,16 @@ func (a *app) current() settings {
 		SpeedStep:      a.playSpeedStep(),
 		Muted:          a.muted,
 		AutoUpdate:     a.upd.auto,
-		Theme:          a.orbit.theme,
+		Theme:          a.theme,
+		StartPage:      a.startPage,
 		Mode:           a.mode.String(),
 		HGDirect:       &hgDirect,
 		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
 		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
 		SubtitleSize:   a.subSize,
 		SeeThrough:     a.seeThrough,
-		CloseToTray:    a.closeToTray,
+		CloseAction:    onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
+		CloseToTray:    a.closeAction == closeActionTray,
 		UIScale:        onOff(a.uiScale == 1, 0, a.uiScale),
 		KeyBindings:    a.keyOverrides,
 		BossKey:        bossKey,
@@ -236,6 +250,39 @@ func (a *app) saveSettings() {
 
 // qualityChoices are the settings dialog's definitions, Douyin's pick first.
 var qualityChoices = []string{"智能", "4K", "2K", "1080P", "720P", "540P"}
+
+type startPageSpec struct {
+	key   string
+	label string
+}
+
+// douyinStartPages lists the selectable opening pages for Douyin mode.
+// The empty key defaults to 推荐, which immediately plays the first video.
+var douyinStartPages = []startPageSpec{
+	{key: "", label: "推荐"},
+	{key: "picks", label: "精选"},
+	{key: "follow", label: "关注"},
+	{key: "friends", label: "朋友"},
+	{key: "live", label: "直播"},
+	{key: "drama", label: "短剧"},
+}
+
+func parseStartPage(s string) string {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "picks":
+		return "picks"
+	case "follow":
+		return "follow"
+	case "friends":
+		return "friends"
+	case "live":
+		return "live"
+	case "drama":
+		return "drama"
+	default:
+		return ""
+	}
+}
 
 // settingsPage is a page of the settings, which the dialog's side lists.
 type settingsPage int
@@ -441,6 +488,19 @@ func (a *app) settingsBody(c *ui.Context) {
 			q = "智能"
 		}
 		group("", func() {
+			row("启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", func() {
+				labels := make([]string, len(douyinStartPages))
+				label := douyinStartPages[0].label
+				for i, sp := range douyinStartPages {
+					labels[i] = sp.label
+					if sp.key == a.startPage {
+						label = sp.label
+					}
+				}
+				if ui.Select(c.Key("startPage"), &label, labels).Width(120).Label("启动默认页选择").Changed() {
+					a.startPage = douyinStartPages[slices.Index(labels, label)].key
+				}
+			})
 			row("连播", "播完自动下一个", func() { ui.Switch(c.Key("autoNext"), &a.autoNext).Label("连播开关") })
 			row("跳过直播", "推荐、关注等视频流自动跳过直播间（「直播」页不受影响）", func() {
 				on := a.skipLive
@@ -524,8 +584,11 @@ func (a *app) settingsBody(c *ui.Context) {
 					ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(a.seeThrough*100)))).FontSize(13).TextColor(pal.muted).Width(36)
 				})
 			})
-			row("关闭窗口时缩到托盘", "视频会先暂停；点托盘图标重新打开，右键托盘图标退出", func() {
-				ui.Switch(c.Key("closeToTray"), &a.closeToTray).Label("关闭窗口时缩到托盘")
+			row("关闭主窗口时", "保留到后台会释放播放器、网页内核与缓存，保持极低占用；点托盘图标恢复，右键退出", func() {
+				label := a.closeAction.label()
+				if ui.Select(c.Key("closeAction"), &label, closeActionLabels).Width(120).Label("关闭主窗口时行为").Changed() {
+					a.setCloseAction(closeActionForLabel(label))
+				}
 			})
 			bossKeyRow("老板键", "全局快捷键，按下立即暂停并隐藏到托盘，再按恢复")
 		})

@@ -145,26 +145,32 @@ func TestControls(t *testing.T) {
 	}
 }
 
-// Closing the window quits, unless 关闭窗口时缩到托盘 is on: then it pauses
-// the video and the app stays in the tray, though a quit still closes it.
+// Closing the window respects the configured close action (ask / tray / quit),
+// and an explicit quit always lets the window close.
 func TestCloseToTray(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
 	tt := newTester(a)
 	tt.Frame()
-	if a.paused || a.keepInTray() {
-		t.Fatalf("off: paused %v, kept", a.paused)
+	if a.paused || !a.onWindowCloseRequest() || !a.closePromptOpen {
+		t.Fatalf("ask default: paused=%v prompt=%v", a.paused, a.closePromptOpen)
 	}
-	a.closeToTray = true
-	if !a.keepInTray() || !a.paused {
-		t.Fatalf("on: not kept or still playing (paused %v)", a.paused)
+	a.closePromptOpen = false
+	a.setCloseAction(closeActionQuit)
+	if a.onWindowCloseRequest() {
+		t.Fatal("quit action was prevented")
 	}
-	if !a.keepInTray() || !a.paused {
-		t.Fatal("a second close played the paused video again")
+	a.setCloseAction(closeActionTray)
+	if !a.onWindowCloseRequest() || !a.paused || !a.inTray {
+		t.Fatalf("tray action: paused=%v inTray=%v", a.paused, a.inTray)
+	}
+	if !a.onWindowCloseRequest() || !a.paused || !a.inTray {
+		t.Fatal("a second close unpaused or left tray")
 	}
 	a.quitting = true
-	if a.keepInTray() {
+	if a.onWindowCloseRequest() {
 		t.Fatal("a quit was kept in the tray")
 	}
+	a.cancelTrayMemoryTrim()
 }
 
 // ⌘= and ⌘- step 界面大小 up and down, ⌘0 puts it back, and the view lays
@@ -1182,16 +1188,14 @@ func TestMine(t *testing.T) {
 	}
 }
 
-// Each root comes back as it was left: a video played from 引力场, a page
+// Each root comes back as it was left: a video played from 精选, a page
 // opened over 精选. Pressed with pages over it, a root shows itself.
 func TestRootsKeepWhatWasOpen(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, me: dy.User{ID: "me", Name: "我自己"}})
 	for i, s := range a.picks.list {
 		s.v.ID, s.v.Desc = fmt.Sprint("p", i), fmt.Sprint("精选视频", i)
 	}
-	a.home = &page{title: "引力场", grid: true}
-	a.orbit.source = orbitPicks
-	a.pages = []*page{a.home}
+	a.pages = []*page{a.picks}
 	a.mine = map[string]*page{}
 	for _, n := range mineTabs {
 		a.mine[n] = stub(n, 1)
@@ -1213,20 +1217,20 @@ func TestRootsKeepWhatWasOpen(t *testing.T) {
 		return ""
 	}
 
-	click("精选视频2")
+	a.play(a.picks, 2)
+	tt.Frame()
 	click("我的")
-	click("引力场")
+	click("精选")
 	if playing() != "p2" {
-		t.Fatalf("引力场 again: %q playing, %d pages", playing(), len(a.pages))
+		t.Fatalf("精选 again: %q playing, %d pages", playing(), len(a.pages))
 	}
 	tt.Key(0, ui.KeyEscape)
 	tt.Frame()
-	if a.cur() != a.home {
-		t.Fatal("Escape did not go back to 引力场")
+	if a.cur() != a.picks || a.picks.playing {
+		t.Fatal("Escape did not go back to 精选 grid")
 	}
 
 	author := stub("作者", 1)
-	a.root(a.picks) // 引力场's own 精选 pill would take the click
 	a.open(author)
 	click("我的")
 	click("精选")

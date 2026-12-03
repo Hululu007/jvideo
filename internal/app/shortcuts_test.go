@@ -290,16 +290,16 @@ func TestBossKeyConfigRecordingAndToggle(t *testing.T) {
 	}
 
 	// Triggering the registered global boss key pauses playback and hides; triggering again restores.
-	if a.paused || a.bossHidden {
-		t.Fatalf("initial state: paused=%v bossHidden=%v", a.paused, a.bossHidden)
+	if a.paused || a.inTray {
+		t.Fatalf("initial state: paused=%v inTray=%v", a.paused, a.inTray)
 	}
 	registered["Alt+`"]()
-	if !a.paused || !a.bossHidden {
-		t.Fatalf("after first boss key: paused=%v bossHidden=%v", a.paused, a.bossHidden)
+	if !a.paused || !a.inTray {
+		t.Fatalf("after first boss key: paused=%v inTray=%v", a.paused, a.inTray)
 	}
 	registered["Alt+`"]()
-	if !a.paused || a.bossHidden {
-		t.Fatalf("after second boss key: paused=%v bossHidden=%v (must stay paused on restore)", a.paused, a.bossHidden)
+	if !a.paused || a.inTray {
+		t.Fatalf("after second boss key: paused=%v inTray=%v (must stay paused on restore)", a.paused, a.inTray)
 	}
 
 	// Starting recording pauses active global registration; Escape restores it.

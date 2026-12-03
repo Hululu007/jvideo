@@ -3,24 +3,216 @@ package app
 import (
 	_ "embed"
 	"log"
+	"net/http"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"time"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/media"
 )
 
-// tray.png is logo.png at 32 pixels, the size a tray icon is drawn at.
+// tray.png is the Jvideo app icon at 32 pixels, the size a tray icon is drawn at.
 //
 //go:embed tray.png
 var trayPNG []byte
 
-// keepInTray decides what closing the main window does: with 关闭窗口时缩到
-// 托盘 on it pauses the video and keeps the app (true); off, or once a quit
-// is under way, the window closes and the app with it.
-func (a *app) keepInTray() bool {
-	if !a.closeToTray || a.quitting {
-		return false
+// closeAction determines what clicking the main window's close button does.
+type closeAction uint8
+
+const (
+	closeActionAsk closeAction = iota
+	closeActionTray
+	closeActionQuit
+)
+
+var closeActionLabels = []string{"每次询问", "保留到后台", "直接退出"}
+
+func (c closeAction) String() string {
+	switch c {
+	case closeActionTray:
+		return "tray"
+	case closeActionQuit:
+		return "quit"
+	default:
+		return "ask"
 	}
-	a.pausePlayback()
-	return true
+}
+
+func (c closeAction) label() string {
+	switch c {
+	case closeActionTray:
+		return "保留到后台"
+	case closeActionQuit:
+		return "直接退出"
+	default:
+		return "每次询问"
+	}
+}
+
+func parseCloseAction(s string) closeAction {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "tray":
+		return closeActionTray
+	case "quit":
+		return closeActionQuit
+	default:
+		return closeActionAsk
+	}
+}
+
+func closeActionForLabel(label string) closeAction {
+	switch label {
+	case "保留到后台":
+		return closeActionTray
+	case "直接退出":
+		return closeActionQuit
+	default:
+		return closeActionAsk
+	}
+}
+
+func (a *app) setCloseAction(act closeAction) {
+	a.closeAction = act
+	a.closeToTray = act == closeActionTray
+}
+
+// effectiveCloseAction returns the active close policy, honoring direct
+// closeToTray toggles from legacy callers/tests alongside closeAction.
+func (a *app) effectiveCloseAction() closeAction {
+	if a.closeToTray && a.closeAction == closeActionAsk {
+		return closeActionTray
+	}
+	return a.closeAction
+}
+
+type closeDecision uint8
+
+const (
+	closeDecisionQuit closeDecision = iota
+	closeDecisionTray
+	closeDecisionPrompt
+)
+
+func (a *app) decideClose() closeDecision {
+	if a.quitting {
+		return closeDecisionQuit
+	}
+	switch a.effectiveCloseAction() {
+	case closeActionQuit:
+		return closeDecisionQuit
+	case closeActionTray:
+		return closeDecisionTray
+	default:
+		return closeDecisionPrompt
+	}
+}
+
+// onWindowCloseRequest handles a main-window close event. It returns true when
+// the default window close must be prevented (either to hibernate to the tray
+// or to show the close choice dialog).
+func (a *app) onWindowCloseRequest() bool {
+	switch a.decideClose() {
+	case closeDecisionQuit:
+		return false
+	case closeDecisionTray:
+		a.hideToTray()
+		return true
+	default:
+		a.closePromptOpen = true
+		a.closePromptRemember = false
+		a.redraw()
+		return true
+	}
+}
+
+// closePromptDialog asks the user whether closing the main window should
+// hibernate to the background tray or exit completely, with an option to
+// remember the choice.
+func (a *app) closePromptDialog(c *ui.Context) {
+	if !a.closePromptOpen {
+		return
+	}
+	ui.DialogBase(c.Key("close-prompt"), &a.closePromptOpen, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.45))
+		panel.Width(420).Padding(20, 22, 20, 22).Gap(14).Radius(14).Background(pal.popover).
+			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label("关闭主窗口")
+		dlgTheme := *c.Theme()
+		dlgTheme.Background = pal.popover
+		ui.Themed(c, &dlgTheme).Background(ui.Transparent).Gap(14).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "关闭主窗口").FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+				if iconButton(c.Key("close-prompt-x"), iconClose, 16, pal.muted, "取消关闭").Clicked() {
+					a.closePromptOpen = false
+				}
+			})
+			ui.Column(c).Gap(6).Padding(12, 14).Radius(10).Background(pal.hover).Children(func() {
+				ui.Text(c, "是否将 Jvideo 保留在后台托盘运行？").FontSize(13.5).FontWeight(600).TextColor(pal.text)
+				ui.Text(c, "保留到后台时将自动暂停并释放视频播放器、网页内核与图片缓存，仅维持极低内存与零渲染占用；点击托盘图标可随时恢复。").
+					FontSize(12).TextColor(pal.muted)
+			})
+			ui.Checkbox(c.Key("close-prompt-remember"), &a.closePromptRemember, "记住我的选择（可在「设置 → 播放 → 窗口」中修改）").
+				Label("记住关闭主窗口的选择")
+			ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Margin(2, 0, 0, 0).Children(func() {
+				cancelBtn := ui.ButtonBase(c.Key("close-prompt-cancel")).Height(32).PaddingX(14).Radius(8).
+					Center().FocusRing(false).Label("取消")
+				cancelBtn.Background(onOff(cancelBtn.Hovered(), pal.press, pal.hover)).Children(func() {
+					ui.Text(c, "取消").FontSize(13).TextColor(pal.text).SingleLine()
+				})
+				if cancelBtn.Clicked() {
+					a.closePromptOpen = false
+				}
+
+				quitBtn := ui.ButtonBase(c.Key("close-prompt-quit")).Height(32).PaddingX(14).Radius(8).
+					Center().FocusRing(false).Label("直接退出")
+				quitBtn.Background(onOff(quitBtn.Hovered(), pal.press, pal.hover)).Border(1, pal.hairline).Children(func() {
+					ui.Text(c, "直接退出").FontSize(13).TextColor(pal.text).SingleLine()
+				})
+				if quitBtn.Clicked() {
+					a.confirmClosePrompt(closeActionQuit)
+				}
+
+				trayBtn := ui.ButtonBase(c.Key("close-prompt-tray")).Height(32).PaddingX(16).Radius(8).
+					Center().FocusRing(false).Label("保留到后台")
+				trayBtn.Background(onOff(trayBtn.Hovered(), pal.accent.Alpha(0.9), pal.accent)).Children(func() {
+					ui.Text(c, "保留到后台").FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+				})
+				if trayBtn.Clicked() {
+					a.confirmClosePrompt(closeActionTray)
+				}
+			})
+		})
+	})
+}
+
+func (a *app) confirmClosePrompt(choice closeAction) {
+	remember := a.closePromptRemember
+	a.closePromptOpen = false
+	a.closePromptRemember = false
+	if remember {
+		a.setCloseAction(choice)
+	}
+	a.saveSettings()
+	if choice == closeActionTray {
+		a.hideToTray()
+		return
+	}
+	a.quitting = true
+	if a.quitFn != nil {
+		a.quitFn()
+		return
+	}
+	if a.win != nil {
+		mygo.App.Quit()
+	}
+}
+
+func (a *app) setInTray(on bool) {
+	a.inTray = on
+	a.inTrayAtom.Store(on)
 }
 
 // pausePlayback pauses the player showing, if it plays.
@@ -34,36 +226,206 @@ func (a *app) pausePlayback() {
 		if hp := a.hg.player; hp != nil && !hp.paused && !hp.finished {
 			a.hgTogglePlay()
 		}
-	case a.biliPlaying():
-		if bp := a.bili.player; bp != nil && !bp.paused && !bp.finished {
+	case a.mode == modeBili && a.bili != nil && a.bili.player != nil:
+		if bp := a.bili.player; !bp.paused && !bp.finished {
 			a.biliTogglePlay()
 		}
-	case a.biliLivePlaying():
-		if lp := a.bili.live; lp != nil && !lp.paused {
+	case a.mode == modeBili && a.bili != nil && a.bili.live != nil:
+		if lp := a.bili.live; !lp.paused {
 			a.biliToggleLivePlay()
 		}
 	}
 }
 
-// hideToTray hides the window, and its Dock icon, behind a tray icon whose
-// click brings them back and whose menu quits.
-func (a *app) hideToTray() {
-	a.setPip(false)
-	a.bossHidden = true
-	if a.win != nil {
-		a.win.Hide()
-		mygo.App.Dock.Hide()
-	}
-	if a.tray != nil || a.win == nil {
-		return
-	}
-	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: "Jvideo"})
-	if err != nil {
-		log.Printf("jvideo: tray: %v", err)
-		if a.bossKeyReg == "" {
-			a.showFromTray() // without a tray or boss key nothing could bring the window back
+// releaseAllDouyinSlots releases every open Douyin video/album/live slot while
+// preserving each slot's resume timestamp so reopening restores where it left off.
+func (a *app) releaseAllDouyinSlots() {
+	seen := make(map[*page]bool, len(a.pages)+len(a.tabPages)+len(a.mine)+8)
+	releasePage := func(p *page) {
+		if p == nil || seen[p] {
+			return
 		}
-		return
+		seen[p] = true
+		for _, s := range p.list {
+			if s == nil {
+				continue
+			}
+			if s.opened() || s.loading || s.cancel != nil || len(s.danmaku) > 0 || a.held == s {
+				a.release(s)
+			}
+		}
+	}
+	for _, p := range a.pages {
+		releasePage(p)
+	}
+	for _, p := range []*page{a.feed, a.picks, a.follow, a.friends, a.live, a.drama} {
+		releasePage(p)
+	}
+	for _, p := range a.tabPages {
+		releasePage(p)
+	}
+	for _, p := range a.mine {
+		releasePage(p)
+	}
+}
+
+func (a *app) closeIdleHTTPConnections() {
+	type idleCloser interface{ CloseIdleConnections() }
+	media.CloseIdleConnections()
+	if a.c != nil {
+		a.c.CloseIdleConnections()
+	}
+	if a.hg != nil && a.hg.svc != nil {
+		if ic, ok := a.hg.svc.(idleCloser); ok {
+			ic.CloseIdleConnections()
+		}
+	}
+	if a.bili != nil && a.bili.svc != nil {
+		if ic, ok := a.bili.svc.(idleCloser); ok {
+			ic.CloseIdleConnections()
+		}
+	}
+	if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
+		tr.CloseIdleConnections()
+	}
+}
+
+// hibernateForTray strips the running app down to the minimal background
+// footprint: pauses and releases all video/audio decoders, preloads, live
+// streams/WebSockets, WebViews, image/bitmap caches, danmaku GPU canvases,
+// idle HTTP sockets, wake locks, and the 1-second main-thread watchdog.
+func (a *app) hibernateForTray() {
+	a.closePromptOpen = false
+	a.closePromptRemember = false
+
+	// Remember paused state so returning from the tray never blasts audio.
+	a.paused = true
+	if len(a.pages) > 0 {
+		a.cur().paused = true
+	}
+	if a.hg != nil && a.hg.player != nil {
+		a.hg.player.resumePaused = true
+		a.hg.player.paused = true
+	}
+	if a.bili != nil {
+		if a.bili.player != nil {
+			a.bili.player.resumePaused = true
+			a.bili.player.paused = true
+		}
+		if a.bili.live != nil {
+			a.bili.live.resumePaused = true
+			a.bili.live.paused = true
+		}
+	}
+
+	// Close auxiliary windows, popups, and fullscreen before hiding.
+	a.setPip(false)
+	if a.win != nil && a.win.IsFullScreen() {
+		a.win.SetFullScreen(false)
+	}
+	a.brandMenuOpen = false
+	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
+	a.loginOpen = false
+
+	// Release Douyin decoders, preloads, live chat/WebView, and live photo clips.
+	a.preload.close()
+	a.closeLiveRoom()
+	a.closeClip()
+	if a.held != nil {
+		a.release(a.held)
+	}
+	a.releaseAllDouyinSlots()
+
+	// Release Hongguo and Bilibili players, preloads, live WebSockets, and QR pollers.
+	a.hgSuspend()
+	if a.hg != nil && a.hg.hist != nil {
+		_ = a.hg.hist.Flush()
+	}
+	a.biliSuspend()
+
+	a.mainVideo.hide()
+	a.mainVideo.player = nil
+
+	// Destroy hidden WebView immediately instead of waiting for webIdle.
+	a.web.destroy()
+
+	// Stop pending watched-history timer and persist safely without launching WebView.
+	if a.watchTimer != nil {
+		a.watchTimer.Stop()
+		a.watchTimer = nil
+	}
+	a.keepWatched()
+	if a.hub != nil {
+		_ = a.hub.Flush()
+	}
+
+	// Stop the 1 Hz main-thread watchdog while idle in the tray.
+	a.stopMainWatch()
+
+	// Release any power/display sleep assertion.
+	a.syncAwake()
+
+	// Drop all cached bitmaps, danmaku GPU canvases, and parsed emoji spans.
+	a.img.clear()
+	a.photos.clear()
+	if a.hg != nil {
+		a.hg.img.clear()
+	}
+	if a.bili != nil {
+		a.bili.img.clear()
+	}
+	a.clearDanmakuCanvases()
+	clear(a.dmBadges)
+	clear(a.emojiCache)
+
+	// Drop idle keep-alive sockets across media proxy and all API clients.
+	a.closeIdleHTTPConnections()
+}
+
+func (a *app) cancelTrayMemoryTrim() {
+	a.trayTrimGen++
+	if a.trayTrimTimer != nil {
+		a.trayTrimTimer.Stop()
+		a.trayTrimTimer = nil
+	}
+}
+
+// scheduleTrayMemoryTrim returns freed heap and OS working-set pages once the
+// hidden empty scene has dropped bitmap references and again after MyGo's
+// frameIdle (2s) trims GPU textures and surface drawables.
+func (a *app) scheduleTrayMemoryTrim() {
+	a.cancelTrayMemoryTrim()
+	gen := a.trayTrimGen
+	var runPass func(delay time.Duration, next time.Duration)
+	runPass = func(delay time.Duration, next time.Duration) {
+		a.trayTrimTimer = time.AfterFunc(delay, func() {
+			if !a.inTrayAtom.Load() {
+				return
+			}
+			runtime.GC()
+			debug.FreeOSMemory()
+			trimProcessMemory()
+			if next <= 0 {
+				return
+			}
+			a.post(func() {
+				if !a.inTray || a.trayTrimGen != gen {
+					return
+				}
+				runPass(next, 0)
+			})
+		})
+	}
+	runPass(250*time.Millisecond, 2600*time.Millisecond)
+}
+
+func (a *app) ensureTray() error {
+	if a.tray != nil {
+		return nil
+	}
+	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: "Jvideo（后台运行）"})
+	if err != nil {
+		return err
 	}
 	a.tray = tray
 	tray.OnClick(a.showFromTray)
@@ -76,18 +438,67 @@ func (a *app) hideToTray() {
 		defer tray.SetMenu(nil)
 		tray.PopUpMenu()
 	})
+	return nil
+}
+
+// hideToTray hibernates all heavy resources and hides the window (and macOS
+// Dock icon) behind a tray icon whose click restores the app and whose menu quits.
+func (a *app) hideToTray() {
+	if a.win != nil {
+		if err := a.ensureTray(); err != nil {
+			log.Printf("jvideo: tray: %v", err)
+			if a.bossKeyReg == "" { // without a tray or boss key nothing could bring the window back
+				a.toast = "无法创建系统托盘图标：" + err.Error()
+				a.showFromTray()
+				return
+			}
+		}
+	}
+	a.setInTray(true)
+	a.hibernateForTray()
+	if a.win != nil {
+		a.win.Hide()
+		mygo.App.Dock.Hide()
+	}
+	a.scheduleTrayMemoryTrim()
 }
 
 func (a *app) showFromTray() {
-	a.bossHidden = false
-	if a.win == nil {
-		return
+	wasInTray := a.inTray
+	a.setInTray(false)
+	a.cancelTrayMemoryTrim()
+	if a.win != nil {
+		mygo.App.Dock.Show()
+		a.win.Show()
+		a.win.Restore()
+		a.win.Focus()
+		mygo.App.Focus()
 	}
-	mygo.App.Dock.Show()
-	a.win.Show()
-	a.win.Restore()
-	a.win.Focus()
-	mygo.App.Focus()
+	if wasInTray {
+		a.resumeFromTray()
+	}
+}
+
+func (a *app) resumeFromTray() {
+	a.startMainWatch()
+	if len(a.watched) > 0 && a.signedIn && a.watchTimer == nil {
+		a.sendWatchedLater()
+	}
+	switch a.mode {
+	case modeHongguo:
+		if a.hg != nil {
+			a.hgEnsureActiveLoaded()
+		}
+	case modeBili:
+		if a.bili != nil {
+			a.biliEnsureActiveLoaded()
+		}
+	default:
+		if len(a.pages) > 0 {
+			a.fill()
+		}
+	}
+	a.redraw()
 }
 
 // toggleBossHide pauses playback and hides the window to the tray when visible,
@@ -96,15 +507,14 @@ func (a *app) toggleBossHide() {
 	if a.quitting {
 		return
 	}
-	hidden := a.bossHidden
+	hidden := a.inTray
 	if a.win != nil {
-		hidden = !a.win.IsVisible() || a.win.IsMinimized()
+		hidden = hidden || !a.win.IsVisible() || a.win.IsMinimized()
 	}
 	if hidden {
 		a.showFromTray()
 		return
 	}
 	a.pausePlayback()
-	a.syncAwake()
 	a.hideToTray()
 }

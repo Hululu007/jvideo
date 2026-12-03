@@ -5,9 +5,12 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"runtime"
 	"sync/atomic"
 	"time"
+
+	"github.com/egoist/mygo"
 )
 
 // mainStallAfter is how long the main thread may not answer before its
@@ -56,5 +59,26 @@ func watchMainThread(ctx context.Context, post func(func()), file string, after 
 			continue
 		}
 		log.Printf("douyin: main thread stalled %v, stacks in %s", still, file)
+	}
+}
+
+func (a *app) startMainWatch() {
+	if a.win == nil || a.mainWatchCancel != nil {
+		return
+	}
+	f := settingsFile()
+	if f == "" {
+		return
+	}
+	stalls := filepath.Join(filepath.Dir(f), "main-thread-stall.txt")
+	ctx, cancel := context.WithCancel(context.Background())
+	a.mainWatchCancel = cancel
+	go watchMainThread(ctx, func(fn func()) { go mygo.RunOnMain(fn) }, stalls, mainStallAfter)
+}
+
+func (a *app) stopMainWatch() {
+	if a.mainWatchCancel != nil {
+		a.mainWatchCancel()
+		a.mainWatchCancel = nil
 	}
 }

@@ -1,0 +1,334 @@
+//go:build windows
+
+package installer
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+const (
+	uninstallRegPath       = `Software\Microsoft\Windows\CurrentVersion\Uninstall\` + AppID
+	runRegPath             = `Software\Microsoft\Windows\CurrentVersion\Run`
+	startupApprovedRegPath = `Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run`
+	createNoWindow         = 0x08000000
+	detachedProcess        = 0x00000008
+)
+
+type windowsPlatform struct{}
+
+// DefaultPlatform returns the native Windows installer platform implementation.
+func DefaultPlatform() Platform { return windowsPlatform{} }
+
+func (windowsPlatform) DefaultInstallDir() string {
+	base := os.Getenv("LOCALAPPDATA")
+	if base == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			base = filepath.Join(home, "AppData", "Local")
+		}
+	}
+	return filepath.Join(base, "Programs", AppName)
+}
+
+func (windowsPlatform) ExistingInstall() ExistingInstall {
+	k, err := registry.OpenKey(registry.CURRENT_USER, uninstallRegPath, registry.QUERY_VALUE)
+	if err != nil {
+		return ExistingInstall{}
+	}
+	defer k.Close()
+
+	loc, _, _ := k.GetStringValue("InstallLocation")
+	ver, _, _ := k.GetStringValue("DisplayVersion")
+	if strings.TrimSpace(loc) == "" {
+		return ExistingInstall{}
+	}
+	return ExistingInstall{
+		Found:      true,
+		InstallDir: filepath.Clean(loc),
+		Version:    strings.TrimSpace(ver),
+	}
+}
+
+func (windowsPlatform) FreeDiskSpace(dir string) (uint64, error) {
+	probe := filepath.Clean(dir)
+	for {
+		if _, err := os.Stat(probe); err == nil {
+			break
+		}
+		parent := filepath.Dir(probe)
+		if parent == probe {
+			break
+		}
+		probe = parent
+	}
+	ptr, err := windows.UTF16PtrFromString(probe)
+	if err != nil {
+		return 0, err
+	}
+	var freeBytes, totalBytes, totalFree uint64
+	if err := windows.GetDiskFreeSpaceEx(ptr, &freeBytes, &totalBytes, &totalFree); err != nil {
+		return 0, err
+	}
+	return freeBytes, nil
+}
+
+const closeAppScript = `$ErrorActionPreference = 'SilentlyContinue'
+$dir = $env:JVIDEO_APP_DIR.TrimEnd('\') + '\'
+$selfPid = [int]$env:JVIDEO_SELF_PID
+function Get-AppProcess {
+	@(Get-CimInstance Win32_Process | Where-Object {
+		$_.ExecutablePath -and $_.ProcessId -ne $PID -and $_.ProcessId -ne $selfPid -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)
+	} | ForEach-Object { Get-Process -Id $_.ProcessId })
+}
+$running = Get-AppProcess
+if ($running.Count -eq 0) { exit 0 }
+if ($env:JVIDEO_APP_CHECK -eq '1') { exit 2 }
+foreach ($p in $running) { [void]$p.CloseMainWindow() }
+$deadline = (Get-Date).AddSeconds(8)
+foreach ($p in $running) {
+	$left = [int]($deadline - (Get-Date)).TotalMilliseconds
+	if ($left -lt 0) { $left = 0 }
+	[void]$p.WaitForExit($left)
+}
+$running = @(Get-AppProcess)
+if ($running.Count -eq 0) { exit 0 }
+$running | Stop-Process -Force
+$deadline = (Get-Date).AddSeconds(6)
+foreach ($p in $running) {
+	$left = [int]($deadline - (Get-Date)).TotalMilliseconds
+	if ($left -lt 0) { $left = 0 }
+	[void]$p.WaitForExit($left)
+}
+if (@(Get-AppProcess).Count -gt 0) { exit 1 }
+exit 0
+`
+
+func powershellPath() string {
+	winDir := os.Getenv("WINDIR")
+	if winDir == "" {
+		winDir = `C:\Windows`
+	}
+	for _, p := range []string{
+		filepath.Join(winDir, `Sysnative\WindowsPowerShell\v1.0\powershell.exe`),
+		filepath.Join(winDir, `System32\WindowsPowerShell\v1.0\powershell.exe`),
+	} {
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("powershell.exe"); err == nil {
+		return p
+	}
+	return "powershell.exe"
+}
+
+func runHiddenPowerShell(script string, extraEnv ...string) (int, error) {
+	cmd := exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
+	cmd.Env = append(os.Environ(), extraEnv...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow,
+	}
+	err := cmd.Run()
+	if err == nil {
+		return 0, nil
+	}
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return exitErr.ExitCode(), nil
+	}
+	return -1, err
+}
+
+func (windowsPlatform) HasRunningApp(dir string) (bool, error) {
+	code, err := runHiddenPowerShell(
+		closeAppScript,
+		"JVIDEO_APP_DIR="+filepath.Clean(dir),
+		fmt.Sprintf("JVIDEO_SELF_PID=%d", os.Getpid()),
+		"JVIDEO_APP_CHECK=1",
+	)
+	if err != nil {
+		return false, err
+	}
+	return code == 2, nil
+}
+
+func (windowsPlatform) CloseRunningApp(dir string) error {
+	code, err := runHiddenPowerShell(
+		closeAppScript,
+		"JVIDEO_APP_DIR="+filepath.Clean(dir),
+		fmt.Sprintf("JVIDEO_SELF_PID=%d", os.Getpid()),
+		"JVIDEO_APP_CHECK=0",
+	)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("进程未能退出 (exit=%d)", code)
+	}
+	return nil
+}
+
+func (windowsPlatform) DesktopShortcutPath() string {
+	if p, err := knownFolderPath(windows.FOLDERID_Desktop); err == nil && p != "" {
+		return filepath.Join(p, AppName+".lnk")
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, "Desktop", AppName+".lnk")
+	}
+	return ""
+}
+
+func (windowsPlatform) StartMenuShortcutPath() string {
+	if p, err := knownFolderPath(windows.FOLDERID_Programs); err == nil && p != "" {
+		return filepath.Join(p, AppName+".lnk")
+	}
+	if appdata := os.Getenv("APPDATA"); appdata != "" {
+		return filepath.Join(appdata, `Microsoft\Windows\Start Menu\Programs`, AppName+".lnk")
+	}
+	return ""
+}
+
+func knownFolderPath(id *windows.KNOWNFOLDERID) (string, error) {
+	return windows.KnownFolderPath(id, 0)
+}
+
+const shortcutScript = `$ErrorActionPreference = 'Stop'
+$shell = New-Object -ComObject WScript.Shell
+$lnk = $shell.CreateShortcut($env:JVIDEO_LNK_PATH)
+$lnk.TargetPath = $env:JVIDEO_LNK_TARGET
+$lnk.WorkingDirectory = $env:JVIDEO_LNK_WORKDIR
+$lnk.IconLocation = $env:JVIDEO_LNK_TARGET + ',0'
+if ($env:JVIDEO_LNK_DESC) { $lnk.Description = $env:JVIDEO_LNK_DESC }
+$lnk.Save()
+`
+
+func (windowsPlatform) CreateShortcut(lnkPath, targetExe, workDir, desc string) error {
+	if err := os.MkdirAll(filepath.Dir(lnkPath), 0o755); err != nil {
+		return err
+	}
+	code, err := runHiddenPowerShell(
+		shortcutScript,
+		"JVIDEO_LNK_PATH="+lnkPath,
+		"JVIDEO_LNK_TARGET="+targetExe,
+		"JVIDEO_LNK_WORKDIR="+workDir,
+		"JVIDEO_LNK_DESC="+desc,
+	)
+	if err != nil {
+		return err
+	}
+	if code != 0 {
+		return fmt.Errorf("WScript.Shell exited with %d", code)
+	}
+	return nil
+}
+
+func (windowsPlatform) RemoveShortcut(lnkPath string) error {
+	// Explorer briefly holds a handle on newly created shortcuts; retry up to 5s.
+	for i := 0; i < 50; i++ {
+		err := os.Remove(lnkPath)
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	return os.Remove(lnkPath)
+}
+
+func (windowsPlatform) WriteUninstallRegistry(meta Metadata, installDir string) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, uninstallRegPath, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+
+	exeName := meta.ExeName
+	if exeName == "" {
+		exeName = ExeName
+	}
+	uninst := filepath.Join(installDir, UninstallExeName)
+	pub := meta.Publisher
+	if pub == "" {
+		pub = Publisher
+	}
+
+	strs := map[string]string{
+		"DisplayName":          AppName,
+		"DisplayVersion":       meta.Version,
+		"DisplayIcon":          filepath.Join(installDir, exeName) + ",0",
+		"Publisher":            pub,
+		"InstallLocation":      installDir,
+		"UninstallString":      fmt.Sprintf(`"%s" --uninstall`, uninst),
+		"QuietUninstallString": fmt.Sprintf(`"%s" --uninstall /S`, uninst),
+	}
+	for name, val := range strs {
+		if err := k.SetStringValue(name, val); err != nil {
+			return err
+		}
+	}
+	if meta.InstalledSize > 0 {
+		kb := uint32((meta.InstalledSize + 1023) / 1024)
+		_ = k.SetDWordValue("EstimatedSize", kb)
+	}
+	_ = k.SetDWordValue("NoModify", 1)
+	_ = k.SetDWordValue("NoRepair", 1)
+	return nil
+}
+
+func (windowsPlatform) DeleteUninstallRegistry() error {
+	return registry.DeleteKey(registry.CURRENT_USER, uninstallRegPath)
+}
+
+func (windowsPlatform) DeleteLoginEntry() error {
+	for _, path := range []string{runRegPath, startupApprovedRegPath} {
+		if k, err := registry.OpenKey(registry.CURRENT_USER, path, registry.SET_VALUE); err == nil {
+			_ = k.DeleteValue(AppID)
+			_ = k.Close()
+		}
+	}
+	return nil
+}
+
+func (windowsPlatform) RemoveUserDataDirs() error {
+	if cfg, err := os.UserConfigDir(); err == nil && cfg != "" {
+		_ = os.RemoveAll(filepath.Join(cfg, AppName))
+	}
+	if cache, err := os.UserCacheDir(); err == nil && cache != "" {
+		_ = os.RemoveAll(filepath.Join(cache, AppName))
+	}
+	return nil
+}
+
+func (windowsPlatform) LaunchApp(exePath string) error {
+	cmd := exec.Command(exePath)
+	cmd.Dir = filepath.Dir(exePath)
+	return cmd.Start()
+}
+
+func (windowsPlatform) ScheduleSelfDeleteDir(dir string) error {
+	if strings.TrimSpace(dir) == "" {
+		return nil
+	}
+	clean := filepath.Clean(dir)
+	escaped := strings.ReplaceAll(clean, `"`, `""`)
+	cmd := exec.Command("cmd.exe")
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow | detachedProcess,
+		CmdLine:       fmt.Sprintf(`cmd.exe /C timeout /t 2 /nobreak >nul & rmdir /s /q "%s"`, escaped),
+	}
+	return cmd.Start()
+}
+
+// Unused import guard for unsafe (used by future Win32 helpers if needed).
+var _ = unsafe.Sizeof(0)

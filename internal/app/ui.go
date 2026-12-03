@@ -20,7 +20,7 @@ import (
 )
 
 // The window is laid out as Douyin's own, with less in it: a floating dock
-// down the left (引力场, 精选, 推荐, 关注…), the search field centered along
+// down the left (推荐, 精选, 关注…), the search field centered along
 // the top, and under it a grid of covers or the video playing. The components
 // are MySpotify's: its buttons, its rows, its type sizes.
 
@@ -62,7 +62,15 @@ var (
 )
 
 func (a *app) view(c *ui.Context) {
-	pal = paletteFor(a.orbitIsDark(), a.mode)
+	pal = paletteFor(a.isDark(), a.mode)
+	_ = c.WindowHidden() // have MyGo build once on SurfaceHidden so tray hibernation clears retained scenes and timers
+	if a.inTray {
+		a.mainVideo.hide()
+		a.mainVideo.player = nil
+		a.syncAwake()
+		ui.Box(c).Fill().Background(pal.bg)
+		return
+	}
 	t := onOff(pal.dark, baseDark, baseLight)
 	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	if a.win != nil && a.winBg != pal.bgHex { // what shows as the window resizes, before a frame
@@ -81,11 +89,11 @@ func (a *app) view(c *ui.Context) {
 	defer a.mainVideo.end()
 	switch a.mode {
 	case modeHongguo:
-		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.hgModalOpen() || a.picViewer.open
+		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.brandMenuOpen || a.hgModalOpen() || a.picViewer.open
 	case modeBili:
-		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.biliModalOpen() || a.picViewer.open
+		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.pipOn || a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.brandMenuOpen || a.biliModalOpen() || a.picViewer.open
 	default:
-		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.dialogOpen || a.loginOpen && a.login.verify && a.web.v != nil
+		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.dialogOpen || a.closePromptOpen || a.loginOpen && a.login.verify && a.web.v != nil
 	}
 	a.syncClip() // as the slideshow moved on, or the mode changed
 	a.syncAwake()
@@ -94,6 +102,8 @@ func (a *app) view(c *ui.Context) {
 	t.Selection = pal.accent.Alpha(0.35)
 	t.Font = appFont
 	c.SetTheme(&t)
+	c.SetMenuPresentation(ui.PopoverMenus)
+	mt := a.menuTheme(t)
 	defer a.img.sweep()
 	defer a.photos.sweep()
 	defer a.saveSettings()
@@ -106,7 +116,7 @@ func (a *app) view(c *ui.Context) {
 	biliPlayerInputFocused := a.mode == modeBili && a.bili != nil &&
 		((a.bili.player != nil && (c.Focused(a.bili.player.dmInputBox) || c.Focused(a.bili.player.cmInputBox))) ||
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
-	modalOpen := a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.hubUI.open
+	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.hubUI.open
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.dialogOpen && !liveInputFocused && !commentInputFocused {
 		letters := !modalOpen && !textFocused
@@ -135,19 +145,20 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { a.stepZoom(1) }) // ⌘+ where + takes Shift
 	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() { a.stepZoom(-1) })
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
-	root := ui.Box(c).Fill()
-	shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.dialogOpen || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
-	if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
-		// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
-		// around everything it comes before a button the pointer focused,
-		// which would take Space as a click; on the window, as nothing has
-		// the focus.
-		for _, k := range a.bound(actPlayPause).combos {
-			root.OnShortcut(k.mods, k.key, toggle)
-			c.OnShortcut(k.mods, k.key, toggle)
+	ui.Themed(c, &mt).Background(ui.Transparent).Fill().Children(func() {
+		root := ui.Box(c).Fill()
+		shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.dialogOpen || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
+			// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
+			// around everything it comes before a button the pointer focused,
+			// which would take Space as a click; on the window, as nothing has
+			// the focus.
+			for _, k := range a.bound(actPlayPause).combos {
+				root.OnShortcut(k.mods, k.key, toggle)
+				c.OnWindowShortcut(k.mods, k.key, toggle)
+			}
 		}
-	}
-	root.Children(func() {
+		root.Children(func() {
 		if a.mode == modeHongguo {
 			a.hgView(c)
 			return
@@ -175,10 +186,6 @@ func (a *app) view(c *ui.Context) {
 			return
 		}
 		a.chrome(c, p) // first: the focus comes to the dock first; it is drawn over the page
-		if a.isHome(p) {
-			a.orbitView(c)
-			return
-		}
 		ui.Row(c.Key("main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c.Key("main")).Grow(1).Children(func() {
 				a.topBar(c, p)
@@ -218,10 +225,10 @@ func (a *app) view(c *ui.Context) {
 			})
 		})
 	})
-	if a.isShortVideo() && c.Focused(a.searchBox) && !a.isHome(p) {
+	if a.isShortVideo() && c.Focused(a.searchBox) {
 		a.searchList(c)
 	}
-	if a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox) && !a.isHGOrbit() {
+	if a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox) {
 		a.hgSearchList(c)
 	}
 	if a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox) {
@@ -229,6 +236,7 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.brandMenu(c, a.brandMenuLeft())
 	a.settingsDialog(c)
+	a.closePromptDialog(c)
 	a.updateDialog(c)
 	a.picViewerDialog(c) // comment pictures, of whichever mode
 	if a.isShortVideo() {
@@ -248,14 +256,15 @@ func (a *app) view(c *ui.Context) {
 		a.biliAccountDialog(c)
 		a.biliFavDialog(c)
 	}
-	a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
-	a.indicatorElsewhere(c)
+		a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
+		a.indicatorElsewhere(c)
+	})
 	a.settleSpeed(c)
 	if a.toast != "" {
 		c.Toast(a.toast)
 		a.toast = ""
 	}
-	if a.isShortVideo() && a.pip != nil { // 小窗 follows what this window plays
+	if (a.isShortVideo() || a.mode == modeBili) && a.pip != nil { // 小窗 follows what this window plays
 		a.pip.Invalidate()
 	}
 }
@@ -583,7 +592,7 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			}
 			if a.pages[0] != p || p.grid && p.playing {
 				ui.Text(c, p.title).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
-			} else { // a root, which the dock names: the mark, where 引力场 has it
+			} else { // a root, which the dock names: the brand switcher
 				a.brandSwitcher(c)
 			}
 		})
@@ -938,14 +947,11 @@ func (a *app) stage(c *ui.Context, p *page) {
 			return false
 		})
 		if p.idx >= len(p.list) {
-			f, text := p, "载入中…"
-			if p.from != nil { // its source fetches
-				f = p.from
-			}
+			text := "载入中…"
 			switch {
-			case f.msg != "":
-				text = f.msg
-			case f.done:
+			case p.msg != "":
+				text = p.msg
+			case p.done:
 				text = "没有结果"
 			}
 			picture.Center().Children(func() {
@@ -975,6 +981,8 @@ func (a *app) stage(c *ui.Context, p *page) {
 			box.Cursor(ui.CursorNone)
 			picture.Cursor(ui.CursorNone)
 		}
+
+		a.contextMenu(picture, func(m *ui.Menu) { a.stageContextMenu(m, p, s) })
 
 		picture.Children(func() {
 			if s.opened() && a.listen { // 听抖音: the sound goes on, the picture gives way to the cover
@@ -1477,12 +1485,39 @@ func (a *app) danmakuInput(c *ui.Context, s *slot) {
 func (a *app) pipView(c *ui.Context) {
 	c.OnShortcut(0, ui.KeyEscape, func() { a.setPip(false); a.redraw() })
 	for _, k := range a.bound(actPlayPause).combos {
-		c.OnShortcut(k.mods, k.key, func() { a.toggle(); a.redraw() })
+		c.OnShortcut(k.mods, k.key, func() {
+			switch {
+			case a.mode == modeBili && a.bili != nil && a.bili.player != nil:
+				a.biliTogglePlay()
+			case a.mode == modeBili && a.bili != nil && a.bili.live != nil:
+				a.biliToggleLivePlay()
+			default:
+				a.toggle()
+			}
+			a.redraw()
+		})
+	}
+	if a.mode == modeBili {
+		if a.bili != nil && a.bili.player != nil {
+			for _, k := range a.bound(actSeekBack).combos {
+				c.OnShortcut(k.mods, k.key, func() { a.biliSeekRelative(-5 * time.Second); a.redraw() })
+			}
+			for _, k := range a.bound(actSeekForward).combos {
+				c.OnShortcut(k.mods, k.key, func() { a.biliSeekRelative(5 * time.Second); a.redraw() })
+			}
+		}
+		for _, k := range a.bound(actVolumeUp).combos {
+			c.OnShortcut(k.mods, k.key, func() { a.nudgeVolume(0.1); a.redraw() })
+		}
+		for _, k := range a.bound(actVolumeDown).combos {
+			c.OnShortcut(k.mods, k.key, func() { a.nudgeVolume(-0.1); a.redraw() })
+		}
 	}
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1); a.redraw() })
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1); a.redraw() })
 	t := *ui.DarkTheme()
 	t.Background = ui.Color{}
+	t.Accent, t.AccentText = paletteFor(true, a.mode).accent, white
 	t.Font = appFont
 	c.SetTheme(&t)
 	a.syncAwake() // paused here while the main window builds no frame
@@ -1491,6 +1526,10 @@ func (a *app) pipView(c *ui.Context) {
 	box := ui.Box(c).Fill().DragWindow()
 	box.Children(func() {
 		a.pipVideo.background(c, ui.RGB(0, 0, 0))
+		if a.mode == modeBili {
+			a.biliPipContent(c, box)
+			return
+		}
 		var s *slot
 		if p := a.cur(); p.plays() && p.idx < len(p.list) {
 			s = p.list[p.idx]
@@ -1529,6 +1568,9 @@ func (a *app) pipView(c *ui.Context) {
 
 // redraw has both windows build again, after a change in the other one.
 func (a *app) redraw() {
+	if a.inTray {
+		return
+	}
 	if a.win != nil {
 		a.win.Invalidate()
 	}
@@ -3461,6 +3503,7 @@ var (
 	iconLaterOn     = strokeIcon(`<path d="M4 6h12"/><path d="M4 12h8"/><path d="M4 18h6"/><path d="m14 16 2 2 4-4"/>`)
 	iconHistory     = strokeIcon(`<path d="M3 12a9 9 0 1 0 2.7-6.4"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/>`)
 	iconPip         = strokeIcon(`<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1"/>`)
+	iconPipReturn   = strokeIcon(`<path d="M14 5h5v5"/><path d="M19 5l-7 7"/><path d="M19 13v4a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/>`)
 	iconVolume      = strokeIcon(`<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>`)
 	iconMuted       = strokeIcon(`<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>`)
 	iconFillWindow  = strokeIcon(`<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8 10V8h2"/><path d="M16 14v2h-2"/>`)
