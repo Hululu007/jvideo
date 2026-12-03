@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -176,7 +177,7 @@ func fe3Files(ctx context.Context, client *http.Client, category string) (map[st
 	for _, id := range strings.Split(fe3InstalledIDs, ",") {
 		ids.WriteString("<int>" + id + "</int>")
 	}
-	body := `<SyncUpdates ` + fe3NS + `><cookie><Expiration>2045-03-11T02:02:48Z</Expiration><EncryptedData>` + cookie.Data + `</EncryptedData></cookie><parameters><ExpressQuery>false</ExpressQuery><InstalledNonLeafUpdateIDs>` + ids.String() + `</InstalledNonLeafUpdateIDs><SkipSoftwareSync>false</SkipSoftwareSync><NeedTwoGroupOutOfScopeUpdates>true</NeedTwoGroupOutOfScopeUpdates><FilterAppCategoryIds><CategoryIdentifier><Id>` + category + `</Id></CategoryIdentifier></FilterAppCategoryIds><TreatAppCategoryIdsAsInstalled>true</TreatAppCategoryIdsAsInstalled><AlsoPerformRegularSync>false</AlsoPerformRegularSync><ComputerSpec/><ExtendedUpdateInfoParameters><XmlUpdateFragmentTypes><XmlUpdateFragmentType>Extended</XmlUpdateFragmentType></XmlUpdateFragmentTypes><Locales><string>en-US</string><string>en</string></Locales></ExtendedUpdateInfoParameters><ClientPreferredLanguages><string>en-US</string></ClientPreferredLanguages><ProductsParameters><SyncCurrentVersionOnly>false</SyncCurrentVersionOnly><DeviceAttributes>` + fe3DeviceAttributes + `</DeviceAttributes><CallerAttributes>Interactive=1;IsSeeker=0;</CallerAttributes><Products/></ProductsParameters></parameters></SyncUpdates>`
+	body := `<SyncUpdates ` + fe3NS + `><cookie><Expiration>2045-03-11T02:02:48Z</Expiration><EncryptedData>` + xmlEscapeText(cookie.Data) + `</EncryptedData></cookie><parameters><ExpressQuery>false</ExpressQuery><InstalledNonLeafUpdateIDs>` + ids.String() + `</InstalledNonLeafUpdateIDs><SkipSoftwareSync>false</SkipSoftwareSync><NeedTwoGroupOutOfScopeUpdates>true</NeedTwoGroupOutOfScopeUpdates><FilterAppCategoryIds><CategoryIdentifier><Id>` + xmlEscapeText(category) + `</Id></CategoryIdentifier></FilterAppCategoryIds><TreatAppCategoryIdsAsInstalled>true</TreatAppCategoryIdsAsInstalled><AlsoPerformRegularSync>false</AlsoPerformRegularSync><ComputerSpec/><ExtendedUpdateInfoParameters><XmlUpdateFragmentTypes><XmlUpdateFragmentType>Extended</XmlUpdateFragmentType></XmlUpdateFragmentTypes><Locales><string>en-US</string><string>en</string></Locales></ExtendedUpdateInfoParameters><ClientPreferredLanguages><string>en-US</string></ClientPreferredLanguages><ProductsParameters><SyncCurrentVersionOnly>false</SyncCurrentVersionOnly><DeviceAttributes>` + fe3DeviceAttributes + `</DeviceAttributes><CallerAttributes>Interactive=1;IsSeeker=0;</CallerAttributes><Products/></ProductsParameters></parameters></SyncUpdates>`
 	type update struct {
 		ID  string `xml:"ID"`
 		XML string `xml:"Xml"`
@@ -219,7 +220,7 @@ func fe3Files(ctx context.Context, client *http.Client, category string) (map[st
 
 // fe3FileURL asks for the signed CDN address of the file with that digest.
 func fe3FileURL(ctx context.Context, client *http.Client, updateID, revision, digest string) (string, error) {
-	body := `<GetExtendedUpdateInfo2 ` + fe3NS + `><updateIDs><UpdateIdentity><UpdateID>` + updateID + `</UpdateID><RevisionNumber>` + revision + `</RevisionNumber></UpdateIdentity></updateIDs><infoTypes><XmlUpdateFragmentType>FileUrl</XmlUpdateFragmentType><XmlUpdateFragmentType>FileDecryption</XmlUpdateFragmentType></infoTypes><deviceAttributes>` + fe3DeviceAttributes + `</deviceAttributes></GetExtendedUpdateInfo2>`
+	body := `<GetExtendedUpdateInfo2 ` + fe3NS + `><updateIDs><UpdateIdentity><UpdateID>` + xmlEscapeText(updateID) + `</UpdateID><RevisionNumber>` + xmlEscapeText(revision) + `</RevisionNumber></UpdateIdentity></updateIDs><infoTypes><XmlUpdateFragmentType>FileUrl</XmlUpdateFragmentType><XmlUpdateFragmentType>FileDecryption</XmlUpdateFragmentType></infoTypes><deviceAttributes>` + fe3DeviceAttributes + `</deviceAttributes></GetExtendedUpdateInfo2>`
 	var out struct {
 		Files []struct {
 			Digest string `xml:"FileDigest"`
@@ -243,9 +244,9 @@ func fe3Call(ctx context.Context, client *http.Client, to, action, body string, 
 	now := time.Now().UTC()
 	stamp := func(t time.Time) string { return t.Format("2006-01-02T15:04:05.000Z") }
 	envelope := `<s:Envelope xmlns:a="http://www.w3.org/2005/08/addressing" xmlns:s="http://www.w3.org/2003/05/soap-envelope"><s:Header>` +
-		`<a:Action s:mustUnderstand="1">http://www.microsoft.com/SoftwareDistribution/Server/ClientWebService/` + action + `</a:Action>` +
+		`<a:Action s:mustUnderstand="1">http://www.microsoft.com/SoftwareDistribution/Server/ClientWebService/` + xmlEscapeText(action) + `</a:Action>` +
 		fmt.Sprintf(`<a:MessageID>urn:uuid:%x-%x-%x-%x-%x</a:MessageID>`, msgID[0:4], msgID[4:6], msgID[6:8], msgID[8:10], msgID[10:]) +
-		`<a:To s:mustUnderstand="1">` + to + `</a:To>` +
+		`<a:To s:mustUnderstand="1">` + xmlEscapeText(to) + `</a:To>` +
 		`<o:Security s:mustUnderstand="1" xmlns:o="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd"><Timestamp xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd"><Created>` + stamp(now) + `</Created><Expires>` + stamp(now.Add(5*time.Minute)) + `</Expires></Timestamp>` +
 		`<wuws:WindowsUpdateTicketsToken wsu:id="ClientMSA" xmlns:wsu="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd" xmlns:wuws="http://schemas.microsoft.com/msus/2014/10/WindowsUpdateAuthorization"><TicketType Name="MSA" Version="1.0" Policy="MBI_SSL"><User/></TicketType></wuws:WindowsUpdateTicketsToken></o:Security>` +
 		`</s:Header><s:Body>` + body + `</s:Body></s:Envelope>`
@@ -294,6 +295,14 @@ func forEachElement(fragment string, fn func(name string, attr map[string]string
 // downloadStoreFile saves f to path, reporting progress (0-100), and checks
 // it against the SHA-1 FE3 states.
 func downloadStoreFile(ctx context.Context, client *http.Client, f storeFile, path string, progress func(int)) error {
+	parsedURL, err := url.Parse(f.URL)
+	if err != nil || !strings.EqualFold(parsedURL.Scheme, "https") {
+		return fmt.Errorf("media: download %s: refusing non-HTTPS URL", f.Name)
+	}
+	want, err := base64.StdEncoding.DecodeString(strings.TrimSpace(f.SHA1))
+	if err != nil || len(want) != sha1.Size {
+		return fmt.Errorf("media: download %s: invalid SHA-1 digest", f.Name)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.URL, nil)
 	if err != nil {
 		return err
@@ -337,7 +346,6 @@ func downloadStoreFile(ctx context.Context, client *http.Client, f storeFile, pa
 	if err := out.Close(); err != nil {
 		return err
 	}
-	want, _ := base64.StdEncoding.DecodeString(f.SHA1)
 	if !bytes.Equal(h.Sum(nil), want) {
 		return fmt.Errorf("media: download %s: checksum mismatch", f.Name)
 	}
