@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-Hans" data-version="0.2.1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jvideo：四个平台，一个窗口</title>
+<meta name="description" content="Jvideo 把抖音、红果短剧、哔哩哔哩和网易云音乐装进一个 Windows 原生桌面客户端。免费开源，系统硬件解码。">
+<meta name="theme-color" content="#f5f3ef">
+<link rel="canonical" href="https://deepfry666.github.io/myvideo/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Jvideo：四个平台，一个窗口">
+<meta property="og:description" content="抖音、红果短剧、哔哩哔哩、网易云音乐，一个 Windows 原生客户端。">
+<meta property="og:url" content="https://deepfry666.github.io/myvideo/">
+<meta property="og:image" content="https://deepfry666.github.io/myvideo/assets/og.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
+<link rel="preload" href="assets/noto-sans-sc.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#main">跳到正文</a>
+
+<header class="nav wrap">
+  <a class="brand" href="#top" aria-label="Jvideo 首页"><img src="assets/icon.svg" width="36" height="36" alt="">Jvideo</a>
+  <nav aria-label="主导航">
+    <a class="opt" href="#native">原生</a>
+    <a class="opt" href="#boss">老板键</a>
+    <a class="opt" href="#details">细节</a>
+    <a href="https://github.com/deepfry666/myvideo">GitHub</a>
+    <a class="opt" href="#download">下载</a>
+  </nav>
+</header>
+
+<main id="main">
+  <section class="hero wrap" id="top">
+    <img class="mark" src="assets/mark.svg" width="808" height="702" alt="">
+    <div class="pitch">
+      <h1>四个平台，<br>一个窗口。</h1>
+      <p class="lead">抖音、红果短剧、哔哩哔哩和网易云音乐，装进同一个 Windows 原生客户端。没有 Electron，也不用安卓模拟器。</p>
+      <div class="cta">
+        <a class="btn" data-dl href="https://download.imfourj.cn/jvideo/releases/v0.2.1/jvideo-setup-0.2.1-amd64.exe">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 4v11m0 0 4.5-4.5M12 15l-4.5-4.5M5 20h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          下载 Windows 版
+        </a>
+        <p class="meta"><span data-ver>0.2.1</span>，<span data-size>23 MB</span><br>Windows 10 / 11 x64，免费开源</p>
+      </div>
+    </div>
+
+    <div class="show">
+      <div class="tabs" role="tablist" aria-label="切换平台">
+        <button role="tab" id="t-douyin" aria-controls="p-douyin" aria-selected="true"><img src="assets/icon-douyin.svg" width="28" height="28" alt="">抖音</button>
+        <button role="tab" id="t-hongguo" aria-controls="p-hongguo" aria-selected="false" tabindex="-1"><img src="assets/icon-hongguo.svg" width="28" height="28" alt=""><span>红果<span class="long">短剧</span></span></button>
+        <button role="tab" id="t-bilibili" aria-controls="p-bilibili" aria-selected="false" tabindex="-1"><img src="assets/icon-bilibili.svg" width="28" height="28" alt=""><span class="long">哔哩哔哩</span><span class="short">B 站</span></button>
+        <button role="tab" id="t-netease" aria-controls="p-netease" aria-selected="false" tabindex="-1"><img src="assets/icon-netease.svg" width="28" height="28" alt=""><span>网易云<span class="long">音乐</span></span></button>
+      </div>
+      <div class="window">
+        <figure role="tabpanel" id="p-douyin" aria-labelledby="t-douyin" class="on">
+          <img src="assets/douyin.webp" srcset="assets/douyin-960.webp 960w, assets/douyin.webp 1920w" sizes="(min-width:1280px) 1200px, 94vw" width="1920" height="1230" alt="Jvideo 抖音模式的精选页：左侧导航，中间大图视频，右侧推荐列表" fetchpriority="high">
+          <figcaption><b>推荐、精选、关注、朋友、直播、短剧。</b>弹幕、评论、带图回复和私信通知都在。</figcaption>
+        </figure>
+        <figure role="tabpanel" id="p-hongguo" aria-labelledby="t-hongguo">
+          <img src="assets/hongguo.webp" srcset="assets/hongguo-960.webp 960w, assets/hongguo.webp 1920w" sizes="(min-width:1280px) 1200px, 94vw" width="1920" height="1230" alt="Jvideo 红果模式的发现页：短剧与漫剧海报墙" loading="lazy">
+          <figcaption><b>不登录就能看免费短剧和漫剧。</b>发现、榜单、分类、上新，追到哪集，本地都记得。</figcaption>
+        </figure>
+        <figure role="tabpanel" id="p-bilibili" aria-labelledby="t-bilibili">
+          <img src="assets/bilibili.webp" srcset="assets/bilibili-960.webp 960w, assets/bilibili.webp 1920w" sizes="(min-width:1280px) 1200px, 94vw" width="1920" height="1230" alt="Jvideo B 站模式的番剧页：番剧封面与评分" loading="lazy">
+          <figcaption><b>首页、动态、热门、排行榜、番剧、直播。</b>弹幕和 AI 字幕齐全，扫码登录。</figcaption>
+        </figure>
+        <figure role="tabpanel" id="p-netease" aria-labelledby="t-netease">
+          <img src="assets/netease.webp" srcset="assets/netease-960.webp 960w, assets/netease.webp 1920w" sizes="(min-width:1280px) 1200px, 94vw" width="1920" height="1230" alt="Jvideo 网易云模式的歌词页：专辑封面与中英双语滚动歌词" loading="lazy">
+          <figcaption><b>双语歌词实时滚动。</b>发现、歌单广场、排行榜、我的歌单，播放队列和音质随时切换。</figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
+
+  <section class="native wrap" id="native">
+    <h2>原生，所以轻。</h2>
+    <dl>
+      <div><dt data-size>23 MB</dt><dd>整个安装包的大小，四个平台都在里面。</dd></div>
+      <div><dt>Go + MyGo</dt><dd>界面由原生代码绘制，不是套了壳的网页。没有 Electron，没有安卓模拟器。</dd></div>
+      <div><dt>系统硬解</dt><dd>画面直接交给 Windows Media Foundation 解码，不附带 FFmpeg。缺少 HEVC 解码器时，应用内可以一键安装微软的扩展。</dd></div>
+    </dl>
+  </section>
+
+  <section class="boss" id="boss">
+    <div class="wrap">
+      <div class="say">
+        <h2>按一下，<br>就当没看过。</h2>
+        <p>全局老板键会立刻暂停播放，把窗口收进系统托盘。再按一下，窗口回来。</p>
+        <p class="dim">默认不启用，按键由你在「设置 → 播放 / 快捷键」里指定。</p>
+        <button class="key" type="button" aria-pressed="false"><span class="cap">老板键</span><span class="hint">按下试试</span></button>
+        <p class="sr" role="status"></p>
+      </div>
+      <div class="desk" aria-hidden="true">
+        <svg class="paper" viewBox="0 0 640 366" preserveAspectRatio="xMinYMin slice"><rect width="640" height="366" fill="#fdfcf9"/><rect width="640" height="34" fill="#efeae1"/><rect x="18" y="12" width="84" height="10" rx="5" fill="#b9b0a2"/><path fill="none" stroke="#e2dcd1" d="M0 64H640M0 94H640M0 124H640M0 154H640M0 184H640M0 214H640M0 244H640M0 274H640M0 304H640M0 334H640M0 364H640M44 34V366M170 34V366M262 34V366M354 34V366M446 34V366M538 34V366"/><g fill="#cdc5b8"><rect x="16" y="45" width="12" height="8" rx="4"/><rect x="56" y="45" width="72" height="8" rx="4"/><rect x="204" y="45" width="46" height="8" rx="4"/><rect x="312" y="45" width="30" height="8" rx="4"/><rect x="382" y="45" width="52" height="8" rx="4"/><rect x="474" y="45" width="52" height="8" rx="4"/><rect x="580" y="45" width="38" height="8" rx="4"/><rect x="16" y="75" width="12" height="8" rx="4"/><rect x="56" y="75" width="58" height="8" rx="4"/><rect x="220" y="75" width="30" height="8" rx="4"/><rect x="312" y="75" width="30" height="8" rx="4"/><rect x="382" y="75" width="52" height="8" rx="4"/><rect x="480" y="75" width="46" height="8" rx="4"/><rect x="588" y="75" width="30" height="8" rx="4"/><rect x="16" y="105" width="12" height="8" rx="4"/><rect x="56" y="105" width="72" height="8" rx="4"/><rect x="204" y="105" width="46" height="8" rx="4"/><rect x="296" y="105" width="46" height="8" rx="4"/><rect x="396" y="105" width="38" height="8" rx="4"/><rect x="496" y="105" width="30" height="8" rx="4"/><rect x="572" y="105" width="46" height="8" rx="4"/><rect x="16" y="135" width="12" height="8" rx="4"/><rect x="56" y="135" width="72" height="8" rx="4"/><rect x="220" y="135" width="30" height="8" rx="4"/><rect x="296" y="135" width="46" height="8" rx="4"/><rect x="388" y="135" width="46" height="8" rx="4"/><rect x="488" y="135" width="38" height="8" rx="4"/><rect x="580" y="135" width="38" height="8" rx="4"/><rect x="16" y="165" width="12" height="8" rx="4"/><rect x="56" y="165" width="90" height="8" rx="4"/><rect x="204" y="165" width="46" height="8" rx="4"/><rect x="296" y="165" width="46" height="8" rx="4"/><rect x="404" y="165" width="30" height="8" rx="4"/><rect x="480" y="165" width="46" height="8" rx="4"/><rect x="566" y="165" width="52" height="8" rx="4"/><rect x="16" y="195" width="12" height="8" rx="4"/><rect x="56" y="195" width="82" height="8" rx="4"/><rect x="212" y="195" width="38" height="8" rx="4"/><rect x="304" y="195" width="38" height="8" rx="4"/><rect x="396" y="195" width="38" height="8" rx="4"/><rect x="474" y="195" width="52" height="8" rx="4"/><rect x="572" y="195" width="46" height="8" rx="4"/><rect x="16" y="225" width="12" height="8" rx="4"/><rect x="56" y="225" width="58" height="8" rx="4"/><rect x="204" y="225" width="46" height="8" rx="4"/><rect x="312" y="225" width="30" height="8" rx="4"/><rect x="388" y="225" width="46" height="8" rx="4"/><rect x="480" y="225" width="46" height="8" rx="4"/><rect x="580" y="225" width="38" height="8" rx="4"/><rect x="16" y="255" width="12" height="8" rx="4"/><rect x="56" y="255" width="64" height="8" rx="4"/><rect x="198" y="255" width="52" height="8" rx="4"/><rect x="296" y="255" width="46" height="8" rx="4"/><rect x="382" y="255" width="52" height="8" rx="4"/><rect x="474" y="255" width="52" height="8" rx="4"/><rect x="580" y="255" width="38" height="8" rx="4"/><rect x="16" y="285" width="12" height="8" rx="4"/><rect x="56" y="285" width="72" height="8" rx="4"/><rect x="204" y="285" width="46" height="8" rx="4"/><rect x="296" y="285" width="46" height="8" rx="4"/><rect x="404" y="285" width="30" height="8" rx="4"/><rect x="496" y="285" width="30" height="8" rx="4"/><rect x="588" y="285" width="30" height="8" rx="4"/><rect x="16" y="315" width="12" height="8" rx="4"/><rect x="56" y="315" width="64" height="8" rx="4"/><rect x="204" y="315" width="46" height="8" rx="4"/><rect x="290" y="315" width="52" height="8" rx="4"/><rect x="388" y="315" width="46" height="8" rx="4"/><rect x="488" y="315" width="38" height="8" rx="4"/><rect x="580" y="315" width="38" height="8" rx="4"/><rect x="16" y="345" width="12" height="8" rx="4"/><rect x="56" y="345" width="58" height="8" rx="4"/><rect x="198" y="345" width="52" height="8" rx="4"/><rect x="304" y="345" width="38" height="8" rx="4"/><rect x="382" y="345" width="52" height="8" rx="4"/><rect x="480" y="345" width="46" height="8" rx="4"/><rect x="580" y="345" width="38" height="8" rx="4"/></g></svg>
+        <img class="app" src="assets/bilibili-960.webp" width="960" height="615" alt="" loading="lazy">
+        <div class="bar"><span class="tray"><img src="assets/icon.svg" width="22" height="22" alt=""></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="details wrap" id="details">
+    <h2>每天都用得上的细节</h2>
+    <ul>
+      <li><h3>回到上次的地方</h3><p>退出前在哪个平台，下次打开就在哪个平台。</p></li>
+      <li><h3>小窗接着播</h3><p>B 站的视频、番剧和直播都能小窗，翻别的页面也不中断。</p></li>
+      <li><h3>小竖屏</h3><p>把窗口变成手机大小，停在屏幕一侧播放。</p></li>
+      <li><h3>各平台分开设置</h3><p>启动页、默认画质、自动连播，每个平台单独记。</p></li>
+      <li><h3>关窗由你定</h3><p>每次询问、缩到托盘或直接退出，三选一。</p></li>
+      <li><h3>应用内更新</h3><p>从 0.2.1 起，在「设置 → 更新」检查新版，校验安装包后直接升级。</p></li>
+    </ul>
+  </section>
+
+  <section class="download wrap" id="download">
+    <div class="get">
+      <h2>下载 Jvideo</h2>
+      <p class="lead"><span data-ver>0.2.1</span>，适用于 Windows 10 / 11 x64。</p>
+      <div class="ways">
+        <a class="btn" data-dl href="https://download.imfourj.cn/jvideo/releases/v0.2.1/jvideo-setup-0.2.1-amd64.exe">国内直连下载</a>
+        <a class="btn line" href="https://github.com/deepfry666/myvideo/releases/latest">从 GitHub 下载</a>
+      </div>
+      <p class="meta">两个渠道的安装包完全一致，国内直连不用代理。</p>
+    </div>
+    <div class="notes">
+      <h3>安装时看到「Windows 已保护你的电脑」</h3>
+      <p>安装包暂时没有商业代码签名。点「更多信息」，再点「仍要运行」。</p>
+      <h3>从 0.2.0 升级</h3>
+      <p>退出 Jvideo，运行新版安装器，保留原来的安装目录即可。</p>
+      <h3>校验文件 SHA-256</h3>
+      <p class="sha"><code data-sha>82d32720ab0cbd21d0302c38f4b37d33b6f7dcab4a9648b5f9dfe0179f8a7a23</code><button type="button" class="copy">复制</button></p>
+    </div>
+  </section>
+</main>
+
+<footer class="wrap">
+  <p>Jvideo 是个人开源项目，基于 <a href="https://github.com/margbug01/MyDouyin">MyDouyin</a> 定制，以 <a href="https://github.com/deepfry666/myvideo/blob/main/LICENSE">Apache-2.0</a> 许可发布。与抖音、红果短剧、哔哩哔哩、网易云音乐没有隶属关系，截图中的内容归各自权利人所有。</p>
+  <p class="links"><a href="https://github.com/deepfry666/myvideo">源码</a><a href="https://github.com/deepfry666/myvideo/blob/main/CHANGELOG.md">更新说明</a><a href="https://github.com/deepfry666/myvideo/issues">反馈问题</a></p>
+</footer>
+<script src="main.js" defer></script>
+</body>
+</html>
