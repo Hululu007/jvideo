@@ -336,8 +336,15 @@ type app struct {
 	volume      float64 // 0 to 1
 	muted       bool
 	clear       bool    // 清屏: the video alone, without its text, rail or bullet comments
-	theater     bool    // 网页全屏: the video fills the window, the dock and bars away
-	theaterPrev bool    // theater as it was when full screen came on, which leaving it by toggle restores (#24)
+	theater             bool           // 网页全屏: the video fills the window, the dock and bars away
+	theaterPrev         bool           // theater as it was when full screen came on, which leaving it by toggle restores (#24)
+	portrait            bool           // 小竖屏模式: compact 9:16 companion player docked on the side
+	portraitPrevTheater bool           // theater state before entering portrait
+	portraitPrevPin     bool           // alwaysOnTop state before entering portrait
+	portraitPrevBounds  mygo.Rectangle // main window bounds before entering portrait
+	portraitPrevMax     bool           // whether main window was maximized before entering portrait
+	portraitBounds      mygo.Rectangle // last user-positioned portrait bounds in this session
+	portraitRestoring   bool           // waiting for restored bounds after leaving portrait
 	topLeftEnd  float32 // the top bar's left group's right edge, as laid out last (searchField)
 	topRightX   float32 // the top-right buttons' left edge, as laid out last
 	accountRect ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (chrome.go)
@@ -1687,6 +1694,20 @@ func (a *app) escape() {
 		if a.hgCloseAuthDialogs() {
 			return
 		}
+		if a.portrait {
+			if a.hg != nil && a.hg.player != nil {
+				hp := a.hg.player
+				if hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.dmSettingsOpen {
+					hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
+					return
+				}
+			}
+			if a.closePortraitOverlays() {
+				return
+			}
+			a.exitPortrait()
+			return
+		}
 		if a.theater || a.fullScreen() {
 			a.setFullScreen(false)
 			return
@@ -1711,6 +1732,31 @@ func (a *app) escape() {
 				a.bili.accountOpen = false
 				return
 			}
+		}
+		if a.portrait {
+			if a.bili != nil && a.bili.player != nil {
+				bp := a.bili.player
+				if bp.favOpen {
+					bp.favOpen = false
+					return
+				}
+				if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen {
+					bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
+					return
+				}
+			}
+			if a.bili != nil && a.bili.live != nil {
+				lp := a.bili.live
+				if lp.qualityOpen || lp.volumeOpen || lp.dmSettingsOpen {
+					lp.qualityOpen, lp.volumeOpen, lp.dmSettingsOpen = false, false, false
+					return
+				}
+			}
+			if a.closePortraitOverlays() {
+				return
+			}
+			a.exitPortrait()
+			return
 		}
 		if a.theater || a.fullScreen() {
 			a.setFullScreen(false)
@@ -1761,6 +1807,17 @@ func (a *app) escape() {
 	}
 	if a.sheet != nil && a.sheet.draft.emojiOpen {
 		a.sheet.draft.emojiOpen = false
+		return
+	}
+	if a.portrait {
+		if a.qualityOpen || a.speedOpen || a.volumeOpen || a.moreOpen || a.shareOpen {
+			a.qualityOpen, a.speedOpen, a.volumeOpen, a.moreOpen, a.shareOpen = false, false, false, false, false
+			return
+		}
+		if a.closePortraitOverlays() {
+			return
+		}
+		a.exitPortrait()
 		return
 	}
 	if a.theater { // out of 网页全屏 or full screen first
@@ -3120,6 +3177,9 @@ func Run() error {
 		}
 		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 			a.quitting = true
+			if a.portrait {
+				a.exitPortrait()
+			}
 			a.unregisterBossKey()
 		})
 		a.win.OnClose(func(e *mygo.CloseEvent) {

@@ -421,6 +421,17 @@ func (a *app) topRight(c *ui.Context) {
 		if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
 			a.toggleTheme()
 		}
+		if a.showsPlayer() && w >= 1120 && a.upd.found == nil {
+			tip := "小竖屏"
+			if k := a.bound(actPortrait).name; k != "" {
+				tip += " (" + k + ")"
+			}
+			pb := iconButton(c.Key("top-portrait"), iconPortrait, 16, pal.muted, "小竖屏")
+			pb.Tooltip(tip)
+			if pb.Clicked() {
+				a.togglePortrait()
+			}
+		}
 		if a.pinButton(c).Clicked() {
 			a.toggleAlwaysOnTop()
 		}
