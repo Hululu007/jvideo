@@ -19,8 +19,7 @@ import (
 type hgRootKind uint8
 
 const (
-	hgRootOrbit hgRootKind = iota
-	hgRootDiscover
+	hgRootDiscover hgRootKind = iota
 	hgRootRank
 	hgRootFilter
 	hgRootNew
@@ -29,8 +28,6 @@ const (
 
 func (r hgRootKind) title() string {
 	switch r {
-	case hgRootOrbit:
-		return "引力场"
 	case hgRootDiscover:
 		return "发现"
 	case hgRootRank:
@@ -42,7 +39,7 @@ func (r hgRootKind) title() string {
 	case hgRootTrack:
 		return "追剧"
 	default:
-		return "引力场"
+		return "发现"
 	}
 }
 
@@ -192,7 +189,6 @@ type hgApp struct {
 
 	root  hgRootKind
 	stack []*hgPage
-	orbit hgOrbitState
 
 	// Discover
 	discChannel string
@@ -432,10 +428,6 @@ func (a *app) hgSelectRoot(r hgRootKind) {
 		a.hgEnsureRootLoaded()
 		return
 	}
-	if r == hgRootOrbit {
-		a.hgCycleOrbit()
-		return
-	}
 	a.hgRefreshRoot()
 }
 
@@ -460,8 +452,6 @@ func (a *app) hgEnsureRootLoaded() {
 		return
 	}
 	switch h.root {
-	case hgRootOrbit:
-		a.hgEnsureOrbitLoaded()
 	case hgRootDiscover:
 		l := h.discoverList(h.discChannel)
 		if !l.loaded && !l.loading && l.err.Kind == hg.ErrKindNone {
@@ -492,8 +482,6 @@ func (a *app) hgRefreshRoot() {
 		return
 	}
 	switch h.root {
-	case hgRootOrbit:
-		a.hgCycleOrbit()
 	case hgRootDiscover:
 		a.hgLoadDiscover(h.discChannel, true)
 	case hgRootRank:
@@ -539,8 +527,6 @@ func (a *app) hgRetryIfErrored() {
 		return
 	}
 	switch h.root {
-	case hgRootOrbit:
-		a.hgRetryOrbit(h)
 	case hgRootDiscover:
 		l := h.discoverList(h.discChannel)
 		if l.err.Kind != hg.ErrKindNone {
@@ -643,7 +629,6 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 			l.cursor = nextCursor
 			a.hgPrefetchDiscoverCovers(h, channel)
 			a.saveHGDiscoverCache(channel, l.items)
-			a.onHGOrbitChannelLoaded(h, channel)
 		})
 	}()
 }

@@ -268,7 +268,7 @@ func TestHongguoShellViewAndAccentIsolation(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
-	for _, want := range []string{"Jvideo · 红果", "双星", "真人剧", "漫剧", "追剧"} {
+	for _, want := range []string{"Jvideo · 红果", "推荐", "真人剧", "漫剧", "发现", "追剧"} {
 		if !tt.HasText(want) {
 			t.Fatalf("Hongguo view missing %q: %q", want, tt.Texts())
 		}
@@ -381,16 +381,14 @@ func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
 		t.Fatalf("brandBarLeftFor(darwin) = %v, want %v", got, contentLeft+8)
 	}
 
-	home := &page{title: "引力场", grid: true}
+	feed := stub("推荐", 1)
 	picks := stub("精选", 2)
 	picks.grid = true
 	a := &app{
-		home:       home,
-		picks:      picks,
-		orbitPicks: picks,
-		feed:       stub("推荐", 1),
-		pages:      []*page{home},
-		hgDirect:   true,
+		picks:    picks,
+		feed:     feed,
+		pages:    []*page{feed},
+		hgDirect: true,
 		newHGService: func(cfg hg.Config) (hg.Service, error) {
 			return &fakeHGService{}, nil
 		},
@@ -409,27 +407,27 @@ func TestBrandSwitcherPositionUnifiedAcrossModesAndPages(t *testing.T) {
 		return box.X, box.Y
 	}
 
-	dyOrbitX, dyOrbitY := measure("Douyin 引力场")
+	dyFeedX, dyFeedY := measure("Douyin 推荐")
 
 	a.root(picks)
 	dyPicksX, dyPicksY := measure("Douyin 精选")
 
 	a.switchMode(modeHongguo)
-	hgOrbitX, hgOrbitY := measure("Hongguo 引力场")
-
-	a.hgSelectRoot(hgRootDiscover)
 	hgDiscX, hgDiscY := measure("Hongguo 发现")
+
+	a.hgSelectRoot(hgRootRank)
+	hgRankX, hgRankY := measure("Hongguo 榜单")
 
 	for _, tc := range []struct {
 		name string
 		x, y float32
 	}{
 		{"Douyin 精选", dyPicksX, dyPicksY},
-		{"Hongguo 引力场", hgOrbitX, hgOrbitY},
 		{"Hongguo 发现", hgDiscX, hgDiscY},
+		{"Hongguo 榜单", hgRankX, hgRankY},
 	} {
-		if tc.x != dyOrbitX || tc.y != dyOrbitY {
-			t.Fatalf("brand switcher jumped on %s: got (%v, %v), want (%v, %v)", tc.name, tc.x, tc.y, dyOrbitX, dyOrbitY)
+		if tc.x != dyFeedX || tc.y != dyFeedY {
+			t.Fatalf("brand switcher jumped on %s: got (%v, %v), want (%v, %v)", tc.name, tc.x, tc.y, dyFeedX, dyFeedY)
 		}
 	}
 }
