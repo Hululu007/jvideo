@@ -1,0 +1,379 @@
+name: 发布 Jvideo 正式版
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+concurrency:
+  group: release-stable
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: 校验版本与更新记录
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.number }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 校验标签、mygo.json、CHANGELOG 与 README 版本一致性
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "::error::正式版标签必须使用 vX.Y.Z 格式，当前为: ${tag}"
+            exit 1
+          fi
+          version="${tag#v}"
+
+          mygo_version=$(jq -r '.version // empty' mygo.json)
+          if [ "$mygo_version" != "$version" ]; then
+            echo "::error::mygo.json 中的 version (${mygo_version}) 与标签 (${version}) 不一致"
+            exit 1
+          fi
+
+          python3 - "$version" <<'PY_EOF'
+          import re
+          import sys
+          from pathlib import Path
+
+          version = sys.argv[1]
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = re.compile(
+              rf"(?ms)^## \[{re.escape(version)}\][^\S\r\n]*\r?\n(.*?)(?=^## |\Z)"
+          )
+          m = pattern.search(changelog)
+          if not m or not m.group(1).strip():
+              raise SystemExit(f"CHANGELOG.md 缺少 ## [{version}] 的更新记录")
+          Path("release-notes.md").write_text(m.group(1).strip() + "\n", encoding="utf-8")
+
+          readme = Path("README.md").read_text(encoding="utf-8")
+          refs = re.findall(
+              r"(?:releases/v|jvideo-(?:setup-)?)((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?=[/\-])",
+              readme,
+          )
+          if not refs:
+              raise SystemExit("README.md 中未找到静态版本号位点")
+          mismatch = sorted({v for v in refs if v != version})
+          if mismatch:
+              raise SystemExit(
+                  f"README.md 中存在未同步的版本号（{', '.join(mismatch)}），请统一更新为 {version}"
+              )
+          PY_EOF
+
+          echo "number=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: 上传发布说明
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
+  build-macos:
+    name: 构建 macOS (arm64 & amd64)
+    needs: prepare
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: 运行单元测试
+        run: go test -count=1 ./internal/...
+
+      - name: 构建 macOS DMG 安装镜像
+        env:
+          JVIDEO_VERSION: ${{ needs.prepare.outputs.version }}
+          LC_ALL: en_US.UTF-8
+        run: |
+          set -euo pipefail
+          go tool mygo build \
+            -platform darwin/arm64,darwin/amd64 \
+            -version "${JVIDEO_VERSION}" \
+            -o dist
+
+          arm_dmg="dist/darwin-arm64/jvideo-${JVIDEO_VERSION}-arm64.dmg"
+          amd_dmg="dist/darwin-amd64/jvideo-${JVIDEO_VERSION}-amd64.dmg"
+          test -s "$arm_dmg"
+          test -s "$amd_dmg"
+          mkdir -p upload
+          cp "$arm_dmg" "$amd_dmg" upload/
+          ls -lh upload/
+
+      - name: 上传 macOS 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: upload/*.dmg
+          if-no-files-found: error
+
+  build-windows:
+    name: 构建 Windows (amd64)
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 安装 Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: 运行单元测试
+        shell: pwsh
+        run: |
+          go test -count=1 ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/sign
+
+      - name: 构建 Windows NSIS 安装包
+        shell: pwsh
+        env:
+          JVIDEO_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          go tool mygo build -platform windows/amd64 -version "$env:JVIDEO_VERSION" -o dist
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $setup = "dist/windows-amd64/jvideo-setup-$($env:JVIDEO_VERSION)-amd64.exe"
+          if (-not (Test-Path $setup) -or (Get-Item $setup).Length -le 0) {
+            throw "未找到 Windows 安装包: $setup"
+          }
+          New-Item -ItemType Directory -Path upload -Force | Out-Null
+          Copy-Item $setup upload/
+          Get-ChildItem upload/
+
+      - name: 上传 Windows 产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: upload/*.exe
+          if-no-files-found: error
+
+  release:
+    name: 发布 GitHub Release
+    needs: [prepare, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      is_latest: ${{ steps.publish.outputs.is_latest }}
+    permissions:
+      contents: write
+    steps:
+      - name: 下载发布说明与全平台产物
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 生成 SHA256SUMS.txt
+        env:
+          JVIDEO_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          dmg_arm64="jvideo-${JVIDEO_VERSION}-arm64.dmg"
+          dmg_amd64="jvideo-${JVIDEO_VERSION}-amd64.dmg"
+          win_setup="jvideo-setup-${JVIDEO_VERSION}-amd64.exe"
+          sha256sum "$dmg_arm64" "$dmg_amd64" "$win_setup" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 创建或更新 GitHub 正式 Release
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JVIDEO_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          dmg_arm64="artifacts/jvideo-${JVIDEO_VERSION}-arm64.dmg"
+          dmg_amd64="artifacts/jvideo-${JVIDEO_VERSION}-amd64.dmg"
+          win_setup="artifacts/jvideo-setup-${JVIDEO_VERSION}-amd64.exe"
+          checksums="artifacts/SHA256SUMS.txt"
+          notes="artifacts/release-notes.md"
+
+          latest_flag="--latest"
+          is_latest="true"
+          latest_tag=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq '.tagName' 2>/dev/null || true)
+          if [[ "$latest_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            if [ "$latest_tag" != "$tag" ] && [ "$(printf '%s\n%s\n' "$latest_tag" "$tag" | sort -V | tail -n 1)" = "$latest_tag" ]; then
+              latest_flag="--latest=false"
+              is_latest="false"
+            fi
+          fi
+
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$tag" "$dmg_arm64" "$dmg_amd64" "$win_setup" "$checksums" \
+              --repo "$GITHUB_REPOSITORY" --clobber
+            gh release edit "$tag" --repo "$GITHUB_REPOSITORY" "$latest_flag" \
+              --title "Jvideo v${JVIDEO_VERSION}" --notes-file "$notes"
+          else
+            gh release create "$tag" "$dmg_arm64" "$dmg_amd64" "$win_setup" "$checksums" \
+              --repo "$GITHUB_REPOSITORY" --verify-tag "$latest_flag" \
+              --title "Jvideo v${JVIDEO_VERSION}" --notes-file "$notes"
+          fi
+          echo "is_latest=${is_latest}" >> "$GITHUB_OUTPUT"
+
+  sync-mirror:
+    name: 同步正式版到国内镜像
+    needs: [prepare, release]
+    if: needs.release.outputs.is_latest == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: 通过受限部署通道推送到 download.imfourj.cn
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JVIDEO_VERSION: ${{ needs.prepare.outputs.version }}
+          MIRROR_HOST: ${{ secrets.JVIDEO_MIRROR_HOST }}
+          MIRROR_SSH_KEY: ${{ secrets.JVIDEO_MIRROR_SSH_KEY }}
+          MIRROR_KNOWN_HOSTS: ${{ secrets.JVIDEO_MIRROR_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MIRROR_HOST}" ] || [ -z "${MIRROR_SSH_KEY}" ] || [ -z "${MIRROR_KNOWN_HOSTS}" ]; then
+            if [ "${GITHUB_REPOSITORY}" = "deepfry666/myvideo" ]; then
+              echo "::error::主仓库缺少国内镜像同步密钥，禁止静默跳过以免国内直连停更。"
+              exit 1
+            fi
+            echo "::notice::Fork 仓库未配置国内镜像同步密钥，跳过同步。"
+            exit 0
+          fi
+
+          workdir=$(mktemp -d)
+          trap 'rm -rf "$workdir"' EXIT
+
+          tag="v${JVIDEO_VERSION}"
+          dmg_arm64="jvideo-${JVIDEO_VERSION}-arm64.dmg"
+          dmg_amd64="jvideo-${JVIDEO_VERSION}-amd64.dmg"
+          win_setup="jvideo-setup-${JVIDEO_VERSION}-amd64.exe"
+
+          mkdir -p "$workdir/pkg"
+          for attempt in 1 2 3; do
+            if gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir "$workdir/pkg" --clobber \
+              --pattern "$dmg_arm64" \
+              --pattern "$dmg_amd64" \
+              --pattern "$win_setup" \
+              --pattern "SHA256SUMS.txt"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::下载正式版 Release 附件重试 3 次后仍失败。"
+              exit 1
+            fi
+            sleep 5
+          done
+
+          (cd "$workdir/pkg" && sha256sum -c SHA256SUMS.txt)
+          body=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json body --jq '.body')
+          arm_size=$(stat -c %s "$workdir/pkg/$dmg_arm64")
+          amd_size=$(stat -c %s "$workdir/pkg/$dmg_amd64")
+          win_size=$(stat -c %s "$workdir/pkg/$win_setup")
+          sums_size=$(stat -c %s "$workdir/pkg/SHA256SUMS.txt")
+
+          jq -n \
+            --arg tag "$tag" \
+            --arg body "$body" \
+            --arg dmg_arm64 "$dmg_arm64" \
+            --arg dmg_amd64 "$dmg_amd64" \
+            --arg win_setup "$win_setup" \
+            --argjson arm_size "$arm_size" \
+            --argjson amd_size "$amd_size" \
+            --argjson win_size "$win_size" \
+            --argjson sums_size "$sums_size" \
+            '{
+              tag_name: $tag,
+              body: $body,
+              draft: false,
+              prerelease: false,
+              assets: [
+                {
+                  name: $dmg_arm64,
+                  size: $arm_size,
+                  browser_download_url: ("https://download.imfourj.cn/jvideo/releases/" + $tag + "/" + $dmg_arm64)
+                },
+                {
+                  name: $dmg_amd64,
+                  size: $amd_size,
+                  browser_download_url: ("https://download.imfourj.cn/jvideo/releases/" + $tag + "/" + $dmg_amd64)
+                },
+                {
+                  name: $win_setup,
+                  size: $win_size,
+                  browser_download_url: ("https://download.imfourj.cn/jvideo/releases/" + $tag + "/" + $win_setup)
+                },
+                {
+                  name: "SHA256SUMS.txt",
+                  size: $sums_size,
+                  browser_download_url: ("https://download.imfourj.cn/jvideo/releases/" + $tag + "/SHA256SUMS.txt")
+                }
+              ]
+            }' > "$workdir/pkg/latest.json"
+
+          tar -czf "$workdir/payload.tar.gz" -C "$workdir/pkg" \
+            latest.json "$dmg_arm64" "$dmg_amd64" "$win_setup" SHA256SUMS.txt
+          tar_sha=$(sha256sum "$workdir/payload.tar.gz" | awk '{print $1}')
+
+          printf '%s\n' "$MIRROR_SSH_KEY" > "$workdir/id_ed25519"
+          chmod 600 "$workdir/id_ed25519"
+          printf '%s\n' "$MIRROR_KNOWN_HOSTS" > "$workdir/known_hosts"
+          chmod 644 "$workdir/known_hosts"
+
+          for attempt in 1 2 3; do
+            if ssh -i "$workdir/id_ed25519" \
+              -o BatchMode=yes \
+              -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$workdir/known_hosts" \
+              -o ConnectTimeout=15 \
+              "root@${MIRROR_HOST}" "publish-stable ${JVIDEO_VERSION} ${tar_sha}" < "$workdir/payload.tar.gz"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::国内镜像同步重试 3 次后仍失败。"
+              exit 1
+            fi
+            sleep 5
+          done
+
+          curl -fsSL --retry 3 --retry-delay 3 --max-time 20 "https://download.imfourj.cn/jvideo/latest.json" \
+            | jq -e \
+              --arg tag "$tag" \
+              --arg dmg_arm64 "$dmg_arm64" \
+              --arg dmg_amd64 "$dmg_amd64" \
+              --arg win_setup "$win_setup" \
+              --argjson arm_size "$arm_size" \
+              --argjson amd_size "$amd_size" \
+              --argjson win_size "$win_size" \
+              --argjson sums_size "$sums_size" '
+              .tag_name == $tag and
+              any(.assets[]; .name == $dmg_arm64 and .size == $arm_size) and
+              any(.assets[]; .name == $dmg_amd64 and .size == $amd_size) and
+              any(.assets[]; .name == $win_setup and .size == $win_size) and
+              any(.assets[]; .name == "SHA256SUMS.txt" and .size == $sums_size)
+            ' >/dev/null

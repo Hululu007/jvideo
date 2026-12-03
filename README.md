@@ -1,8 +1,32 @@
 # Jvideo
 
+<p>
+  <a href="https://github.com/deepfry666/myvideo/releases/latest"><img src="https://img.shields.io/github/v/release/deepfry666/myvideo?style=flat-square&label=最新版本" alt="最新正式版"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/deepfry666/myvideo?style=flat-square&label=开源协议" alt="Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/macOS-arm64%20%2F%20x64-191715?style=flat-square" alt="macOS">
+  <img src="https://img.shields.io/badge/Windows-x64-191715?style=flat-square" alt="Windows x64">
+</p>
+
 基于 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin) 精简与定制的个人原生三合一视频桌面客户端（macOS / Windows）。
 
 使用 Go + [MyGo](https://github.com/egoist/mygo) 构建，无 Electron、无安卓模拟器，原生硬件解码。
+
+## 下载安装
+
+两个渠道的安装包完全一致，国内网络推荐使用**国内直连镜像**（无需代理）：
+
+| 平台 | 国内直连镜像（免代理） | GitHub Release |
+| --- | --- | --- |
+| **macOS (Apple Silicon / M 系列)** | [jvideo-0.1.0-arm64.dmg](https://download.imfourj.cn/jvideo/releases/v0.1.0/jvideo-0.1.0-arm64.dmg) | [GitHub 下载](https://github.com/deepfry666/myvideo/releases/download/v0.1.0/jvideo-0.1.0-arm64.dmg) |
+| **macOS (Intel)** | [jvideo-0.1.0-amd64.dmg](https://download.imfourj.cn/jvideo/releases/v0.1.0/jvideo-0.1.0-amd64.dmg) | [GitHub 下载](https://github.com/deepfry666/myvideo/releases/download/v0.1.0/jvideo-0.1.0-amd64.dmg) |
+| **Windows (x64 安装包)** | [jvideo-setup-0.1.0-amd64.exe](https://download.imfourj.cn/jvideo/releases/v0.1.0/jvideo-setup-0.1.0-amd64.exe) | [GitHub 下载](https://github.com/deepfry666/myvideo/releases/download/v0.1.0/jvideo-setup-0.1.0-amd64.exe) |
+| **校验文件 / 版本清单** | [SHA256SUMS.txt](https://download.imfourj.cn/jvideo/releases/v0.1.0/SHA256SUMS.txt) · [latest.json](https://download.imfourj.cn/jvideo/latest.json) | [全部版本](https://github.com/deepfry666/myvideo/releases/latest) |
+
+- **macOS 首次打开提示「无法验证开发者」**：安装包目前为 ad-hoc 签名，打开 DMG 拖入「应用程序」后，如遇系统拦截可在终端执行 `xattr -dr com.apple.quarantine /Applications/Jvideo.app` 或在「系统设置 → 隐私与安全性」中点击「仍要打开」。
+- **Windows SmartScreen 提示**：安装包暂无商业代码签名，若提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。
+- **SHA-256 校验**：
+  - macOS：`shasum -a 256 jvideo-0.1.0-arm64.dmg`
+  - Windows PowerShell：`Get-FileHash .\jvideo-setup-0.1.0-amd64.exe -Algorithm SHA256`
 
 ## 内置模式
 
@@ -33,7 +57,7 @@ go run .
 go test ./internal/...
 ```
 
-### 打包发布（macOS + Windows）
+### 本地打包（macOS + Windows）
 
 ```sh
 # 在 macOS 上打包 Apple Silicon + Intel + Windows 便携包

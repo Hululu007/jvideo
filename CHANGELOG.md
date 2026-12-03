@@ -1,6 +1,18 @@
 # 更新说明
 
-## 0.2.67
+## [0.1.0]
+
+Jvideo 首个正式版，基于 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin) `v0.2.67` 精简定制：
+
+- **三模式精简**：保留 **抖音（`⌘1` / `Ctrl+1`）**、**红果短剧（`⌘2` / `Ctrl+2`）**、**哔哩哔哩（`⌘3` / `Ctrl+3`）**，移除 TikTok、YouTube、人人视频、MyTV 及对应海外/影视代码与资源。
+- **独立品牌与数据隔离**：应用更名为 `Jvideo`（Bundle ID：`dev.deepfry.jvideo`），独立配置、Cookie 与缓存目录，不与原版冲突。
+- **启动模式记忆**：自动记住上次退出/切换时的模式，首次启动默认进入抖音。
+- **断开上游热更新**：移除上游自动更新源配置，避免误覆盖定制版本。
+- **双端安装包与国内直连镜像**：提供 macOS（Apple Silicon / Intel）DMG 镜像与 Windows x64 安装包，并同步至 `download.imfourj.cn` 国内直连通道。
+
+## 上游 MyDouyin 历史记录
+
+### 0.2.67
 
 - 修复 Windows 上 B 站和红果视频只有声音、画面卡在封面或纯黑（感谢 @y1679967837-commits，#45；感谢 @gongdashu，#46）：Windows 以前把 B 站、红果、MyTV `.mpd` 这类分轨视频转成 MPEG-TS 交给系统播放器，而 Windows 解不出 TS 里的 HEVC 画面，只会出声。装了 HEVC 扩展的电脑看 B 站 4K 会自动选 HEVC，红果只提供 HEVC，所以几乎都播不了。现在 Windows 改为把音视频合成一路 fMP4 播放，HEVC 与 H.264 都能硬解出画；MSI 实测 B 站 4K HEVC 约 1 秒出画，拖动进度约 0.3 秒续播。没装 HEVC 扩展时，自动清晰度会停在有 H.264 的最高一档，不再选到只有 HEVC 的档位；B 站直播在 Windows 上也会避开 HEVC 的 TS 流。
 - 修复 YouTube 视频打不开、提示「解析播放参数失败：未在 base.js 中定位到签名函数」：YouTube 给部分登录用户换了新混淆的播放器脚本，签名函数里的关键字符串改成了查表，原来的识别方法找不到它。现在按函数结构识别，并一并处理新混淆需要的密钥，新旧播放器脚本都能正常解析。
