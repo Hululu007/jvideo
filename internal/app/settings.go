@@ -41,6 +41,7 @@ type settings struct {
 	PlaybackSpeed  float64  `json:"playbackSpeed"`
 	SpeedStep      float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
 	Muted           bool     `json:"muted"`
+	StartMute       *bool    `json:"startMute,omitempty"` // 启动时静音: nil or true starts Douyin silent
 	AutoCheckUpdate *bool    `json:"autoCheckUpdate,omitempty"` // nil or true enables automatic update checks
 	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
 	StartPage        string `json:"startPage,omitempty"`        // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
@@ -108,6 +109,7 @@ func (s settings) equal(other settings) bool {
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		s.SpeedStep == other.SpeedStep &&
 		s.Muted == other.Muted &&
+		eqBoolPtr(s.StartMute, other.StartMute, true) &&
 		eqBoolPtr(s.AutoCheckUpdate, other.AutoCheckUpdate, true) &&
 		s.Theme == other.Theme &&
 		s.StartPage == other.StartPage &&
@@ -198,7 +200,8 @@ func (a *app) loadSettings(file string) {
 	a.applyThemeSource()
 	a.loudnessNorm = s.LoudnessNorm
 	loudnessNormNow.Store(a.loudnessNorm)
-	a.setVolume(s.Volume, s.Muted)
+	a.startMuteOff = s.StartMute != nil && !*s.StartMute
+	a.applyVolume(s.Volume, s.Muted)
 	a.setSpeed(s.PlaybackSpeed)
 	a.speedStep = s.SpeedStep
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
@@ -254,7 +257,8 @@ func (a *app) current() settings {
 		Volume:           a.volume,
 		PlaybackSpeed:    a.playSpeed(),
 		SpeedStep:        a.playSpeedStep(),
-		Muted:            a.muted,
+		Muted:            a.muted && !a.startMuted,
+		StartMute:        boolFalse(a.startMuteOff),
 		AutoCheckUpdate:  autoCheckUpdate,
 		Theme:            a.theme,
 		StartPage:        a.startPage,
@@ -940,6 +944,13 @@ func (a *app) settingsBody(c *ui.Context) {
 		group("播放", func() {
 			startPageRow("startPage", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", "启动默认页选择", douyinStartPages, &a.startPage)
 			row("连播", "播完自动下一个", func() { ui.Switch(c.Key("autoNext"), &a.autoNext).Label("连播开关") })
+			row("启动时静音", "打开应用进入抖音时先不出声，手动开启声音后恢复原音量", func() {
+				on := !a.startMuteOff
+				if ui.Switch(c.Key("startMute"), &on).Label("启动时静音开关").Changed() {
+					a.startMuteOff = !on
+					a.soundChosen = true // for the next launch, not what plays now
+				}
+			})
 			row("跳过直播", "推荐、关注等视频流自动跳过直播间（「直播」页不受影响）", func() {
 				on := a.skipLive
 				if ui.Switch(c.Key("skipLive"), &on).Label("跳过直播开关").Changed() {
