@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -178,10 +179,13 @@ type setupApp struct {
 	errMsg    string
 	runningOp func()
 
-	dirInput ui.Handle
-	postFn   func(func()) // test hook; defaults to mygo.RunOnMain
-	browseFn func() (string, bool)
-	quitFn   func()
+	dirInput        ui.Handle
+	lastScreen      setupScreen
+	screenSeen      bool
+	screenEnteredAt time.Time
+	postFn          func(func()) // test hook; defaults to mygo.RunOnMain
+	browseFn        func() (string, bool)
+	quitFn          func()
 }
 
 func newSetupApp(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) *setupApp {
