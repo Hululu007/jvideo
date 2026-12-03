@@ -476,10 +476,12 @@ func (a *app) startLogin() {
 			case startupLoginKeep:
 				a.fill()
 			case startupLoginSignedIn:
+				a.accountGen++
 				a.signedIn = true
 				a.fill()
 				a.loadAccount()
 			case startupLoginLoggedOut:
+				a.accountGen++
 				a.signedIn = false
 				a.fill()
 				if a.mode == modeDouyin {
@@ -660,6 +662,9 @@ func (w *web) checkSignedIn(ctx context.Context) loginCheck {
 // under the app, to scan with the Douyin app. The login is in once Douyin,
 // asked from the page, says so; a cookie alone is not enough.
 func (a *app) openLogin() {
+	if !a.signedIn {
+		a.accountGen++
+	}
 	if a.loginOpen {
 		return
 	}
@@ -948,6 +953,7 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 			return
 		}
 		a.web.authGen.Add(1)
+		a.accountGen++
 		a.signedIn = true
 		a.toast = "已登录"
 		a.loadAccount()
@@ -959,6 +965,7 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 // what the account showed.
 func (a *app) logout() {
 	a.signedIn = false
+	a.accountGen++
 	a.loginGen++
 	a.web.authGen.Add(1)
 	if a.c != nil {
