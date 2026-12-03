@@ -102,13 +102,41 @@ func waitScreen(t *testing.T, s *setupApp, tt *ui.Tester, want setupScreen) {
 }
 
 func TestParseCLIArgs(t *testing.T) {
-	c := parseCLIArgs(`C:\Temp\jvideo-setup-0.1.0-amd64.exe`, []string{"/S", `/D=D:\Apps\Jvideo`})
-	if !c.silent || c.uninstall || c.dir != `D:\Apps\Jvideo` {
+	c := parseCLIArgs(`C:\Temp\jvideo-setup-0.1.0-amd64.exe`, []string{"/S", "--launch", `/D=D:\Apps\Jvideo`})
+	if !c.silent || !c.launch || c.uninstall || c.dir != `D:\Apps\Jvideo` {
 		t.Fatalf("unexpected cli: %+v", c)
 	}
 	u := parseCLIArgs(`C:\Users\me\AppData\Local\Programs\Jvideo\Uninstall.exe`, nil)
-	if !u.uninstall || u.silent {
+	if !u.uninstall || u.silent || u.launch {
 		t.Fatalf("expected uninstall mode from Uninstall.exe: %+v", u)
+	}
+}
+
+func TestRunSilentInstallAndLaunch(t *testing.T) {
+	bundle := makeTestBundle(t)
+	dest := filepath.Join(t.TempDir(), "Jvideo")
+	plat := &stubPlatform{
+		defaultDir: dest,
+		running:    true,
+	}
+	if err := runSilent(cliArgs{silent: true, launch: true, dir: dest}, bundle, plat); err != nil {
+		t.Fatalf("runSilent launch failed: %v", err)
+	}
+	if !plat.regWritten {
+		t.Fatalf("expected uninstall registry to be written")
+	}
+	wantExe := filepath.Join(dest, installer.ExeName)
+	if plat.launched != wantExe {
+		t.Fatalf("launched = %q, want %q", plat.launched, wantExe)
+	}
+
+	// Without --launch, silent install must not launch the app.
+	plat2 := &stubPlatform{defaultDir: dest}
+	if err := runSilent(cliArgs{silent: true, dir: dest}, bundle, plat2); err != nil {
+		t.Fatalf("runSilent no-launch failed: %v", err)
+	}
+	if plat2.launched != "" {
+		t.Fatalf("unexpected launch without --launch: %q", plat2.launched)
 	}
 }
 

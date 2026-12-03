@@ -24,6 +24,7 @@ var buildVersion = "0.2.0"
 type cliArgs struct {
 	silent    bool
 	uninstall bool
+	launch    bool
 	dir       string
 }
 
@@ -40,6 +41,8 @@ func parseCLIArgs(exePath string, args []string) cliArgs {
 		switch {
 		case lower == "/s" || lower == "-s" || lower == "--silent":
 			out.silent = true
+		case lower == "--launch" || lower == "-launch" || lower == "/launch":
+			out.launch = true
 		case lower == "--uninstall" || lower == "/uninstall" || lower == "-uninstall":
 			out.uninstall = true
 		case strings.HasPrefix(lower, "/d="):
@@ -127,13 +130,24 @@ func runSilent(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) e
 			dir = plat.DefaultInstallDir()
 		}
 	}
-	_, err := installer.Install(ctx, bundle, plat, installer.InstallOptions{
+	installedDir, err := installer.Install(ctx, bundle, plat, installer.InstallOptions{
 		InstallDir:        dir,
 		DesktopShortcut:   false,
 		StartMenuShortcut: true,
+		LaunchAfter:       cli.launch,
 		ForceCloseRunning: true,
 	}, nil)
-	return err
+	if err != nil {
+		return err
+	}
+	if cli.launch {
+		exeName := installer.ExeName
+		if bundle != nil && bundle.Meta.ExeName != "" {
+			exeName = bundle.Meta.ExeName
+		}
+		return plat.LaunchApp(filepath.Join(installedDir, exeName))
+	}
+	return nil
 }
 
 type setupScreen int

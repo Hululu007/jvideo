@@ -2,7 +2,16 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -99,5 +108,262 @@ func TestUpdatePillAndDialog(t *testing.T) {
 	tt.Frame()
 	if _, ok := tt.Find("有新版本 v9.9.9"); ok {
 		t.Fatal("dismissed update pill should hide until next check")
+	}
+}
+
+func TestParseSemverAndTrustedURL(t *testing.T) {
+	v020, ok := parseSemver("v0.2.0")
+	if !ok || v020.String() != "0.2.0" {
+		t.Fatalf("parseSemver v0.2.0: %+v %v", v020, ok)
+	}
+	v0100, ok := parseSemver("0.10.0")
+	if !ok || v0100.compare(v020) <= 0 {
+		t.Fatalf("expected 0.10.0 > 0.2.0")
+	}
+	for _, bad := range []string{"", "dev", "0.2", "v0.2.0-beta.1", "v0.2.0+build", "1.a.0"} {
+		if _, ok := parseSemver(bad); ok {
+			t.Fatalf("parseSemver(%q) unexpectedly succeeded", bad)
+		}
+	}
+
+	for _, good := range []string{
+		"https://download.imfourj.cn/jvideo/latest.json",
+		"https://api.github.com/repos/deepfry666/myvideo/releases/latest",
+		"https://github.com/deepfry666/myvideo/releases/download/v0.3.0/jvideo-setup-0.3.0-amd64.exe",
+		"https://release-assets.githubusercontent.com/github-production-release-asset/123",
+	} {
+		if err := isTrustedUpdateURL(good); err != nil {
+			t.Fatalf("expected trusted URL %q, got %v", good, err)
+		}
+	}
+	for _, bad := range []string{
+		"http://download.imfourj.cn/jvideo/latest.json",
+		"https://evil.example.com/latest.json",
+		"https://githubusercontent.com/file.exe",
+		"https://user:pass@download.imfourj.cn/jvideo/latest.json",
+		"https://pub-upstream.r2.dev/update.json",
+	} {
+		if err := isTrustedUpdateURL(bad); err == nil {
+			t.Fatalf("expected untrusted URL %q to be rejected", bad)
+		}
+	}
+}
+
+func TestReleaseUpdaterMirrorFallbackAndSHA256(t *testing.T) {
+	payload := []byte("fake-jvideo-installer-binary-payload-0.3.0")
+	sumBytes := sha256.Sum256(payload)
+	goodSum := hex.EncodeToString(sumBytes[:])
+	installerName := "jvideo-setup-0.3.0-amd64.exe"
+	serveBadSum := false
+
+	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "mirror unavailable", http.StatusServiceUnavailable)
+	}))
+	defer primary.Close()
+
+	var fallback *httptest.Server
+	fallback = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			feed := releaseFeed{
+				TagName: "v0.3.0",
+				Body:    "- 新增应用内检测更新\n- 支持一键静默升级",
+				HTMLURL: fallback.URL + "/releases/tag/v0.3.0",
+				Assets: []releaseAsset{
+					{Name: installerName, Size: int64(len(payload)), BrowserDownloadURL: fallback.URL + "/files/" + installerName},
+					{Name: checksumAssetName, Size: 100, BrowserDownloadURL: fallback.URL + "/files/" + checksumAssetName},
+				},
+			}
+			_ = json.NewEncoder(w).Encode(feed)
+		case "/files/" + checksumAssetName:
+			sum := goodSum
+			if serveBadSum {
+				sum = strings.Repeat("0", 64)
+			}
+			fmt.Fprintf(w, "%s  %s\n", sum, installerName)
+		case "/files/" + installerName:
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fallback.Close()
+
+	tmpBase := t.TempDir()
+	var launchedPath string
+	u := &releaseUpdater{
+		feeds:          []string{primary.URL + "/latest.json", fallback.URL + "/latest.json"},
+		currentVersion: func() string { return "0.2.0" },
+		goos:           "windows",
+		goarch:         "amd64",
+		packaged:       func() bool { return true },
+		httpClient:     fallback.Client(),
+		allowAnyHost:   true,
+		tempDir:        tmpBase,
+		launchSetup: func(p string) error {
+			launchedPath = p
+			return nil
+		},
+	}
+
+	rel, err := u.Check(context.Background())
+	if err != nil {
+		t.Fatalf("Check fallback failed: %v", err)
+	}
+	if rel == nil || rel.Version != "0.3.0" || rel.openOnly || !strings.Contains(rel.Notes, "新增应用内检测更新") {
+		t.Fatalf("unexpected release: %+v", rel)
+	}
+
+	var gotFinal bool
+	if err := rel.install(context.Background(), func(done, total int64) {
+		if total > 0 && done == total {
+			gotFinal = true
+		}
+	}); err != nil {
+		t.Fatalf("install failed: %v", err)
+	}
+	if !gotFinal || launchedPath == "" {
+		t.Fatalf("expected final progress and launched installer: final=%v path=%q", gotFinal, launchedPath)
+	}
+	gotData, err := os.ReadFile(launchedPath)
+	if err != nil || string(gotData) != string(payload) {
+		t.Fatalf("downloaded installer mismatch: err=%v data=%q", err, gotData)
+	}
+
+	// Up-to-date check returns nil release.
+	u.currentVersion = func() string { return "0.3.0" }
+	if upToDate, err := u.Check(context.Background()); err != nil || upToDate != nil {
+		t.Fatalf("expected up-to-date nil, got rel=%+v err=%v", upToDate, err)
+	}
+
+	// SHA-256 mismatch aborts install and cleans up temp directory.
+	u.currentVersion = func() string { return "0.2.0" }
+	serveBadSum = true
+	launchedPath = ""
+	relBad, err := u.Check(context.Background())
+	if err != nil || relBad == nil {
+		t.Fatalf("Check for bad sum test failed: rel=%+v err=%v", relBad, err)
+	}
+	badTmp := t.TempDir()
+	u.tempDir = badTmp
+	err = relBad.install(context.Background(), nil)
+	if err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("expected SHA-256 error, got %v", err)
+	}
+	if launchedPath != "" {
+		t.Fatalf("installer should not launch on checksum failure: %q", launchedPath)
+	}
+	if entries, _ := os.ReadDir(badTmp); len(entries) != 0 {
+		t.Fatalf("temp dir not cleaned up after checksum failure: %v", entries)
+	}
+
+	// Non-Windows platforms open the release page instead of running Windows setup.
+	var openedURL string
+	u.goos = "darwin"
+	u.openURL = func(raw string) error {
+		openedURL = raw
+		return nil
+	}
+	relMac, err := u.Check(context.Background())
+	if err != nil || relMac == nil || !relMac.openOnly {
+		t.Fatalf("expected openOnly release on darwin: rel=%+v err=%v", relMac, err)
+	}
+	if err := relMac.install(context.Background(), nil); err != nil {
+		t.Fatalf("openOnly install failed: %v", err)
+	}
+	if openedURL != fallback.URL+"/releases/tag/v0.3.0" {
+		t.Fatalf("openedURL = %q", openedURL)
+	}
+}
+
+func TestUpdateSettingsAndManualCheck(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	// Legacy v0.2.0 settings wrote "autoUpdate": false without a UI toggle;
+	// upgrading must default autoCheckUpdate to enabled.
+	if err := os.WriteFile(file, []byte(`{"danmaku":true,"volume":1,"playbackSpeed":1,"autoUpdate":false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	a.loadSettings(file)
+	if !a.upd.auto {
+		t.Fatalf("expected autoCheckUpdate to default true when migrating from legacy settings")
+	}
+
+	var quitCalled bool
+	a.quitFn = func() { quitCalled = true }
+
+	tt := newTester(a)
+	pump := func(what string) {
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatalf("%s: nothing came back", what)
+		}
+		tt.Frame()
+	}
+
+	a.upd.check = func(context.Context) (*release, error) { return nil, nil }
+	a.openSettings(settingsUpdate)
+	tt.Frame()
+	if !tt.HasText("版本与更新") || !tt.HasText("自动检查更新") {
+		t.Fatalf("missing update settings rows: %q", tt.Texts())
+	}
+
+	// Toggle off automatic checks and verify persistence.
+	if err := tt.Click("自动检查更新开关"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.upd.auto {
+		t.Fatalf("expected autoCheckUpdate switch to turn off")
+	}
+	reloaded := &app{}
+	reloaded.loadSettings(file)
+	if reloaded.upd.auto {
+		t.Fatalf("expected autoCheckUpdate=false to persist across reload")
+	}
+
+	// Manual check -> up to date.
+	if err := tt.Click("检查更新"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	pump("up to date check")
+	if !tt.HasText("已是最新版本") {
+		t.Fatalf("expected 已是最新版本, texts=%q", tt.Texts())
+	}
+
+	// Manual check -> finds new version -> open dialog -> install quits app cleanly.
+	a.upd.check = func(context.Context) (*release, error) {
+		return &release{
+			Version: "0.3.0",
+			Notes:   "- 全新自动更新",
+			install: func(context.Context, func(int64, int64)) error { return nil },
+		}, nil
+	}
+	if err := tt.Click("检查更新"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	pump("found update check")
+	if !tt.HasText("发现新版本 v0.3.0") || !tt.HasText("查看更新") {
+		t.Fatalf("expected new version status in settings: %q", tt.Texts())
+	}
+	if err := tt.Click("查看更新"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.settingsOpen || !a.upd.dialogOpen {
+		t.Fatalf("expected settings closed and update dialog opened: settings=%v dialog=%v", a.settingsOpen, a.upd.dialogOpen)
+	}
+	if err := tt.Click("更新并重启"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	pump("install complete")
+	if !quitCalled || !a.quitting {
+		t.Fatalf("expected clean quit after installer launch: quitCalled=%v quitting=%v", quitCalled, a.quitting)
 	}
 }

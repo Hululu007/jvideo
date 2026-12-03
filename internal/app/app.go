@@ -3275,6 +3275,7 @@ func Run() error {
 			a.hgOpenReleaseNotice(launchNotice)
 		}
 		a.startMainWatch()
+		a.watchUpdates()
 		mygo.Theme.OnUpdated(func() { a.post(func() {}) })
 		if dir := os.Getenv("DY_SHOT"); dir != "" {
 			go a.selfCheck(dir)

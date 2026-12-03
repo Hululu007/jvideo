@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/netease"
@@ -38,8 +39,8 @@ type settings struct {
 	Volume         float64  `json:"volume"`
 	PlaybackSpeed  float64  `json:"playbackSpeed"`
 	SpeedStep      float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
-	Muted          bool     `json:"muted"`
-	AutoUpdate     bool     `json:"autoUpdate"`
+	Muted           bool     `json:"muted"`
+	AutoCheckUpdate *bool    `json:"autoCheckUpdate,omitempty"` // nil or true enables automatic update checks
 	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
 	StartPage        string `json:"startPage,omitempty"`        // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
 	Mode             string `json:"mode,omitempty"`
@@ -106,7 +107,7 @@ func (s settings) equal(other settings) bool {
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		s.SpeedStep == other.SpeedStep &&
 		s.Muted == other.Muted &&
-		s.AutoUpdate == other.AutoUpdate &&
+		eqBoolPtr(s.AutoCheckUpdate, other.AutoCheckUpdate, true) &&
 		s.Theme == other.Theme &&
 		s.StartPage == other.StartPage &&
 		s.Mode == other.Mode &&
@@ -160,7 +161,11 @@ func (a *app) loadSettings(file string) {
 	if s.HGDirect != nil {
 		hgDirect = *s.HGDirect
 	}
-	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, s.AutoUpdate
+	autoCheckUpdate := true
+	if s.AutoCheckUpdate != nil {
+		autoCheckUpdate = *s.AutoCheckUpdate
+	}
+	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
 	a.setSkipLive(s.SkipLive)
 	a.setDanmakuStyle(danmakuStyle{
 		Speed:   s.DanmakuSpeed,
@@ -224,6 +229,7 @@ func (a *app) current() settings {
 		f := false
 		return &f
 	}
+	autoCheckUpdate := boolFalse(!a.upd.auto)
 	dmMerge := boolFalse(a.dmMergeOff)
 	bossKey := ""
 	if a.bossKey.key != 0 {
@@ -248,7 +254,7 @@ func (a *app) current() settings {
 		PlaybackSpeed:    a.playSpeed(),
 		SpeedStep:        a.playSpeedStep(),
 		Muted:            a.muted,
-		AutoUpdate:       a.upd.auto,
+		AutoCheckUpdate:  autoCheckUpdate,
 		Theme:            a.theme,
 		StartPage:        a.startPage,
 		Mode:             a.mode.String(),
@@ -547,9 +553,10 @@ const (
 	settingsNetease
 	settingsKeys
 	settingsAccount
+	settingsUpdate
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键", "账号"}
+var settingsPageNames = [...]string{"播放", "弹幕", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键", "账号", "更新"}
 
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
@@ -614,7 +621,12 @@ func (a *app) settingsDialog(c *ui.Context) {
 							b.Background(pal.hover)
 						}
 						b.Children(func() {
-							ui.Text(c, name).FontSize(14).FontWeight(onOff(on, 600, 400)).TextColor(onOff(on, pal.strong, pal.muted))
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								ui.Text(c, name).FontSize(14).FontWeight(onOff(on, 600, 400)).TextColor(onOff(on, pal.strong, pal.muted))
+								if p == settingsUpdate && a.upd.found != nil {
+									ui.Box(c).Size(6, 6).Radius(3).Background(pal.accent)
+								}
+							})
 						})
 						if b.Clicked() {
 							a.settingsPage = p
@@ -1205,6 +1217,65 @@ func (a *app) settingsBody(c *ui.Context) {
 		}
 		group("", func() {
 			douyinAccountRow()
+		})
+	case settingsUpdate:
+		cur := strings.TrimSpace(mygo.App.Version())
+		verTitle := "当前版本（开发版）"
+		if cur != "" {
+			verTitle = "当前版本 v" + cur
+		}
+		note := "优先通过国内直连镜像检查，失败自动回退 GitHub Release"
+		switch {
+		case a.upd.checking:
+			note = "正在检查新版本…"
+		case a.upd.busy && a.upd.progress < 1:
+			note = "正在下载新版本 " + percent(a.upd.progress)
+		case a.upd.busy:
+			note = "正在安装更新，完成后自动重启"
+		case a.upd.err != "":
+			note = a.upd.err
+		case a.upd.checkErr != "":
+			note = a.upd.checkErr
+		case a.upd.found != nil:
+			note = "发现新版本 v" + a.upd.found.Version
+		case a.upd.latest:
+			note = "已是最新版本"
+		}
+		group("版本与更新", func() {
+			row(verTitle, note, func() {
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if a.upd.found != nil {
+						actionLabel := "查看更新"
+						if a.upd.busy {
+							actionLabel = "查看进度"
+						}
+						if ui.Button(c.Key("update-open-dialog"), actionLabel).Clicked() {
+							a.settingsOpen = false
+							a.upd.dialogOpen = true
+						}
+					}
+					checkLabel := "检查更新"
+					if a.upd.checking {
+						checkLabel = "检查中…"
+					}
+					b := ui.Button(c.Key("update-check-now"), checkLabel)
+					if a.upd.checking || a.upd.busy || a.upd.check == nil {
+						b.Disabled(true)
+					} else if b.Clicked() {
+						a.checkUpdate(true)
+					}
+				})
+			})
+			row("自动检查更新", "启动时与后台定期检查 Jvideo 正式版更新", func() {
+				ui.Switch(c.Key("autoCheckUpdate"), &a.upd.auto).Label("自动检查更新开关")
+			})
+			row("发布页面", "在浏览器中查看 Jvideo 正式版与完整更新日志", func() {
+				if ui.Button(c.Key("update-open-releases"), "打开发布页").Clicked() {
+					if err := mygo.Shell.OpenExternal(defaultReleasesPageURL); err != nil {
+						a.toast = "无法打开发布页：" + err.Error()
+					}
+				}
+			})
 		})
 	}
 }
