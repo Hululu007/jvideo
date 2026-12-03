@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -13,6 +14,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
+	"douyin/internal/netease"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -48,6 +50,8 @@ func (a *app) currentHubSource() hub.Source {
 		return hub.Hongguo
 	case modeBili:
 		return hub.Bili
+	case modeNetease:
+		return hub.Netease
 	}
 	return hub.Douyin
 }
@@ -323,6 +327,10 @@ func (a *app) hubImages(src hub.Source) *images {
 		if a.bili != nil {
 			return a.bili.img
 		}
+	case hub.Netease:
+		if a.netease != nil {
+			return a.netease.img
+		}
 	}
 	return a.img
 }
@@ -356,6 +364,21 @@ func (a *app) hubOpenItem(it hub.Item) {
 			return
 		}
 		a.biliOpenVideoAt(bili.Video{BVID: it.ID, Title: it.Title, Cover: it.Cover, Duration: it.Duration}, it.Progress)
+	case hub.Netease:
+		a.switchMode(modeNetease)
+		if id, err := strconv.ParseInt(it.ID, 10, 64); err == nil && id > 0 {
+			var artists []string
+			if it.Author != "" {
+				artists = strings.Split(it.Author, " / ")
+			}
+			a.neteasePlaySong(netease.Song{
+				ID:       id,
+				Name:     it.Title,
+				Artists:  artists,
+				CoverURL: it.Cover,
+				Duration: it.Duration,
+			})
+		}
 	default:
 		a.switchMode(modeDouyin)
 		if it.Live || a.c == nil {
@@ -376,6 +399,9 @@ func (a *app) hubOpenNative(src hub.Source, q string) {
 	case hub.Bili:
 		a.switchMode(modeBili)
 		a.biliSearch(q)
+	case hub.Netease:
+		a.switchMode(modeNetease)
+		a.neteaseSearch(q)
 	default:
 		a.switchMode(modeDouyin)
 		a.query = q
@@ -721,6 +747,8 @@ func hubSourceColor(src hub.Source) ui.Color {
 		return hongguoAccent
 	case hub.Bili:
 		return biliAccent
+	case hub.Netease:
+		return neteaseAccent
 	}
 	return douyinAccent
 }

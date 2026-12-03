@@ -26,6 +26,9 @@ type Music struct {
 	mu     sync.Mutex
 	vol    float64
 	muted  bool
+	loop   bool
+	ended  bool
+	onEnd  func()
 	closed bool
 }
 
@@ -66,7 +69,21 @@ func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, en
 	if start > 0 {
 		p.Seek(start)
 	}
-	m := &Music{p: p, norm: norm, release: release, vol: 1}
+	m := &Music{p: p, norm: norm, release: release, vol: 1, loop: true}
+	p.OnEnd(func() {
+		m.mu.Lock()
+		if m.closed || m.loop {
+			m.mu.Unlock()
+			return
+		}
+		wasEnded := m.ended
+		m.ended = true
+		cb := m.onEnd
+		m.mu.Unlock()
+		if !wasEnded && cb != nil {
+			go cb()
+		}
+	})
 	m.apply()
 	return m, nil
 }
@@ -118,9 +135,51 @@ func (m *Music) apply() {
 	m.p.SetVolume(v)
 }
 
-func (m *Music) Play() { m.p.Play() }
+func (m *Music) Play() {
+	m.mu.Lock()
+	m.ended = false
+	m.mu.Unlock()
+	m.p.Play()
+}
 
 func (m *Music) Pause() { m.p.Pause() }
+
+// Seek moves playback to at, clamping to [0, Duration].
+func (m *Music) Seek(at time.Duration) {
+	if at < 0 {
+		at = 0
+	}
+	if dur := m.p.Duration(); dur > 0 && at > dur {
+		at = dur
+	}
+	m.mu.Lock()
+	m.ended = false
+	m.mu.Unlock()
+	m.p.Seek(at)
+}
+
+// SetLoop controls whether the track repeats automatically at its end.
+func (m *Music) SetLoop(loop bool) {
+	m.mu.Lock()
+	m.loop = loop
+	m.mu.Unlock()
+	m.p.SetLoop(loop)
+}
+
+// OnEnd registers a callback invoked on a separate goroutine when non-looping
+// playback reaches the end of the track.
+func (m *Music) OnEnd(fn func()) {
+	m.mu.Lock()
+	m.onEnd = fn
+	m.mu.Unlock()
+}
+
+// Ended reports whether a non-looping track has played to its end.
+func (m *Music) Ended() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ended
+}
 
 func (m *Music) SetMuted(muted bool) {
 	m.mu.Lock()

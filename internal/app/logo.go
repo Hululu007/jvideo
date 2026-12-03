@@ -51,3 +51,19 @@ var biliLogo = func() *ui.Bitmap {
 	}
 	return b
 }()
+
+// netease_logo.png is the NetEase Cloud Music rounded-square badge at 128 pixels,
+// drawn from resources/netease-icon.svg.
+//
+//go:embed netease_logo.png
+var neteaseLogoPNG []byte
+
+// neteaseLogo is the NetEase Cloud Music mode icon, shown in the top-left brand
+// switcher and brand menu.
+var neteaseLogo = func() *ui.Bitmap {
+	b, err := ui.DecodeBitmap(neteaseLogoPNG)
+	if err != nil {
+		panic(err)
+	}
+	return b
+}()

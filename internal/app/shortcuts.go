@@ -167,7 +167,7 @@ var keyGroups = []struct {
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku}},
 	{"红果短剧", nil, []keyActionID{actHGComments}},
 	{"窗口", []fixedKey{
-		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3", "Ctrl + 1 / 2 / 3"), "切换抖音 / 红果短剧 / 哔哩哔哩"},
+		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3 / ⌘4", "Ctrl + 1 / 2 / 3 / 4"), "切换抖音 / 红果短剧 / 哔哩哔哩 / 网易云音乐"},
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
@@ -502,6 +502,10 @@ func (a *app) seekBy() func(d time.Duration) {
 		if a.biliPlaying() {
 			return a.biliSeekRelative
 		}
+	case modeNetease:
+		if a.neteaseHasTrack() {
+			return a.neteaseSeekRelative
+		}
 	}
 	return nil
 }
@@ -529,6 +533,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	case a.hgPlaying() && a.hg.player != nil:
 		scope = scopeHG
 	case a.biliPlaying() || a.biliLivePlaying():
+	case a.mode == modeNetease && a.neteaseHasTrack():
 	case s != nil:
 		scope = scopeDouyin
 	default:
@@ -596,6 +601,8 @@ func (a *app) playPause(blocked, shortVideoBlocked bool) func() {
 		return a.biliTogglePlay
 	case a.biliLivePlaying():
 		return a.biliToggleLivePlay
+	case a.mode == modeNetease && a.neteaseHasTrack():
+		return a.neteaseTogglePlay
 	}
 	return nil
 }

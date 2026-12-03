@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-191715?style=flat-square" alt="Windows x64">
 </p>
 
-基于 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin) 精简与定制的个人原生三合一视频桌面客户端。
+基于 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin) 精简与定制的个人原生四合一影音桌面客户端。
 
 使用 Go + [MyGo](https://github.com/egoist/mygo) 构建，无 Electron、无安卓模拟器，原生硬件解码。
 
@@ -35,6 +35,7 @@ Get-FileHash .\jvideo-setup-0.1.0-amd64.exe -Algorithm SHA256
 | `Ctrl+1` | **抖音** (`Jvideo · 抖音`) | 引力场首页、精选/推荐/关注/朋友/直播/短剧、原生硬解、弹幕、评论与带图回复、私信通知 |
 | `Ctrl+2` | **红果短剧** (`Jvideo · 红果`) | 免登录看免费短剧与漫剧、双星引力场、流式 CENC 解密、弹幕评论与本地追剧续播 |
 | `Ctrl+3` | **哔哩哔哩** (`Jvideo · B站`) | 首页/动态/热门/排行榜/番剧/直播、DASH→HLS 硬解、分段弹幕、AI 字幕、扫码登录 |
+| `Ctrl+4` | **网易云音乐** (`Jvideo · 网易云`) | 发现/歌单广场/排行榜/我的歌单、单曲与歌单搜索、实时双语滚动歌词、队列与音质切换、扫码登录 |
 
 ## 相对上游的主要定制
 

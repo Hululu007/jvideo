@@ -13,6 +13,8 @@ import (
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/netease"
 )
 
 // settings are what the app keeps between launches: the choices of the
@@ -41,6 +43,7 @@ type settings struct {
 	AutoUpdate     bool     `json:"autoUpdate"`
 	Theme          string   `json:"theme,omitempty"` // "", "light", or "dark"
 	Mode           string   `json:"mode,omitempty"`
+	NeteaseQuality string   `json:"neteaseQuality,omitempty"`
 	HGDirect      *bool   `json:"hgDirect,omitempty"`
 	HGSignerURL   string  `json:"hgSignerURL,omitempty"`
 	HGSignerToken string  `json:"hgSignerToken,omitempty"`
@@ -93,6 +96,7 @@ func (s settings) equal(other settings) bool {
 		s.AutoUpdate == other.AutoUpdate &&
 		s.Theme == other.Theme &&
 		s.Mode == other.Mode &&
+		s.NeteaseQuality == other.NeteaseQuality &&
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
@@ -144,6 +148,7 @@ func (a *app) loadSettings(file string) {
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.orbit.theme = s.Theme
 	a.mode = parseAppMode(s.Mode)
+	a.neteaseQuality = netease.ParseQuality(s.NeteaseQuality)
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
@@ -194,6 +199,7 @@ func (a *app) current() settings {
 		AutoUpdate:     a.upd.auto,
 		Theme:          a.orbit.theme,
 		Mode:           a.mode.String(),
+		NeteaseQuality: string(a.neteaseQuality),
 		HGDirect:       &hgDirect,
 		HGSignerURL:    strings.TrimSpace(a.hgSignerURL),
 		HGSignerToken:  strings.TrimSpace(a.hgSignerToken),
@@ -284,7 +290,7 @@ func (a *app) settingsDialog(c *ui.Context) {
 					ui.Text(c, "设置").FontSize(17).FontWeight(700).TextColor(pal.strong).Padding(0, 10, 14, 10)
 					for i, name := range settingsPageNames {
 						p := settingsPage(i)
-						if p == settingsAccount && a.c == nil && a.mode != modeHongguo && a.mode != modeBili {
+						if p == settingsAccount && a.c == nil && a.mode != modeHongguo && a.mode != modeBili && a.mode != modeNetease {
 							continue
 						}
 						on := p == a.settingsPage
@@ -634,7 +640,31 @@ func (a *app) settingsBody(c *ui.Context) {
 		}
 		if a.mode == modeBili {
 			b := a.ensureBili()
+			if a.mode == modeNetease {
+			n := a.ensureNetease()
 			who := "没登录"
+			if n.signedIn {
+				who = n.account.Nickname
+				if who == "" {
+					who = "已登录"
+				}
+			}
+			group("", func() {
+				row("网易云音乐账号", who, func() {
+					if !n.signedIn {
+						if ui.Button(c.Key("netease-settings-login"), "扫码登录").Clicked() {
+							a.settingsOpen = false
+							a.neteaseOpenLogin()
+						}
+					} else if ui.Button(c.Key("netease-settings-logout"), "退出登录").Clicked() {
+						a.settingsOpen = false
+						a.neteaseLogout()
+					}
+				})
+			})
+			return
+		}
+		who := "没登录"
 			if b.signedIn {
 				who = b.account.Name
 				if who == "" {
@@ -651,6 +681,30 @@ func (a *app) settingsBody(c *ui.Context) {
 					} else if ui.Button(c.Key("bili-settings-logout"), "退出登录").Clicked() {
 						a.settingsOpen = false
 						a.biliLogout()
+					}
+				})
+			})
+			return
+		}
+		if a.mode == modeNetease {
+			n := a.ensureNetease()
+			who := "没登录"
+			if n.signedIn {
+				who = n.account.Nickname
+				if who == "" {
+					who = "已登录"
+				}
+			}
+			group("", func() {
+				row("网易云音乐账号", who, func() {
+					if !n.signedIn {
+						if ui.Button(c.Key("netease-settings-login"), "扫码登录").Clicked() {
+							a.settingsOpen = false
+							a.neteaseOpenLogin()
+						}
+					} else if ui.Button(c.Key("netease-settings-logout"), "退出登录").Clicked() {
+						a.settingsOpen = false
+						a.neteaseLogout()
 					}
 				})
 			})

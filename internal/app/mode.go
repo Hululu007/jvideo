@@ -11,6 +11,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/hg"
+	"douyin/internal/netease"
 )
 
 // appMode selects which top-level product surface is active in the window.
@@ -20,6 +21,7 @@ const (
 	modeDouyin appMode = iota
 	modeHongguo
 	modeBili
+	modeNetease
 )
 
 func (m appMode) String() string {
@@ -28,6 +30,8 @@ func (m appMode) String() string {
 		return "hongguo"
 	case modeBili:
 		return "bilibili"
+	case modeNetease:
+		return "netease"
 	}
 	return "douyin"
 }
@@ -38,6 +42,8 @@ func parseAppMode(s string) appMode {
 		return modeHongguo
 	case "bilibili", "bili":
 		return modeBili
+	case "netease", "ncm", "music":
+		return modeNetease
 	}
 	return modeDouyin
 }
@@ -54,6 +60,8 @@ func (a *app) windowTitle() string {
 		return "Jvideo · 红果"
 	case modeBili:
 		return "Jvideo · B站"
+	case modeNetease:
+		return "Jvideo · 网易云"
 	}
 	return "Jvideo · 抖音"
 }
@@ -64,6 +72,8 @@ func (a *app) brandLogo() *ui.Bitmap {
 		return hongguoLogo
 	case modeBili:
 		return biliLogo
+	case modeNetease:
+		return neteaseLogo
 	}
 	return logo
 }
@@ -297,6 +307,63 @@ func (a *app) biliClose() {
 	a.bili = nil
 }
 
+func (a *app) neteaseDir() string {
+	if a.settingsFile == "" {
+		return ""
+	}
+	return filepath.Dir(a.settingsFile)
+}
+
+func (a *app) neteaseConfig() netease.Config {
+	return netease.Config{
+		ProfileDir: a.neteaseDir(),
+		Direct:     true,
+	}
+}
+
+// ensureNetease lazily creates the NetEase Cloud Music state and pure-Go client
+// on first entry into modeNetease.
+func (a *app) ensureNetease() *neteaseApp {
+	if a.netease != nil {
+		return a.netease
+	}
+	cfg := a.neteaseConfig()
+	n := newNeteaseApp(cfg, a.neteaseQuality)
+	newSvc := a.newNeteaseService
+	if newSvc == nil {
+		newSvc = func(c netease.Config) netease.Service {
+			return netease.New(c)
+		}
+	}
+	n.svc = newSvc(cfg)
+	n.initImages(a)
+	a.netease = n
+	return n
+}
+
+// neteaseSuspend pauses active NetEase audio playback and closes auth dialogs
+// when switching to another mode, preserving queue and current track position.
+func (a *app) neteaseSuspend() {
+	if a.netease == nil {
+		return
+	}
+	a.neteaseCloseLogin()
+	a.netease.accountOpen = false
+	a.netease.queueOpen = false
+	a.netease.qualityOpen = false
+	a.netease.volumeOpen = false
+	a.neteasePauseForSuspend()
+}
+
+// neteaseClose releases all NetEase audio resources on window close.
+func (a *app) neteaseClose() {
+	if a.netease != nil {
+		a.neteaseCloseLogin()
+		a.neteaseReleaseAudio()
+		a.netease = nil
+	}
+}
+
 // switchMode transitions cleanly between Douyin, Hongguo, and Bilibili,
 // releasing active media from the outgoing mode and lazily initializing the
 // target mode.
@@ -340,6 +407,8 @@ func (a *app) switchMode(next appMode) {
 		a.hgSuspend()
 	case modeBili:
 		a.biliSuspend()
+	case modeNetease:
+		a.neteaseSuspend()
 	}
 
 	a.mode = next
@@ -353,6 +422,9 @@ func (a *app) switchMode(next appMode) {
 	case modeBili:
 		a.ensureBili()
 		a.biliEnsureActiveLoaded()
+	case modeNetease:
+		a.ensureNetease()
+		a.neteaseEnsureActiveLoaded()
 	default:
 		a.startDouyinServices()
 	}
@@ -456,6 +528,13 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			title:    "哔哩哔哩",
 			subtitle: "B站首页 · 热门 · 弹幕",
 			hint:     onOff(runtime.GOOS == "darwin", "⌘3", "Ctrl+3"),
+		},
+		{
+			mode:     modeNetease,
+			icon:     neteaseLogo,
+			title:    "网易云音乐",
+			subtitle: "推荐歌单 · 榜单 · 歌词",
+			hint:     onOff(runtime.GOOS == "darwin", "⌘4", "Ctrl+4"),
 		},
 	}
 
