@@ -2388,6 +2388,14 @@ func (c *Client) LiveRooms() Pager[Video] {
 	})
 }
 
+const (
+	maxImageBytes     = 8 << 20
+	maxSaveImageBytes = 64 << 20
+)
+
+// ErrImageTooLarge reports that an image response exceeds the configured size limit.
+var ErrImageTooLarge = errors.New("dy: image exceeds size limit")
+
 // Image fetches a picture Douyin serves (a cover, an avatar), whose CDN wants
 // the page's Referer as its videos' does.
 func (c *Client) Image(u string) ([]byte, error) {
@@ -2405,7 +2413,98 @@ func (c *Client) Image(u string) ([]byte, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("dy: image %s", resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.ContentLength > maxImageBytes {
+		return nil, fmt.Errorf("%w (%d MiB)", ErrImageTooLarge, maxImageBytes>>20)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxImageBytes {
+		return nil, fmt.Errorf("%w (%d MiB)", ErrImageTooLarge, maxImageBytes>>20)
+	}
+	return b, nil
+}
+
+// DownloadImage streams an original picture (up to 64 MiB) to a temporary file
+// in dir, honoring ctx cancellation and cleaning up on any failure or overflow.
+// On success the caller owns tmpPath and receives up to the first 64 bytes in
+// head for format sniffing.
+func (c *Client) DownloadImage(ctx context.Context, u, dir string) (tmpPath string, head []byte, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Referer", "https://www.douyin.com/")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", nil, fmt.Errorf("dy: image %s", resp.Status)
+	}
+	if resp.ContentLength > maxSaveImageBytes {
+		return "", nil, fmt.Errorf("%w (%d MiB)", ErrImageTooLarge, maxSaveImageBytes>>20)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", nil, err
+	}
+	f, err := os.CreateTemp(dir, ".photo-*.part")
+	if err != nil {
+		return "", nil, err
+	}
+	tmpPath = f.Name()
+	var written int64
+	buf := make([]byte, 32*1024)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			if written+int64(n) > maxSaveImageBytes {
+				err = fmt.Errorf("%w (%d MiB)", ErrImageTooLarge, maxSaveImageBytes>>20)
+				break
+			}
+			if len(head) < 64 {
+				need := 64 - len(head)
+				if need > n {
+					need = n
+				}
+				head = append(head, buf[:need]...)
+			}
+			nw, werr := f.Write(buf[:n])
+			written += int64(nw)
+			if werr != nil {
+				err = werr
+				break
+			}
+			if nw != n {
+				err = io.ErrShortWrite
+				break
+			}
+		}
+		if rerr != nil {
+			if rerr != io.EOF {
+				err = rerr
+			}
+			break
+		}
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return "", nil, err
+	}
+	_ = os.Chmod(tmpPath, 0o644)
+	return tmpPath, head, nil
 }
 
 // DownloadProgress reports the byte progress of an in-flight download.
