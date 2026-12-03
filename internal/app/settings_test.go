@@ -32,13 +32,16 @@ func TestSettings(t *testing.T) {
 	if !a.settingsOpen || !tt.HasText("播完自动下一个") || !tt.HasText("清晰度") || !tt.HasText("全局倍速") {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
-	// Each page shows alone, chosen at the side.
-	if err := tt.Click("关于"); err != nil {
+	// About tab is removed; each remaining page shows alone, chosen at the side.
+	if tt.HasText("关于") {
+		t.Fatalf("unexpected 关于 tab in settings: %q", tt.Texts())
+	}
+	if err := tt.Click("弹幕"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("Jvideo 开发版") || !tt.HasText("已关闭上游自动更新") || tt.HasText("播完自动下一个") {
-		t.Fatalf("关于 page: %q", tt.Texts())
+	if !tt.HasText("显示弹幕") || tt.HasText("播完自动下一个") {
+		t.Fatalf("弹幕 page: %q", tt.Texts())
 	}
 	if err := tt.Click("播放"); err != nil {
 		t.Fatal(err)

@@ -118,11 +118,6 @@ func (a *app) view(c *ui.Context) {
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
 	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.hubUI.open
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
-	if !modalOpen && !textFocused {
-		c.OnShortcut(ui.Cmd, ui.Key1, func() { a.switchMode(modeDouyin) })
-		c.OnShortcut(ui.Cmd, ui.Key2, func() { a.switchMode(modeHongguo) })
-		c.OnShortcut(ui.Cmd, ui.Key3, func() { a.switchMode(modeBili) })
-	}
 	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.dialogOpen && !liveInputFocused && !commentInputFocused {
 		letters := !modalOpen && !textFocused
 		onArrow(c, ui.KeyDown, letters, func() { a.step(1) })

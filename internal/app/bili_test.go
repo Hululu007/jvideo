@@ -738,8 +738,19 @@ func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
 		t.Fatalf("expected lazy bili init in Douyin mode, got initCalls=%d", initCalls)
 	}
 
-	// Cmd+3 enters Bilibili mode.
+	// Cmd+3 is unbound; enter Bilibili mode via the brand switcher popover.
 	tt.Key(ui.Cmd, ui.Key3)
+	tt.Frame()
+	if a.mode != modeDouyin {
+		t.Fatalf("Cmd+3 should not switch mode, got %v", a.mode)
+	}
+	if err := tt.Click("切换模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("切换到 哔哩哔哩"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if a.mode != modeBili || a.windowTitle() != "Jvideo · B站" || a.brandLogo() != biliLogo {
 		t.Fatalf("mode=%v title=%q logo=%v", a.mode, a.windowTitle(), a.brandLogo())

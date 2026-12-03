@@ -447,9 +447,11 @@ func (a *app) hideToTray() {
 	if a.win != nil {
 		if err := a.ensureTray(); err != nil {
 			log.Printf("jvideo: tray: %v", err)
-			a.toast = "无法创建系统托盘图标：" + err.Error()
-			a.showFromTray()
-			return
+			if a.bossKeyReg == "" { // without a tray or boss key nothing could bring the window back
+				a.toast = "无法创建系统托盘图标：" + err.Error()
+				a.showFromTray()
+				return
+			}
 		}
 	}
 	a.setInTray(true)
@@ -470,6 +472,7 @@ func (a *app) showFromTray() {
 		a.win.Show()
 		a.win.Restore()
 		a.win.Focus()
+		mygo.App.Focus()
 	}
 	if wasInTray {
 		a.resumeFromTray()
@@ -496,4 +499,22 @@ func (a *app) resumeFromTray() {
 		}
 	}
 	a.redraw()
+}
+
+// toggleBossHide pauses playback and hides the window to the tray when visible,
+// or brings it back to the front when hidden or minimized.
+func (a *app) toggleBossHide() {
+	if a.quitting {
+		return
+	}
+	hidden := a.inTray
+	if a.win != nil {
+		hidden = hidden || !a.win.IsVisible() || a.win.IsMinimized()
+	}
+	if hidden {
+		a.showFromTray()
+		return
+	}
+	a.pausePlayback()
+	a.hideToTray()
 }
