@@ -63,6 +63,14 @@ var (
 
 func (a *app) view(c *ui.Context) {
 	pal = paletteFor(a.isDark(), a.mode)
+	_ = c.WindowHidden() // have MyGo build once on SurfaceHidden so tray hibernation clears retained scenes and timers
+	if a.inTray {
+		a.mainVideo.hide()
+		a.mainVideo.player = nil
+		a.syncAwake()
+		ui.Box(c).Fill().Background(pal.bg)
+		return
+	}
 	t := onOff(pal.dark, baseDark, baseLight)
 	t.Background, t.Text, t.TextMuted = ui.Color{}, pal.text, pal.muted
 	if a.win != nil && a.winBg != pal.bgHex { // what shows as the window resizes, before a frame
@@ -81,11 +89,11 @@ func (a *app) view(c *ui.Context) {
 	defer a.mainVideo.end()
 	switch a.mode {
 	case modeHongguo:
-		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.hgModalOpen() || a.picViewer.open
+		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.brandMenuOpen || a.hgModalOpen() || a.picViewer.open
 	case modeBili:
-		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.pipOn || a.settingsOpen || a.upd.dialogOpen || a.brandMenuOpen || a.biliModalOpen() || a.picViewer.open
+		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.pipOn || a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.brandMenuOpen || a.biliModalOpen() || a.picViewer.open
 	default:
-		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.dialogOpen || a.loginOpen && a.login.verify && a.web.v != nil
+		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.dialogOpen || a.closePromptOpen || a.loginOpen && a.login.verify && a.web.v != nil
 	}
 	a.syncClip() // as the slideshow moved on, or the mode changed
 	a.syncAwake()
@@ -108,7 +116,7 @@ func (a *app) view(c *ui.Context) {
 	biliPlayerInputFocused := a.mode == modeBili && a.bili != nil &&
 		((a.bili.player != nil && (c.Focused(a.bili.player.dmInputBox) || c.Focused(a.bili.player.cmInputBox))) ||
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
-	modalOpen := a.settingsOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.hubUI.open
+	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.hubUI.open
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 	if !modalOpen && !textFocused {
 		c.OnShortcut(ui.Cmd, ui.Key1, func() { a.switchMode(modeDouyin) })
@@ -233,6 +241,7 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.brandMenu(c, a.brandMenuLeft())
 	a.settingsDialog(c)
+	a.closePromptDialog(c)
 	a.updateDialog(c)
 	a.picViewerDialog(c) // comment pictures, of whichever mode
 	if a.isShortVideo() {
@@ -1564,6 +1573,9 @@ func (a *app) pipView(c *ui.Context) {
 
 // redraw has both windows build again, after a change in the other one.
 func (a *app) redraw() {
+	if a.inTray {
+		return
+	}
 	if a.win != nil {
 		a.win.Invalidate()
 	}

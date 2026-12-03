@@ -346,12 +346,22 @@ type app struct {
 	pipOn       bool
 	alwaysOnTop bool    // 窗口置顶: session-only, resets to false on restart
 	seeThrough  float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
-	// closeToTray keeps the app in the tray when the window closes (#33);
+	// closeAction controls what closing the main window does (ask / tray / quit);
+	// closeToTray is kept in sync as a legacy alias for closeActionTray.
 	// quitting is set once a quit is under way, which closes it all the same.
-	closeToTray bool
-	quitting    bool
-	uiScale     float32 // 界面大小, one of uiScales; 0 for 100% (#37)
-	tray        *mygo.Tray
+	closeAction         closeAction
+	closeToTray         bool
+	closePromptOpen     bool
+	closePromptRemember bool
+	inTray              bool
+	inTrayAtom          atomic.Bool
+	trayTrimGen         int
+	trayTrimTimer       *time.Timer
+	mainWatchCancel     context.CancelFunc
+	quitting            bool
+	quitFn              func()
+	uiScale             float32 // 界面大小, one of uiScales; 0 for 100% (#37)
+	tray                *mygo.Tray
 	dmText      string // the bullet comment being written
 	dmBox       ui.Handle
 	later       map[string]bool // the videos in 稍后再看, by ID, as far as known
@@ -1636,6 +1646,10 @@ func (a *app) moreComments(sh *sheet) {
 // escape leaves a chat for the inbox, closes what is open beside the page,
 // or else the page on top.
 func (a *app) escape() {
+	if a.closePromptOpen {
+		a.closePromptOpen = false
+		return
+	}
 	if a.hubUI.open {
 		a.hubUI.open = false
 		return
@@ -1889,6 +1903,10 @@ func (a *app) post(fn func()) {
 		}
 		return
 	}
+	if a.inTrayAtom.Load() {
+		mygo.RunOnMain(fn)
+		return
+	}
 	a.win.Update(func() {
 		fn()
 		if a.pip != nil {
@@ -1970,7 +1988,7 @@ func (a *app) more(p *page) {
 // fill only opens the visible video. The next item can preload its track data
 // without creating another decoder.
 func (a *app) fill() {
-	if !a.isShortVideo() {
+	if !a.isShortVideo() || a.inTray {
 		return
 	}
 	p := a.cur()
@@ -2982,7 +3000,19 @@ func Run() error {
 		log.Println("douyin: already running")
 		return nil
 	}
-	mygo.App.OnSecondInstance(func([]string, string) { mygo.App.Focus() })
+	var activeApp *app
+	mygo.App.OnSecondInstance(func([]string, string) {
+		if activeApp != nil && activeApp.win != nil {
+			activeApp.showFromTray()
+			return
+		}
+		mygo.App.Focus()
+	})
+	mygo.App.OnActivate(func(hasVisibleWindows bool) {
+		if activeApp != nil && activeApp.win != nil && (activeApp.inTray || !hasVisibleWindows) {
+			activeApp.showFromTray()
+		}
+	})
 	c, err := dy.New()
 	if err != nil {
 		return err
@@ -2993,6 +3023,7 @@ func Run() error {
 	}
 	a := &app{c: c, dir: filepath.Join(cache, "Jvideo", "videos"), cacheDir: filepath.Join(cache, "Jvideo"),
 		feed: &page{title: "推荐", next: c.Feed}, tabPages: map[int]*page{}}
+	activeApp = a
 	a.picks = picksPage(c, "精选", 0)
 	a.tabPages[0] = a.picks
 	a.follow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
@@ -3038,6 +3069,9 @@ func Run() error {
 			launchNotice = id
 			return
 		}
+		if a.inTray {
+			a.showFromTray()
+		}
 		if a.hgOpenReleaseNotice(id) {
 			mygo.App.Focus()
 			a.win.Invalidate()
@@ -3062,15 +3096,24 @@ func Run() error {
 		stopReleases := a.hgWatchReleases()
 		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
 		a.win.OnClose(func(e *mygo.CloseEvent) {
-			if a.keepInTray() {
+			if a.onWindowCloseRequest() {
 				e.PreventDefault()
-				a.hideToTray()
 			}
 		})
 		// Leaving the window, the user may look for what was watched on the phone.
-		a.win.OnBlur(a.sendWatchedNow)
+		a.win.OnBlur(func() {
+			if !a.inTray {
+				a.sendWatchedNow()
+			}
+		})
 		a.win.OnClosed(func() {
 			stopReleases()
+			a.stopMainWatch()
+			a.cancelTrayMemoryTrim()
+			if a.tray != nil {
+				a.tray.Destroy()
+				a.tray = nil
+			}
 			a.hgClose()
 			a.biliClose()
 			a.keepWatched()
@@ -3108,10 +3151,7 @@ func Run() error {
 		if launchNotice != "" {
 			a.hgOpenReleaseNotice(launchNotice)
 		}
-		if f := settingsFile(); f != "" {
-			stalls := filepath.Join(filepath.Dir(f), "main-thread-stall.txt")
-			go watchMainThread(context.Background(), func(fn func()) { go mygo.RunOnMain(fn) }, stalls, mainStallAfter)
-		}
+		a.startMainWatch()
 		mygo.Theme.OnUpdated(func() { a.post(func() {}) })
 		if dir := os.Getenv("DY_SHOT"); dir != "" {
 			go a.selfCheck(dir)

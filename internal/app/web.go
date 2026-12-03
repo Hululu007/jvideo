@@ -129,7 +129,7 @@ func (w *web) expire(gen int) {
 // (about 1 s more, or several when signPage falls back to the full page;
 // measured 2026-11-24).
 func (w *web) warm() {
-	if w.v != nil || w.closed || w.a == nil || w.a.win == nil {
+	if w.v != nil || w.closed || w.a == nil || w.a.win == nil || w.a.inTray {
 		return
 	}
 	go func() {

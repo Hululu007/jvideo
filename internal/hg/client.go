@@ -141,6 +141,22 @@ func (c *Client) MediaClient() *http.Client {
 	return hc
 }
 
+// CloseIdleConnections closes idle keep-alive connections across all HTTP
+// clients owned by the Hongguo service.
+func (c *Client) CloseIdleConnections() {
+	if c == nil {
+		return
+	}
+	c.mu.RLock()
+	clients := []*http.Client{c.imgClient, c.commentClient, c.mediaClient, c.fallbackClient}
+	c.mu.RUnlock()
+	for _, hc := range clients {
+		if hc != nil {
+			hc.CloseIdleConnections()
+		}
+	}
+}
+
 func (c *Client) playbackConfigStore() *playbackConfigStore {
 	c.mu.RLock()
 	store := c.playbackCfg
