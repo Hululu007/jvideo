@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -167,7 +168,6 @@ var keyGroups = []struct {
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku}},
 	{"红果短剧", nil, []keyActionID{actHGComments}},
 	{"窗口", []fixedKey{
-		{onOff(runtime.GOOS == "darwin", "⌘1 / ⌘2 / ⌘3", "Ctrl + 1 / 2 / 3"), "切换抖音 / 红果短剧 / 哔哩哔哩"},
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
@@ -422,11 +422,246 @@ func (a *app) recordKey(ev ui.InputEvent) {
 	a.keyRec = nil
 }
 
-// resetKeys binds every action to its default keys again.
+// resetKeys binds every action (and the global boss key) to its default keys again.
 func (a *app) resetKeys() {
 	a.setKeyBindings(defaultBindings)
 	a.keyRec = nil
+	a.bossKeyRec = nil
+	a.bossKey = defaultBossKey
+	_ = a.syncBossKey()
 	a.toast = "已恢复默认快捷键"
+}
+
+// defaultBossKey is unset by default so Jvideo never claims a system-wide
+// hotkey until the user explicitly configures one.
+var defaultBossKey keyCombo
+
+// bossKeyRecording is Settings waiting for a new global boss key combo.
+type bossKeyRecording struct {
+	focus bool
+	note  string
+}
+
+var accelPunct = map[ui.Key]string{
+	ui.KeyMinus:        "-",
+	ui.KeyEqual:        "=",
+	ui.KeyComma:        ",",
+	ui.KeyPeriod:       ".",
+	ui.KeySlash:        "/",
+	ui.KeySemicolon:    ";",
+	ui.KeyQuote:        "'",
+	ui.KeyBracketLeft:  "[",
+	ui.KeyBracketRight: "]",
+	ui.KeyBackslash:    "\\",
+	ui.KeyBackquote:    "`",
+}
+
+// accelerator formats k as a mygo.GlobalShortcut accelerator string (e.g.
+// "Ctrl+Alt+B", "Alt+`", "F9").
+func (k keyCombo) accelerator() (string, bool) {
+	if k.key == 0 {
+		return "", false
+	}
+	keyName, ok := accelPunct[k.key]
+	if !ok {
+		n, found := lookupKey(k.key)
+		if !found {
+			return "", false
+		}
+		keyName = n.id
+	}
+	var parts []string
+	if k.mods&ui.Ctrl != 0 {
+		parts = append(parts, "Ctrl")
+	}
+	if k.mods&ui.Alt != 0 {
+		parts = append(parts, "Alt")
+	}
+	if k.mods&ui.Shift != 0 {
+		parts = append(parts, "Shift")
+	}
+	if k.mods&ui.Super != 0 {
+		parts = append(parts, "Super")
+	}
+	return strings.Join(append(parts, keyName), "+"), true
+}
+
+func bossKeyLabel(k keyCombo) string {
+	if k.key == 0 {
+		return "未设置"
+	}
+	return k.label()
+}
+
+func isFunctionKey(k ui.Key) bool {
+	return k >= ui.KeyF1 && k <= ui.KeyF12
+}
+
+// validateBossKey checks whether k is safe to register as a system-wide boss key.
+func validateBossKey(k keyCombo) (string, bool) {
+	if _, ok := k.accelerator(); !ok {
+		return "不支持该按键，请换一个键", false
+	}
+	if !isFunctionKey(k.key) && k.mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 {
+		return onOff(runtime.GOOS == "darwin",
+			"全局老板键请搭配 Ctrl / Option / ⌘ 等修饰键，或使用 F1–F12",
+			"全局老板键请搭配 Ctrl / Alt 等修饰键，或使用 F1–F12"), false
+	}
+	switch {
+	case k.mods == ui.Cmd|ui.Shift && k.key == ui.KeyT:
+		return k.label() + " 留给了「窗口置顶」，换一个键", false
+	case k.mods == ui.Cmd|ui.Shift && (k.key == ui.KeyBracketLeft || k.key == ui.KeyBracketRight):
+		return k.label() + " 留给了「窗口透明度」，换一个键", false
+	case k.mods == ui.Cmd && (k.key == ui.KeyEqual || k.key == ui.KeyMinus || k.key == ui.Key0),
+		k.mods == ui.Cmd|ui.Shift && k.key == ui.KeyEqual:
+		return k.label() + " 留给了「界面缩放」，换一个键", false
+	}
+	return "", true
+}
+
+// parseBossKey reads settings.BossKey: "" or an invalid value leaves the boss
+// key unset.
+func parseBossKey(s string) keyCombo {
+	if s == "" {
+		return keyCombo{}
+	}
+	if cs, ok := parseCombos(s); ok && len(cs) == 1 {
+		if _, valid := validateBossKey(cs[0]); valid {
+			return cs[0]
+		}
+	}
+	return keyCombo{}
+}
+
+func (a *app) currentBossKey() keyCombo {
+	return a.bossKey
+}
+
+func (a *app) registerGlobal(acc string, fn func()) error {
+	if a.registerGlobalKey != nil {
+		return a.registerGlobalKey(acc, fn)
+	}
+	if a.win == nil {
+		return nil
+	}
+	return mygo.GlobalShortcut.Register(acc, fn)
+}
+
+func (a *app) unregisterGlobal(acc string) {
+	if a.unregisterGlobalKey != nil {
+		a.unregisterGlobalKey(acc)
+		return
+	}
+	if a.win == nil {
+		return
+	}
+	mygo.GlobalShortcut.Unregister(acc)
+}
+
+func (a *app) unregisterBossKey() {
+	if a.bossKeyReg != "" {
+		a.unregisterGlobal(a.bossKeyReg)
+		a.bossKeyReg = ""
+	}
+}
+
+func (a *app) applyBossKey(k keyCombo) error {
+	if k.key == 0 {
+		a.unregisterBossKey()
+		a.bossKeyErr = ""
+		return nil
+	}
+	acc, ok := k.accelerator()
+	if !ok {
+		a.unregisterBossKey()
+		a.bossKeyErr = "老板键配置无效，请重新设置"
+		return fmt.Errorf("invalid boss key: %v", k)
+	}
+	if a.bossKeyReg == acc {
+		a.bossKeyErr = ""
+		return nil
+	}
+	a.unregisterBossKey()
+	err := a.registerGlobal(acc, func() {
+		if a.quitting || a.bossKeyRec != nil {
+			return
+		}
+		a.toggleBossHide()
+		a.redraw()
+	})
+	if err != nil {
+		a.bossKeyErr = k.label() + " 已被系统或其他程序占用，请点击右侧重新设置"
+		return err
+	}
+	a.bossKeyReg = acc
+	a.bossKeyErr = ""
+	return nil
+}
+
+// syncBossKey registers the current boss key with the OS unless recording.
+func (a *app) syncBossKey() error {
+	if a.bossKeyRec != nil {
+		return nil
+	}
+	return a.applyBossKey(a.currentBossKey())
+}
+
+// setBossKey updates and registers the global boss key, rolling back to the
+// previous binding if OS registration fails.
+func (a *app) setBossKey(k keyCombo) error {
+	if k.key == 0 {
+		a.bossKey = keyCombo{}
+		a.bossKeyRec = nil
+		a.unregisterBossKey()
+		a.bossKeyErr = ""
+		a.toast = "已关闭老板键"
+		return nil
+	}
+	prev := a.bossKey
+	if err := a.applyBossKey(k); err != nil {
+		a.bossKey = prev
+		if a.bossKeyRec == nil {
+			_ = a.applyBossKey(prev)
+		}
+		return err
+	}
+	a.bossKey = k
+	a.bossKeyRec = nil
+	a.toast = "老板键已设为 " + k.label()
+	return nil
+}
+
+func (a *app) startBossKeyRec() {
+	a.keyRec = nil
+	a.bossKeyRec = &bossKeyRecording{focus: true}
+	a.unregisterBossKey()
+}
+
+func (a *app) cancelBossKeyRec() {
+	if a.bossKeyRec == nil {
+		return
+	}
+	a.bossKeyRec = nil
+	_ = a.syncBossKey()
+}
+
+func (a *app) recordBossKey(ev ui.InputEvent) {
+	r := a.bossKeyRec
+	if r == nil || ev.Kind != ui.InputKeyDown || ev.Repeat {
+		return
+	}
+	k := keyCombo{ev.Mods, ev.Key}
+	if _, ok := lookupKey(k.key); !ok {
+		return
+	}
+	if msg, ok := validateBossKey(k); !ok {
+		r.note = msg
+		return
+	}
+	if err := a.setBossKey(k); err != nil {
+		r.note = k.label() + " 已被系统或其他程序占用，请换一个键"
+		return
+	}
 }
 
 // anyKeyDown reports whether a key of combos is held.

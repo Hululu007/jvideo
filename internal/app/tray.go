@@ -49,15 +49,20 @@ func (a *app) pausePlayback() {
 // click brings them back and whose menu quits.
 func (a *app) hideToTray() {
 	a.setPip(false)
-	a.win.Hide()
-	mygo.App.Dock.Hide()
-	if a.tray != nil {
+	a.bossHidden = true
+	if a.win != nil {
+		a.win.Hide()
+		mygo.App.Dock.Hide()
+	}
+	if a.tray != nil || a.win == nil {
 		return
 	}
 	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: "Jvideo"})
 	if err != nil {
 		log.Printf("jvideo: tray: %v", err)
-		a.showFromTray() // without a tray nothing could bring the window back
+		if a.bossKeyReg == "" {
+			a.showFromTray() // without a tray or boss key nothing could bring the window back
+		}
 		return
 	}
 	a.tray = tray
@@ -74,8 +79,32 @@ func (a *app) hideToTray() {
 }
 
 func (a *app) showFromTray() {
+	a.bossHidden = false
+	if a.win == nil {
+		return
+	}
 	mygo.App.Dock.Show()
 	a.win.Show()
 	a.win.Restore()
 	a.win.Focus()
+	mygo.App.Focus()
+}
+
+// toggleBossHide pauses playback and hides the window to the tray when visible,
+// or brings it back to the front when hidden or minimized.
+func (a *app) toggleBossHide() {
+	if a.quitting {
+		return
+	}
+	hidden := a.bossHidden
+	if a.win != nil {
+		hidden = !a.win.IsVisible() || a.win.IsMinimized()
+	}
+	if hidden {
+		a.showFromTray()
+		return
+	}
+	a.pausePlayback()
+	a.syncAwake()
+	a.hideToTray()
 }

@@ -314,9 +314,16 @@ type app struct {
 
 	speed          float64     // 1 as recorded
 	speedStep      float64     // 调速步进, one of speedSteps; 0 for the default
-	keys           keyBindings // every action's keys (shortcuts.go); zero for the defaults
-	keyOverrides   map[string]string
-	keyRec         *keyRecording // 快捷键 waiting for a key, nil otherwise
+	keys                keyBindings // every action's keys (shortcuts.go); zero for the defaults
+	keyOverrides        map[string]string
+	keyRec              *keyRecording     // 快捷键 waiting for a key, nil otherwise
+	bossKey             keyCombo          // global boss key; zero when unset
+	bossKeyReg          string            // accelerator currently registered with mygo.GlobalShortcut
+	bossKeyErr          string            // OS registration error shown in Settings
+	bossKeyRec          *bossKeyRecording // Settings waiting for a new boss key, nil otherwise
+	bossHidden          bool              // window hidden via boss key / tray
+	registerGlobalKey   func(acc string, fn func()) error
+	unregisterGlobalKey func(acc string)
 	speedBits      atomic.Uint64 // speed for the decoders
 	speedDue       time.Time     // when the speed the keys set reaches the players; zero once it has
 	fwd            forward       // → held down (shortcuts.go)
@@ -3089,7 +3096,13 @@ func Run() error {
 			Content:              ui.View(a.view),
 		})
 		stopReleases := a.hgWatchReleases()
-		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { a.quitting = true })
+		if os.Getenv("DY_LIVE_WRITE") == "" {
+			_ = a.syncBossKey()
+		}
+		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
+			a.quitting = true
+			a.unregisterBossKey()
+		})
 		a.win.OnClose(func(e *mygo.CloseEvent) {
 			if a.keepInTray() {
 				e.PreventDefault()
@@ -3099,6 +3112,7 @@ func Run() error {
 		// Leaving the window, the user may look for what was watched on the phone.
 		a.win.OnBlur(a.sendWatchedNow)
 		a.win.OnClosed(func() {
+			a.unregisterBossKey()
 			stopReleases()
 			a.hgClose()
 			a.biliClose()

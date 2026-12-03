@@ -161,18 +161,40 @@ func TestModeSwitchLazyHGAndDouyinRelease(t *testing.T) {
 		t.Fatal("Douyin slot started playing while in Hongguo mode")
 	}
 
-	// Switch back to Douyin via Cmd+1 / Ctrl+1 shortcut.
+	// Mode-switch shortcuts (Cmd/Ctrl+1/2/3) are intentionally unbound to avoid conflicts.
 	tt.Key(ui.Cmd, ui.Key1)
 	tt.Frame()
+	if a.mode != modeHongguo {
+		t.Fatalf("Cmd+1 should not switch mode: mode=%v", a.mode)
+	}
+
+	// Switch back to Douyin via brand switcher popover (no shortcut hint shown).
+	if err := tt.Click("切换模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if tt.HasText("⌘1") || tt.HasText("Ctrl+1") || tt.HasText("⌘2") || tt.HasText("Ctrl+2") || tt.HasText("⌘3") || tt.HasText("Ctrl+3") {
+		t.Fatalf("brand popover still shows mode shortcut hints: %q", tt.Texts())
+	}
+	if err := tt.Click("切换到 抖音"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
 	if a.mode != modeDouyin {
-		t.Fatalf("Cmd+1 did not switch back to Douyin: mode=%v", a.mode)
+		t.Fatalf("clicking 抖音 did not switch back to Douyin: mode=%v", a.mode)
 	}
 	if !feed.list[0].vp.Playing() {
 		t.Fatal("expected Douyin slot to resume playing on returning to Douyin mode")
 	}
 
-	// Switch to Hongguo again via Cmd+2 / Ctrl+2: must reuse existing hgApp.
-	tt.Key(ui.Cmd, ui.Key2)
+	// Switch to Hongguo again via popover: must reuse existing hgApp.
+	if err := tt.Click("切换模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("切换到 红果短剧"); err != nil {
+		t.Fatal(err)
+	}
 	tt.Frame()
 	if a.mode != modeHongguo || initCalls != 1 {
 		t.Fatalf("second switch to Hongguo: mode=%v initCalls=%d", a.mode, initCalls)

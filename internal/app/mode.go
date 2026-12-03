@@ -433,7 +433,6 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 		icon     *ui.Bitmap
 		title    string
 		subtitle string
-		hint     string
 	}
 	items := []modeItem{
 		{
@@ -441,21 +440,18 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			icon:     logo,
 			title:    "抖音",
 			subtitle: "刷抖音 · 直播 · 精选",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘1", "Ctrl+1"),
 		},
 		{
 			mode:     modeHongguo,
 			icon:     hongguoLogo,
 			title:    "红果短剧",
 			subtitle: "免费短剧 · 漫剧 · 榜单",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘2", "Ctrl+2"),
 		},
 		{
 			mode:     modeBili,
 			icon:     biliLogo,
 			title:    "哔哩哔哩",
 			subtitle: "B站首页 · 热门 · 弹幕",
-			hint:     onOff(runtime.GOOS == "darwin", "⌘3", "Ctrl+3"),
 		},
 	}
 
@@ -478,13 +474,10 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 						TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
 					ui.Text(c, it.subtitle).FontSize(11.5).TextColor(pal.muted).SingleLine()
 				})
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, it.hint).FontSize(11).TextColor(pal.faint).SingleLine()
-					ui.Box(c).Size(14, 14).Center().Children(func() {
-						if active {
-							ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
-						}
-					})
+				ui.Box(c).Size(14, 14).Center().Children(func() {
+					if active {
+						ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
+					}
 				})
 			})
 			if b.Clicked() {

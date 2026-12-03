@@ -1,7 +1,10 @@
 package app
 
 import (
+	"fmt"
 	"math"
+	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -217,5 +220,142 @@ func TestWASDSteps(t *testing.T) {
 	tt.Frame()
 	if p.idx != 0 || a.query != "ws" {
 		t.Fatalf("typing ws in the search box: at video %d, query %q; want 0 and ws", p.idx, a.query)
+	}
+}
+
+func TestBossKeyConfigRecordingAndToggle(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	registered := map[string]func(){}
+	var conflictAcc string
+	a := withRoots(&app{
+		pages: []*page{stub("推荐", 2)},
+		registerGlobalKey: func(acc string, fn func()) error {
+			if acc == conflictAcc {
+				return fmt.Errorf("conflict: %s", acc)
+			}
+			registered[acc] = fn
+			return nil
+		},
+		unregisterGlobalKey: func(acc string) {
+			delete(registered, acc)
+		},
+	})
+	a.loadSettings(file)
+	if a.currentBossKey().key != 0 {
+		t.Fatalf("default boss key = %v, want unset", a.currentBossKey())
+	}
+	if err := a.syncBossKey(); err != nil {
+		t.Fatalf("syncBossKey default: %v", err)
+	}
+	if len(registered) != 0 {
+		t.Fatalf("unset boss key should not register any global shortcut: %v", registered)
+	}
+
+	// Open Settings -> 快捷键: mode shortcuts are absent, boss key defaults to 未设置.
+	a.openSettings(settingsKeys)
+	tt := newTester(a)
+	tt.Frame()
+	if tt.HasText("切换抖音 / 红果短剧 / 哔哩哔哩") {
+		t.Fatalf("removed mode shortcuts still listed: %q", tt.Texts())
+	}
+
+	// Record a custom valid combo (Alt+Backquote).
+	tvClickScrolled(t, a, tt, "修改老板键")
+	tt.Frame()
+	if a.bossKeyRec == nil {
+		t.Fatal("boss key recording did not start")
+	}
+
+	// Reject bare letter without modifier.
+	tt.Key(0, ui.KeyB)
+	tt.Frame()
+	if a.bossKeyRec == nil || !strings.Contains(a.bossKeyRec.note, "修饰键") {
+		t.Fatalf("bare key should be rejected: rec=%+v", a.bossKeyRec)
+	}
+
+	// Reject OS-occupied hotkey while staying in recording mode.
+	conflictAcc = "Alt+Q"
+	tt.Key(ui.Alt, ui.KeyQ)
+	tt.Frame()
+	if a.bossKeyRec == nil || !strings.Contains(a.bossKeyRec.note, "已被系统或其他程序占用") {
+		t.Fatalf("conflicting key should stay recording with note: rec=%+v", a.bossKeyRec)
+	}
+
+	// Bind Alt+Backquote.
+	tt.Key(ui.Alt, ui.KeyBackquote)
+	tt.Frame()
+	wantCustom := keyCombo{ui.Alt, ui.KeyBackquote}
+	if a.bossKeyRec != nil || a.currentBossKey() != wantCustom || registered["Alt+`"] == nil {
+		t.Fatalf("after custom bind: rec=%v key=%v reg=%v", a.bossKeyRec, a.currentBossKey(), registered)
+	}
+
+	// Triggering the registered global boss key pauses playback and hides; triggering again restores.
+	if a.paused || a.bossHidden {
+		t.Fatalf("initial state: paused=%v bossHidden=%v", a.paused, a.bossHidden)
+	}
+	registered["Alt+`"]()
+	if !a.paused || !a.bossHidden {
+		t.Fatalf("after first boss key: paused=%v bossHidden=%v", a.paused, a.bossHidden)
+	}
+	registered["Alt+`"]()
+	if !a.paused || a.bossHidden {
+		t.Fatalf("after second boss key: paused=%v bossHidden=%v (must stay paused on restore)", a.paused, a.bossHidden)
+	}
+
+	// Starting recording pauses active global registration; Escape restores it.
+	tvClickScrolled(t, a, tt, "修改老板键")
+	tt.Frame()
+	if a.bossKeyRec == nil || len(registered) != 0 {
+		t.Fatalf("starting boss key recording should pause global registration: rec=%v reg=%v", a.bossKeyRec, registered)
+	}
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if a.bossKeyRec != nil || !a.settingsOpen || registered["Alt+`"] == nil {
+		t.Fatalf("Esc cancel: rec=%v settingsOpen=%v reg=%v", a.bossKeyRec, a.settingsOpen, registered)
+	}
+
+	// Persists custom boss key across restart.
+	next := &app{}
+	next.loadSettings(file)
+	if next.currentBossKey() != wantCustom {
+		t.Fatalf("reloaded custom boss key = %v, want %v", next.currentBossKey(), wantCustom)
+	}
+
+	// Clear disables boss key and persists empty/unset state.
+	tvClickScrolled(t, a, tt, "清除老板键")
+	tt.Frame()
+	if a.currentBossKey().key != 0 || len(registered) != 0 {
+		t.Fatalf("after clear: key=%v reg=%v", a.currentBossKey(), registered)
+	}
+	reloadedDisabled := &app{}
+	reloadedDisabled.loadSettings(file)
+	if reloadedDisabled.currentBossKey().key != 0 {
+		t.Fatalf("reloaded disabled boss key = %v, want zero", reloadedDisabled.currentBossKey())
+	}
+
+	// Function key without modifiers (F9) is allowed.
+	tvClickScrolled(t, a, tt, "修改老板键")
+	tt.Frame()
+	tt.Key(0, ui.KeyF9)
+	tt.Frame()
+	if a.currentBossKey() != (keyCombo{0, ui.KeyF9}) || registered["F9"] == nil {
+		t.Fatalf("after F9 bind: key=%v reg=%v", a.currentBossKey(), registered)
+	}
+
+	// Reset keys restores boss key back to unset.
+	tvClickScrolled(t, a, tt, "恢复默认")
+	tt.Frame()
+	if a.currentBossKey().key != 0 || len(registered) != 0 {
+		t.Fatalf("after reset: key=%v reg=%v", a.currentBossKey(), registered)
+	}
+}
+
+func TestBossKeyAcceleratorsForAllKeyNames(t *testing.T) {
+	for _, kn := range keyNames {
+		k := keyCombo{ui.Ctrl | ui.Alt, kn.key}
+		acc, ok := k.accelerator()
+		if !ok || acc == "" {
+			t.Fatalf("key %s failed accelerator conversion", kn.id)
+		}
 	}
 }
