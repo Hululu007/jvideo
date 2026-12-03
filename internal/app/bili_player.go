@@ -1878,8 +1878,9 @@ func (a *app) biliStageTopOverlay(c *ui.Context, bp *biliPlayer, alpha float32, 
 	if alpha <= 0.01 && !active {
 		return false
 	}
-	padL, padR := a.windowButtonsInset(c, 16)
-	row := ui.Row(c.Key("bili-stage-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
+	pad := onOff(a.portrait, float32(10), 16)
+	padL, padR := a.windowButtonsInset(c, pad)
+	row := ui.Row(c.Key("bili-stage-top")).Absolute().Top(0).Left(0).Right(0).Padding(onOff(a.portrait, float32(10), 14), padR, onOff(a.portrait, float32(22), 28), padL).Gap(onOff(a.portrait, float32(6), 10)).
 		AlignItems(ui.Center).Opacity(alpha).
 		Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
 	if !active {
@@ -1890,24 +1891,39 @@ func (a *app) biliStageTopOverlay(c *ui.Context, bp *biliPlayer, alpha float32, 
 	hovered := false
 	row.Children(func() {
 		if a.theater {
-			back := iconButton(c.Key("bili-theater-back"), iconBack, 18, white, "退出网页全屏")
+			backLabel := onOff(a.portrait, "退出小竖屏", "退出网页全屏")
+			back := iconButton(c.Key("bili-theater-back"), iconBack, onOff(a.portrait, float32(17), 18), white, backLabel)
 			if back.Hovered() {
 				hovered = true
 			}
 			if back.Clicked() {
-				a.setFullScreen(false)
+				if a.portrait {
+					a.exitPortrait()
+				} else {
+					a.setFullScreen(false)
+				}
 			}
 		}
-		ui.Text(c, biliFirstNonEmpty(bp.video.Title, bp.video.BVID)).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
-		if ep, ok := bp.currentPGCEpisode(); ok {
-			ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
-				ui.Text(c, pgcEpisodeLabel(ep)).FontSize(12).FontWeight(600).TextColor(white).SingleLine().MaxWidth(240)
-			})
-		} else if pg, ok := bp.currentPart(); ok && len(bp.detail.Pages) > 1 {
-			label := fmt.Sprintf("P%d %s", pg.Index, pg.Part)
-			ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
-				ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(white).SingleLine().MaxWidth(220)
-			})
+		ui.Text(c, biliFirstNonEmpty(bp.video.Title, bp.video.BVID)).FontSize(onOff(a.portrait, float32(13.5), 15)).FontWeight(700).TextColor(white).SingleLine().Grow(onOff(a.portrait, float32(1), 0)).Shrink(1).MinWidth(0)
+		if !a.portrait {
+			if ep, ok := bp.currentPGCEpisode(); ok {
+				ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
+					ui.Text(c, pgcEpisodeLabel(ep)).FontSize(12).FontWeight(600).TextColor(white).SingleLine().MaxWidth(240)
+				})
+			} else if pg, ok := bp.currentPart(); ok && len(bp.detail.Pages) > 1 {
+				label := fmt.Sprintf("P%d %s", pg.Index, pg.Part)
+				ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
+					ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(white).SingleLine().MaxWidth(220)
+				})
+			}
+		} else {
+			pin := a.portraitPinButton(c, "bili-portrait-pin", pal.accent)
+			if pin.Hovered() {
+				hovered = true
+			}
+			if pin.Clicked() {
+				a.toggleAlwaysOnTop()
+			}
 		}
 	})
 	return hovered
@@ -1955,9 +1971,16 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 	hasMulti := len(bp.detail.Pages) > 1 || (bp.pgc != nil && len(bp.pgc.Episodes) > 1)
 	hasSubs := len(bp.subtitles) > 0 || bp.needLoginSubtitle
 	winW, _ := c.Size()
-	fit := a.fitFor(c, bp.pl.vp, w, biliBarBase, sidePanel(&bp.drawerOpen, sideW(winW)))
-	show := fitBar(w-fit.width(), biliBarBase, []float32{
-		biliBarDrawer: 61, biliBarPip: 36, biliBarNav: onOff(hasMulti, float32(70), 0), biliBarDanmaku: 36, biliBarQuality: 82,
+	portrait := a.portrait
+	compactTime := portrait && w > 0 && w < 320
+	base := float32(biliBarBase)
+	if portrait {
+		base = 16 + 32 + onOff(compactTime, float32(48), 88) + 33 + 32 + 3*4 + 6
+	}
+	fit := a.fitFor(c, bp.pl.vp, w, base, sidePanel(&bp.drawerOpen, sideW(winW)))
+	show := fitBar(w-fit.width(), base, []float32{
+		biliBarDrawer: 61, biliBarPip: onOff(portrait, float32(0), 36), biliBarPortrait: onOff(portrait, float32(0), 36),
+		biliBarNav: onOff(hasMulti, float32(70), 0), biliBarDanmaku: 36, biliBarQuality: 82,
 		biliBarSpeed: 49, biliBarSubtitle: onOff(hasSubs, float32(49), 0), biliBarDanmakuSet: 34, biliBarClear: 73,
 	})
 	col := ui.Column(c.Key("bili-controls")).Absolute().Left(0).Right(0).Bottom(0).
@@ -1968,7 +1991,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 	}
 	col.Children(func() {
 		a.biliProgress(c, bp, at, dur)
-		ui.Row(c).Height(44).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(44).PaddingX(onOff(portrait, float32(8), 10)).Gap(4).AlignItems(ui.Center).Children(func() {
 			icon, label := iconPause, "暂停"
 			if bp.paused {
 				icon, label = iconPlay, "播放"
@@ -1999,7 +2022,11 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			if bp.dragging {
 				shown = time.Duration(float64(dur) * float64(bp.dragAt))
 			}
-			ui.Text(c, biliClock(shown)+" / "+biliClock(dur)).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 4).SingleLine()
+			timeLabel := biliClock(shown) + " / " + biliClock(dur)
+			if compactTime {
+				timeLabel = biliClock(shown)
+			}
+			ui.Text(c, timeLabel).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
 
 			if show[biliBarDanmaku] && chip(c.Key("bili-dm"), "弹", !a.dmOff).Label(onOff(a.dmOff, "开启弹幕", "关闭弹幕")).Clicked() {
 				a.dmOff = !a.dmOff
@@ -2028,17 +2055,24 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 				a.biliSpeedMenu(c, bp)
 			}
 			a.biliVolumeButton(c, bp)
-			if show[biliBarPip] && iconButton(c.Key("bili-pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
+			if !portrait && show[biliBarPip] && iconButton(c.Key("bili-pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 				a.biliSetPip(!a.pipOn)
 			}
-			a.fitButton(c, "bili-fit", fit)
-
-			if iconButton(c.Key("bili-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
-				a.toggleTheater()
+			if portrait || show[biliBarPortrait] {
+				if a.portraitButton(c, "bili-portrait", pal.accent).Clicked() {
+					a.togglePortrait()
+				}
 			}
-			full := a.fullScreen()
-			if iconButton(c.Key("bili-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
-				a.toggleFullScreen()
+			if !portrait {
+				a.fitButton(c, "bili-fit", fit)
+
+				if iconButton(c.Key("bili-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
+					a.toggleTheater()
+				}
+				full := a.fullScreen()
+				if iconButton(c.Key("bili-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
+					a.toggleFullScreen()
+				}
 			}
 			if show[biliBarDrawer] && chip(c.Key("bili-drawer-toggle"), onOff(bp.drawerOpen, "收起栏", "展开栏"), bp.drawerOpen).Label("切换侧栏").Clicked() {
 				bp.drawerOpen = !bp.drawerOpen
@@ -2053,6 +2087,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 const (
 	biliBarDrawer = iota // the comments and the parts beside, or over, the video
 	biliBarPip           // 小窗
+	biliBarPortrait      // 小竖屏
 	biliBarNav           // 上一集 and 下一集
 	biliBarDanmaku
 	biliBarQuality

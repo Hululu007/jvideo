@@ -1508,7 +1508,8 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 		a.hgStage(c, h, hp)
 		if hp.drawerOpen {
 			if a.theater {
-				a.theaterSide(c, "hg-theater-drawer", hgDrawerWidth, func() { a.hgEpisodeDrawer(c, h, hp) })
+				winW, _ := c.Size()
+				a.theaterSide(c, "hg-theater-drawer", clampedDrawerW(winW, hgDrawerWidth), func() { a.hgEpisodeDrawer(c, h, hp) })
 			} else {
 				a.hgEpisodeDrawer(c, h, hp)
 			}
@@ -1652,8 +1653,10 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 	}
 	fav := hgIsFavorited(h, hp.series.ID)
 	epNum := hp.episodeNumber(hp.epIdx)
-	padL, padR := a.windowButtonsInset(c, 16)
-	row := ui.Row(c.Key("hg-stage-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
+	winW, _ := c.Size()
+	pad := onOff(a.portrait, float32(10), 16)
+	padL, padR := a.windowButtonsInset(c, pad)
+	row := ui.Row(c.Key("hg-stage-top")).Absolute().Top(0).Left(0).Right(0).Padding(onOff(a.portrait, float32(10), 14), padR, onOff(a.portrait, float32(22), 28), padL).Gap(onOff(a.portrait, float32(6), 10)).
 		AlignItems(ui.Center).Opacity(alpha).
 		Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
 	if !active {
@@ -1664,21 +1667,35 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 	hovered := false
 	row.Children(func() {
 		if a.theater {
-			back := iconButton(c.Key("hg-theater-back"), iconBack, 18, white, "退出网页全屏")
+			backLabel := onOff(a.portrait, "退出小竖屏", "退出网页全屏")
+			back := iconButton(c.Key("hg-theater-back"), iconBack, onOff(a.portrait, float32(17), 18), white, backLabel)
 			if back.Hovered() {
 				hovered = true
 			}
 			if back.Clicked() {
-				a.setFullScreen(false)
+				if a.portrait {
+					a.exitPortrait()
+				} else {
+					a.setFullScreen(false)
+				}
 			}
 		}
-		ui.Text(c, hgFirstNonEmpty(hp.series.Title, "剧集播放")).FontSize(15).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, hgFirstNonEmpty(hp.series.Title, "剧集播放")).FontSize(onOff(a.portrait, float32(13.5), 15)).FontWeight(700).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
 		if len(hp.episodes) > 0 {
-			ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
-				ui.Text(c, fmt.Sprintf("第 %d 集", epNum)).FontSize(12).FontWeight(600).TextColor(white).SingleLine()
+			ui.Row(c).Height(22).PaddingX(8).Radius(11).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
+				ui.Text(c, fmt.Sprintf("第 %d 集", epNum)).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
 			})
 		}
-		if hp.series.ID != "" {
+		if a.portrait {
+			ui.Box(c).Grow(1)
+			pin := a.portraitPinButton(c, "hg-portrait-pin", pal.accent)
+			if pin.Hovered() {
+				hovered = true
+			}
+			if pin.Clicked() {
+				a.toggleAlwaysOnTop()
+			}
+		} else if hp.series.ID != "" && (winW <= 0 || winW >= 320) {
 			favLabel := onOff(fav, "已追剧", "追剧")
 			fb := ui.ButtonBase(c.Key("hg-stage-fav")).Height(28).PaddingX(10).Gap(5).Radius(14).
 				AlignItems(ui.Center).FocusRing(false).Label(favLabel)
@@ -1757,8 +1774,18 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 	if alpha <= 0.01 && !active {
 		return
 	}
-	fit := a.fitFor(c, hp.pl.vp, w, hgBarBase, sidePanel(&hp.drawerOpen, hgDrawerWidth))
-	show := hgBarFit(w - fit.width())
+	portrait := a.portrait
+	compactTime := portrait && w > 0 && w < 320
+	base := float32(hgBarBase)
+	if portrait {
+		base = 16 + 32 + onOff(compactTime, float32(44), 78) + 33 + 32 + 3*4 + 6
+	}
+	fit := a.fitFor(c, hp.pl.vp, w, base, sidePanel(&hp.drawerOpen, hgDrawerWidth))
+	widths := hgBarWidth
+	if portrait {
+		widths[hgBarPortrait] = 0
+	}
+	show := fitBar(w-fit.width(), base, widths[:])
 	col := ui.Column(c.Key("hg-controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
 		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.65), 180)
@@ -1767,7 +1794,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 	}
 	col.Children(func() {
 		a.hgProgress(c, hp, at, dur)
-		ui.Row(c).Height(44).PaddingX(10).Gap(4).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Height(44).PaddingX(onOff(portrait, float32(8), 10)).Gap(4).AlignItems(ui.Center).Children(func() {
 			icon, label := iconPause, "暂停"
 			if hp.paused {
 				icon, label = iconPlay, "播放"
@@ -1796,7 +1823,11 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 			if hp.dragging {
 				shown = time.Duration(float64(dur) * float64(hp.dragAt))
 			}
-			ui.Text(c, clock(shown)+" / "+clock(dur)).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 4).SingleLine()
+			timeLabel := clock(shown) + " / " + clock(dur)
+			if compactTime {
+				timeLabel = clock(shown)
+			}
+			ui.Text(c, timeLabel).FontSize(12).FontWeight(500).TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
 
 			if show[hgBarDanmaku] && chip(c.Key("hg-danmaku"), "弹", !a.dmOff).Label(onOff(a.dmOff, "开启弹幕", "关闭弹幕")).Clicked() {
 				a.dmOff = !a.dmOff
@@ -1824,14 +1855,21 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				a.hgSpeedMenu(c, hp)
 			}
 			a.hgVolumeButton(c, hp)
-			a.fitButton(c, "hg-fit", fit)
-
-			if iconButton(c.Key("hg-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
-				a.toggleTheater()
+			if portrait || show[hgBarPortrait] {
+				if a.portraitButton(c, "hg-portrait", pal.accent).Clicked() {
+					a.togglePortrait()
+				}
 			}
-			full := a.fullScreen()
-			if iconButton(c.Key("hg-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
-				a.toggleFullScreen()
+			if !portrait {
+				a.fitButton(c, "hg-fit", fit)
+
+				if iconButton(c.Key("hg-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
+					a.toggleTheater()
+				}
+				full := a.fullScreen()
+				if iconButton(c.Key("hg-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
+					a.toggleFullScreen()
+				}
 			}
 			if show[hgBarComments] && chip(c.Key("hg-comments-toggle"), "评论", hp.drawerOpen && hp.drawerTab == hgDrawerTabComments).Label("评论").Clicked() {
 				a.hgToggleComments(hp)
@@ -1856,6 +1894,7 @@ type hgBarItem int
 const (
 	hgBarNav hgBarItem = iota // 上一集 and 下一集
 	hgBarEpisodes
+	hgBarPortrait
 	hgBarComments
 	hgBarDanmaku
 	hgBarSpeed
@@ -1867,7 +1906,7 @@ const (
 
 // hgBarWidth is how much of the bar each takes with the gap before it, as
 // laid out (measured 2026-11-29; the definition's as barWidth's, 1080P).
-var hgBarWidth = [hgBarItems]float32{70, 49, 49, 36, 49, 76, 34, 73}
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 49, 36, 49, 76, 34, 73}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.
@@ -2086,7 +2125,12 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	}
 	fav = hgIsFavorited(h, hp.series.ID)
 
-	ui.Column(c.Key("hg-drawer")).Width(hgDrawerWidth).Radius(12).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+	winW, _ := c.Size()
+	drawerW := float32(hgDrawerWidth)
+	if a.theater {
+		drawerW = clampedDrawerW(winW, hgDrawerWidth)
+	}
+	ui.Column(c.Key("hg-drawer")).Width(drawerW).Radius(12).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		// Series header
 		ui.Column(c.Key("hg-drawer-head")).Padding(14, 14, 10, 16).Gap(8).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {

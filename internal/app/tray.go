@@ -117,6 +117,9 @@ func (a *app) decideClose() closeDecision {
 func (a *app) onWindowCloseRequest() bool {
 	switch a.decideClose() {
 	case closeDecisionQuit:
+		if a.portrait {
+			a.exitPortrait()
+		}
 		return false
 	case closeDecisionTray:
 		a.hideToTray()
@@ -136,9 +139,14 @@ func (a *app) closePromptDialog(c *ui.Context) {
 	if !a.closePromptOpen {
 		return
 	}
+	winW, _ := c.Size()
+	panelW := float32(420)
+	if winW > 0 {
+		panelW = min(panelW, max(240, winW-24))
+	}
 	ui.DialogBase(c.Key("close-prompt"), &a.closePromptOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(420).Padding(20, 22, 20, 22).Gap(14).Radius(14).Background(pal.popover).
+		panel.Width(panelW).Padding(20, 22, 20, 22).Gap(14).Radius(14).Background(pal.popover).
 			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label("关闭主窗口")
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
