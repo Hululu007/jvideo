@@ -782,6 +782,7 @@ func (a *app) switchMode(next appMode) {
 	case modeNetease:
 		a.neteaseSuspend()
 	}
+	a.clearDanmakuCanvases()
 
 	a.mode = next
 	a.muteAtStart()

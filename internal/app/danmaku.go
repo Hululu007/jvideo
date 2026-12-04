@@ -141,6 +141,9 @@ func (a *app) setDanmakuStyle(s danmakuStyle) {
 	if next.Size != a.dmStyle.Size || next.Weight != a.dmStyle.Weight || next.Stroke != a.dmStyle.Stroke {
 		a.dmSprites.clear()
 	}
+	if next.Size != a.dmStyle.Size {
+		a.dmBadges = nil
+	}
 	a.dmStyle = next
 }
 
@@ -297,6 +300,31 @@ func (f *dmField) hide(d dy.Danmaku) {
 	f.lane[d] = -1
 }
 
+// prune drops expired entries from lane, group, and repeat so long VODs and
+// live streams do not grow dmField maps without bound.
+func (f *dmField) prune(at, flightDur time.Duration) {
+	if flightDur <= 0 {
+		flightDur = flight
+	}
+	gone := at - flightDur - f.linger
+	for d := range f.lane {
+		if d.At <= gone && f.held[d] == nil {
+			delete(f.lane, d)
+			delete(f.group, d)
+		}
+	}
+	for d := range f.group {
+		if d.At <= gone && f.held[d] == nil {
+			delete(f.group, d)
+		}
+	}
+	for k, g := range f.repeat {
+		if g.until < at {
+			delete(f.repeat, k)
+		}
+	}
+}
+
 // dmFoldKey is what two bullet comments share when they say the same: their
 // letters, digits and emoji, any case, so 来了, 来了！ and 来 了~ are one.
 func dmFoldKey(text string) string {
@@ -355,6 +383,8 @@ func (a *app) danmakuBadge(n int) *dmBadge {
 	b.w = b.lw + b.h*0.62
 	if a.dmBadges == nil {
 		a.dmBadges = map[dmBadgeKey]*dmBadge{}
+	} else if len(a.dmBadges) >= dmMaxBadges {
+		clear(a.dmBadges)
 	}
 	a.dmBadges[k] = b
 	return b
@@ -642,7 +672,11 @@ func flyDanmakuIn[D any](a *app, f *dmField, list []D, key func(D) dy.Danmaku, a
 	if !a.dmHoverHold {
 		pt = dmPointer{}
 	}
-	return f.holdUnder(a, out, pt, at, w, flightDur, lanes, laneH), next
+	out = f.holdUnder(a, out, pt, at, w, flightDur, lanes, laneH)
+	if len(f.lane) > dmPruneLaneLimit || len(f.repeat) > dmPruneRepeatLimit {
+		f.prune(at, flightDur)
+	}
+	return out, next
 }
 
 // holdUnder holds still the comment of out under pt, keeping the one held
@@ -745,9 +779,12 @@ func (f *dmField) fliesClear(a *app, out []dmFlying, i int, h *dmHeld, at time.D
 }
 
 const (
-	dmSpritePad  = 6  // DIPs around text for outline, drop shadow, and glyph overhang
-	dmBadgePad   = 8  // DIPs around a count pill for its drop shadow
-	dmMaxSprites = 96 // upper bound on retained bullet-comment GPU canvases
+	dmSpritePad        = 6   // DIPs around text for outline, drop shadow, and glyph overhang
+	dmBadgePad         = 8   // DIPs around a count pill for its drop shadow
+	dmMaxSprites       = 96  // upper bound on retained bullet-comment GPU canvases
+	dmMaxBadges        = 64  // upper bound on cached repeat-count badge canvases
+	dmPruneLaneLimit   = 512 // prune expired lane/group entries once map exceeds this size
+	dmPruneRepeatLimit = 256 // prune expired repeat entries once map exceeds this size
 )
 
 // dmShaped is a bullet comment's text shaped once to paint in every frame
@@ -790,9 +827,7 @@ func (c *dmSpriteCache) clear() {
 
 func (a *app) clearDanmakuCanvases() {
 	a.dmSprites.clear()
-	for _, b := range a.dmBadges {
-		b.cv = nil
-	}
+	a.dmBadges = nil
 }
 
 func (a *app) beginDanmakuFrame(now time.Time) {

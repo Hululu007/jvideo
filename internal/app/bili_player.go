@@ -1125,6 +1125,7 @@ func (a *app) biliStopPlayer() {
 	if a.bili != nil && !a.biliPlaying() {
 		a.biliDropStackKind(biliPagePlayer)
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 	a.pipVideo.hide()

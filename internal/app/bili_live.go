@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"slices"
 	"strings"
 	"time"
 
@@ -173,6 +174,7 @@ func (a *app) biliStopLive() {
 	if a.bili != nil && !a.biliLivePlaying() {
 		a.biliDropStackKind(biliPageLive)
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 	a.pipVideo.hide()
@@ -556,8 +558,21 @@ func (a *app) biliHandleLiveEvent(lp *biliLivePlayer, ev bili.LiveEvent) {
 			Color: ev.Color,
 			Text:  ev.Text,
 		})
-		if len(lp.screenDMs) > biliLiveMaxMessages {
-			lp.screenDMs = lp.screenDMs[len(lp.screenDMs)-biliLiveMaxMessages:]
+		if drop := len(lp.screenDMs) - biliLiveMaxMessages; drop > 0 {
+			for _, old := range lp.screenDMs[:drop] {
+				d := dy.Danmaku{At: old.At, Text: old.Text}
+				if lp.dm.held[d] != nil {
+					continue
+				}
+				delete(lp.dm.lane, d)
+				delete(lp.dm.group, d)
+			}
+			lp.screenDMs = slices.Delete(lp.screenDMs, 0, drop)
+			flightDur := lp.dm.flight
+			if flightDur <= 0 {
+				flightDur = a.dmVideoFlight()
+			}
+			lp.dm.prune(at, flightDur)
 		}
 	}
 }
