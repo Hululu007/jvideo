@@ -1027,7 +1027,8 @@ func (a *app) stage(c *ui.Context, p *page) {
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && py >= bounds.H-68
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
-		pinned := a.paused || a.dragging || a.listen || a.pipOn ||
+		autoHide := a.autoHideHUD || a.clear
+		pinned := !autoHide || a.paused || a.dragging || a.listen || a.pipOn ||
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.moreOpen || a.shareOpen ||
 			c.Focused(a.dmBox) || overBar || overOverlay
 		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned)
@@ -1172,7 +1173,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			}
 		}
 		a.stageHUD.overlayHovered = overlayHovered
-		if overOverlay && !overlayHovered {
+		if autoHide && overOverlay && !overlayHovered {
 			c.After(controlsHideAfter)
 		}
 		a.controls(c, s, at, bounds.W, alpha, wantControls)
@@ -1377,8 +1378,8 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, alpha float32, active boo
 // controls is the bar under the video, as Douyin's: play, the time, the
 // bullet comments on the left; 连播 and 清屏, the definition, the speed, the
 // volume, filling the window and the screen on the right; above it the
-// progress, which a press or a drag moves the video to. It fades away during
-// playback when idle and reappears on pointer hover/movement.
+// progress, which a press or a drag moves the video to. It stays visible by
+// default and auto-hides when 自动隐藏界面 or 清屏 is enabled.
 func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float32, active bool) {
 	if alpha <= 0.01 && !active {
 		return

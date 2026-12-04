@@ -89,34 +89,35 @@ func TestDownloadSettingsDirAndConfirmPersistence(t *testing.T) {
 		t.Fatalf("settings missing download section: %q", tt.Texts())
 	}
 
-	// Pick custom directory.
-	if err := tt.Click("选择下载目录"); err != nil {
-		t.Fatal(err)
+	anchor, _ := tt.Find("清晰度")
+	clickScrolled := func(label string, dy float32) {
+		t.Helper()
+		for i := 0; ; i++ {
+			err := tt.Click(label)
+			if err == nil {
+				return
+			}
+			if i == 10 {
+				t.Fatal(err)
+			}
+			tt.Wheel(anchor.X, anchor.Y, 0, dy)
+			tt.Advance(300 * time.Millisecond)
+			tt.Frame()
+		}
 	}
+
+	// Pick custom directory.
+	clickScrolled("选择下载目录", 120)
 	waitFor(t, a, tt, func() bool { return a.downloadDir == customDir })
 
 	// Open button targets the custom directory.
-	if err := tt.Click("打开下载目录"); err != nil {
-		t.Fatal(err)
-	}
+	clickScrolled("打开下载目录", 120)
 	if openedPath != customDir || openedReveal {
 		t.Fatalf("openDownloadPath = (%q, %v), want (%q, false)", openedPath, openedReveal, customDir)
 	}
 
 	// Toggle off download confirmation (scroll settings page if below the fold).
-	anchor, _ := tt.Find("清晰度")
-	for i := 0; ; i++ {
-		err := tt.Click("下载前确认开关")
-		if err == nil {
-			break
-		}
-		if i == 10 {
-			t.Fatal(err)
-		}
-		tt.Wheel(anchor.X, anchor.Y, 0, 120)
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-	}
+	clickScrolled("下载前确认开关", 120)
 	tt.Frame()
 	if !a.downloadConfirmOff {
 		t.Fatal("expected downloadConfirmOff to be true after toggle")
@@ -130,18 +131,7 @@ func TestDownloadSettingsDirAndConfirmPersistence(t *testing.T) {
 	}
 
 	// Reset directory back to default.
-	for i := 0; ; i++ {
-		err := tt.Click("恢复默认下载目录")
-		if err == nil {
-			break
-		}
-		if i == 10 {
-			t.Fatal(err)
-		}
-		tt.Wheel(anchor.X, anchor.Y, 0, -120)
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-	}
+	clickScrolled("恢复默认下载目录", -120)
 	tt.Frame()
 	if a.downloadDir != "" {
 		t.Fatalf("after reset: downloadDir = %q, want empty", a.downloadDir)

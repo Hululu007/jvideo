@@ -25,6 +25,7 @@ import (
 type settings struct {
 	AutoNext       bool     `json:"autoNext"`
 	SkipLive       bool     `json:"skipLive,omitempty"`
+	AutoHideHUD    bool     `json:"autoHideHUD,omitempty"` // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
 	LoudnessNorm   bool     `json:"loudnessNorm,omitempty"` // 音量均衡
 	Danmaku        bool     `json:"danmaku"`
 	DanmakuSpeed   float64  `json:"danmakuSpeed,omitempty"`
@@ -99,6 +100,7 @@ func (s settings) equal(other settings) bool {
 	}
 	return s.AutoNext == other.AutoNext &&
 		s.SkipLive == other.SkipLive &&
+		s.AutoHideHUD == other.AutoHideHUD &&
 		s.LoudnessNorm == other.LoudnessNorm &&
 		s.Danmaku == other.Danmaku &&
 		s.DanmakuSpeed == other.DanmakuSpeed &&
@@ -182,7 +184,7 @@ func (a *app) loadSettings(file string) {
 	if s.AutoCheckUpdate != nil {
 		autoCheckUpdate = *s.AutoCheckUpdate
 	}
-	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
+	a.autoNext, a.autoHideHUD, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
 	a.upd.lastSeenVersion = strings.TrimSpace(s.LastSeenVersion)
 	a.setSkipLive(s.SkipLive)
 	a.setDanmakuStyle(danmakuStyle{
@@ -266,6 +268,7 @@ func (a *app) current() settings {
 	return settings{
 		AutoNext:         a.autoNext,
 		SkipLive:         a.skipLive,
+		AutoHideHUD:      a.autoHideHUD,
 		LoudnessNorm:     a.loudnessNorm,
 		Danmaku:          !a.dmOff,
 		DanmakuSpeed:     dm.Speed,
@@ -1252,6 +1255,9 @@ func (a *app) settingsBody(c *ui.Context) {
 				if ui.Switch(c.Key("skipLive"), &on).Label("跳过直播开关").Changed() {
 					a.setSkipLive(on)
 				}
+			})
+			row("自动隐藏界面", "鼠标静止时自动隐藏底栏、标题与互动栏；关闭则常驻显示（清屏时仍隐藏）", func() {
+				ui.Switch(c.Key("autoHideHUD"), &a.autoHideHUD).Label("自动隐藏界面开关")
 			})
 			row("清晰度", "智能：按网速自动选择", func() {
 				if ui.Select(c.Key("quality"), &q, qualityChoices).Width(120).Label("清晰度").Changed() {
