@@ -54,8 +54,8 @@
     </filter>
   </defs>
 
-  <!-- Apple macOS 标准圆角图标网格边距 -->
-  <g transform="translate(100 100) scale(0.919643) translate(-64 -64)">
+  <!-- Windows / 通用桌面图标边距（960x960 = 93.75%，与几格 FourJ 桌面图标视觉大小一致；macOS 专用 80.5% 边距见 icon-macos.svg） -->
+  <g transform="translate(32 32) scale(1.07142857) translate(-64 -64)">
     <g clip-path="url(#sqClip)">
       <rect x="64" y="64" width="896" height="896" fill="url(#bgGrad)" />
       <rect x="64" y="64" width="896" height="896" fill="url(#topGlow)" />

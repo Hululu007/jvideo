@@ -547,3 +547,59 @@ func TestInstallRotatesVersionedIconAndRefreshesShell(t *testing.T) {
 		t.Fatalf("expected RefreshShellIcons on upgrade")
 	}
 }
+
+func TestShippedAppIconsFillRatio(t *testing.T) {
+	iconPath := filepath.Join("..", "..", "resources", "icon.png")
+	raw, err := os.ReadFile(iconPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", iconPath, err)
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("decode %s: %v", iconPath, err)
+	}
+	b := img.Bounds()
+	w, h := b.Dx(), b.Dy()
+	if w != h || w < 256 {
+		t.Fatalf("unexpected icon dimensions: %dx%d", w, h)
+	}
+
+	minX, minY, maxX, maxY := w, h, -1, -1
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			_, _, _, a := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+			if a>>8 > 20 {
+				if x < minX {
+					minX = x
+				}
+				if x > maxX {
+					maxX = x
+				}
+				if y < minY {
+					minY = y
+				}
+				if y > maxY {
+					maxY = y
+				}
+			}
+		}
+	}
+	fillX := float64(maxX-minX+1) / float64(w)
+	fillY := float64(maxY-minY+1) / float64(h)
+	if fillX < 0.92 || fillX > 0.96 || fillY < 0.92 || fillY > 0.96 {
+		t.Fatalf("Windows desktop icon fill ratio = (%.4f, %.4f), want [0.92, 0.96] (~93.75%%)", fillX, fillY)
+	}
+
+	if _, err := BuildWinICO(raw); err != nil {
+		t.Fatalf("BuildWinICO(resources/icon.png): %v", err)
+	}
+
+	icnsPath := filepath.Join("..", "..", "resources", "icon-macos.icns")
+	icns, err := os.ReadFile(icnsPath)
+	if err != nil {
+		t.Fatalf("read %s: %v", icnsPath, err)
+	}
+	if !bytes.HasPrefix(icns, []byte("icns")) {
+		t.Fatalf("invalid macOS icns header in %s", icnsPath)
+	}
+}
