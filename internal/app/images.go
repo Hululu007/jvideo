@@ -133,6 +133,7 @@ func (im *images) failedAt(key string) bool {
 
 func (im *images) load(url string, p *picture, maxEdge, gen int) {
 	var bmp *ui.Bitmap
+	var encoded []byte
 	var err error
 	cacheDir := im.cacheDir
 	if cached := readCoverCache(cacheDir, url, maxEdge); len(cached) > 0 {
@@ -144,13 +145,9 @@ func (im *images) load(url string, p *picture, maxEdge, gen int) {
 		var raw []byte
 		raw, err = im.fetch(url)
 		if err == nil {
-			var encoded []byte
 			im.decoding <- struct{}{}
 			bmp, encoded, err = decodePictureEdgeBytes(raw, maxEdge)
 			<-im.decoding
-			if err == nil && cacheDir != "" && len(encoded) > 0 && maxEdge <= coverEdge {
-				writeCoverCache(cacheDir, url, maxEdge, encoded)
-			}
 		}
 	}
 	<-im.slots
@@ -171,6 +168,9 @@ func (im *images) load(url string, p *picture, maxEdge, gen int) {
 			im.bytes += p.bytes
 		}
 	})
+	if err == nil {
+		queueCoverWrite(cacheDir, url, maxEdge, encoded)
+	}
 }
 
 // sweep ends a frame: releases CPU pixels of bitmaps already uploaded to the
