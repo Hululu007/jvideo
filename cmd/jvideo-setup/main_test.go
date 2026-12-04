@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -487,4 +488,53 @@ func TestInstallerResourcePreflightAndRetryUI(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("retry did not transition to ready state: %q", tt.Texts())
+}
+
+func TestRunSilentInstallFailureLogsNotifiesAndRelaunchesExistingExe(t *testing.T) {
+	dest := filepath.Join(t.TempDir(), "Jvideo")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	existingExe := filepath.Join(dest, installer.ExeName)
+	oldBytes := []byte("old-working-jvideo")
+	if err := os.WriteFile(existingExe, oldBytes, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	logDir := filepath.Join(t.TempDir(), "logs")
+	origLogDirFn := silentErrorLogDirFn
+	origNotifyFn := notifySilentErrorFn
+	t.Cleanup(func() {
+		silentErrorLogDirFn = origLogDirFn
+		notifySilentErrorFn = origNotifyFn
+	})
+	silentErrorLogDirFn = func() string { return logDir }
+	var notifiedTitle, notifiedMsg string
+	notifySilentErrorFn = func(title, msg string) {
+		notifiedTitle = title
+		notifiedMsg = msg
+	}
+
+	plat := &stubPlatform{defaultDir: dest, freeSpace: 64 << 30}
+	err := runSilent(cliArgs{silent: true, launch: true, dir: dest}, nil, plat)
+	if err == nil {
+		t.Fatalf("expected runSilent with nil bundle to fail")
+	}
+	if plat.launched != existingExe {
+		t.Fatalf("expected existing exe to be relaunched on failed silent upgrade: got %q, want %q", plat.launched, existingExe)
+	}
+	logBytes, readErr := os.ReadFile(filepath.Join(logDir, "setup-error.log"))
+	if readErr != nil {
+		t.Fatalf("expected setup-error.log to be written: %v", readErr)
+	}
+	if !strings.Contains(string(logBytes), "silent-install failed") {
+		t.Fatalf("unexpected setup-error.log contents: %q", string(logBytes))
+	}
+	if notifiedTitle == "" || !strings.Contains(notifiedMsg, "setup-error.log") || !strings.Contains(notifiedMsg, "重新启动原有版本") {
+		t.Fatalf("unexpected silent error notification: title=%q msg=%q", notifiedTitle, notifiedMsg)
+	}
+	gotExe, err := os.ReadFile(existingExe)
+	if err != nil || !bytes.Equal(gotExe, oldBytes) {
+		t.Fatalf("existing exe damaged: got=%q err=%v", gotExe, err)
+	}
 }

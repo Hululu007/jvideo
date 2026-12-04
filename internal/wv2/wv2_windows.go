@@ -237,24 +237,24 @@ func runElevatedInstaller(ctx context.Context, exePath, params string) error {
 	}
 	defer windows.CloseHandle(sei.hProcess)
 
-	done := make(chan error, 1)
-	go func() {
-		_, werr := windows.WaitForSingleObject(sei.hProcess, windows.INFINITE)
+	for {
+		ev, werr := windows.WaitForSingleObject(sei.hProcess, 100)
 		if werr != nil {
-			done <- werr
-			return
+			return werr
 		}
-		var code uint32
-		if err := windows.GetExitCodeProcess(sei.hProcess, &code); err == nil && code != 0 {
-			done <- fmt.Errorf("安装程序退出码 %d", code)
-			return
+		switch ev {
+		case windows.WAIT_OBJECT_0:
+			var code uint32
+			if err := windows.GetExitCodeProcess(sei.hProcess, &code); err == nil && code != 0 {
+				return fmt.Errorf("安装程序退出码 %d", code)
+			}
+			return nil
+		case uint32(windows.WAIT_TIMEOUT):
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("等待安装程序结束失败（状态 0x%x）", ev)
 		}
-		done <- nil
-	}()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }

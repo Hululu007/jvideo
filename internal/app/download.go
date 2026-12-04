@@ -393,7 +393,7 @@ func (a *app) startDownload(s *slot, kind downloadKind, dir string, photoIdx int
 			state:      dlRunning,
 			cancel:     cancel,
 		})
-		fetch := a.fetchImage
+		savePhoto := a.saveImageToTemp
 		s.saved = "保存中…"
 		go func() {
 			err := os.MkdirAll(albumPath, 0o755)
@@ -406,22 +406,30 @@ func (a *app) startDownload(s *slot, kind downloadKind, dir string, photoIdx int
 					err = ctx.Err()
 					break
 				}
-				var data []byte
+				var tmpPath string
+				var head []byte
 				var used string
 				for _, candidate := range []string{photoSource(ph), ph.FallbackURL, ph.URL} {
 					if candidate == "" || candidate == used {
 						continue
 					}
 					used = candidate
-					if data, err = fetch(candidate); err == nil {
+					if tmpPath, head, err = savePhoto(ctx, candidate, albumPath); err == nil {
+						break
+					}
+					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, dy.ErrImageTooLarge) || ctx.Err() != nil {
 						break
 					}
 				}
 				if err == nil && ctx.Err() != nil {
+					_ = os.Remove(tmpPath)
 					err = ctx.Err()
 				}
 				if err == nil {
-					err = os.WriteFile(filepath.Join(albumPath, photoName(n, from+i, guessImageExt(used, data))), data, 0o644)
+					dst := filepath.Join(albumPath, photoName(n, from+i, guessImageExt(used, head)))
+					if err = os.Rename(tmpPath, dst); err != nil {
+						_ = os.Remove(tmpPath)
+					}
 				}
 				if err == nil {
 					saved++

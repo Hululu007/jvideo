@@ -73,6 +73,8 @@ jobs:
       - name: 运行单元测试
         shell: pwsh
         run: |
+          go vet ./...
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           go test -count=1 ./internal/bili ./internal/dy ./internal/hg/hgsign ./internal/hub ./internal/installer ./internal/sign
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 

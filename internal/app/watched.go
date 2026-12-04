@@ -74,8 +74,28 @@ func (a *app) watchedFile() string {
 // that tells it going with the window: the batch being told too, as the
 // window may close mid-batch, one it set off by losing focus.
 func (a *app) keepWatched() {
+	if a.settingsFile == "" || a.me.ID == "" {
+		return
+	}
 	vs := append(slices.Clone(a.telling), a.watched...)
-	if a.settingsFile == "" || a.me.ID == "" || len(vs) == 0 {
+	a.writeWatchedFile(vs)
+}
+
+func (a *app) clearWatchedFile() {
+	if a.settingsFile == "" {
+		return
+	}
+	if err := os.Remove(a.watchedFile()); err != nil && !os.IsNotExist(err) {
+		log.Printf("douyin: remove watched.json: %v", err)
+	}
+}
+
+func (a *app) writeWatchedFile(vs []dy.Video) {
+	if a.settingsFile == "" || a.me.ID == "" {
+		return
+	}
+	if len(vs) == 0 {
+		a.clearWatchedFile()
 		return
 	}
 	k := pendingWatched{Account: a.me.ID}
@@ -83,7 +103,32 @@ func (a *app) keepWatched() {
 		k.Videos = append(k.Videos, [3]string{v.ID, v.AuthorUID, strconv.Itoa(v.AwemeType)})
 	}
 	b, _ := json.Marshal(k)
-	if err := os.WriteFile(a.watchedFile(), b, 0o600); err != nil {
+	path := a.watchedFile()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		log.Printf("douyin: %d videos watched not kept: %v", len(k.Videos), err)
+		return
+	}
+	f, err := os.CreateTemp(dir, ".watched-*.tmp")
+	if err != nil {
+		log.Printf("douyin: %d videos watched not kept: %v", len(k.Videos), err)
+		return
+	}
+	tmp := f.Name()
+	if _, err := f.Write(b); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		log.Printf("douyin: %d videos watched not kept: %v", len(k.Videos), err)
+		return
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		log.Printf("douyin: %d videos watched not kept: %v", len(k.Videos), err)
+		return
+	}
+	_ = os.Chmod(tmp, 0o600)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
 		log.Printf("douyin: %d videos watched not kept: %v", len(k.Videos), err)
 	}
 }
@@ -189,6 +234,11 @@ func (a *app) sendWatchedNow() {
 		}
 		a.post(func() {
 			a.telling = nil
+			if err == nil && a.settingsFile != "" && a.me.ID != "" {
+				if _, serr := os.Stat(a.watchedFile()); serr == nil {
+					a.writeWatchedFile(append(slices.Clone(a.telling), a.watched...))
+				}
+			}
 			switch {
 			case a.historyWait != 0 && len(a.watched) > 0: // 观看历史 waits for these too
 				a.sendWatchedNow()

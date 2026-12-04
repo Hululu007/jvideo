@@ -33,8 +33,9 @@ type settings struct {
 	DanmakuStroke  string   `json:"danmakuStroke,omitempty"`
 	DanmakuOpacity float32  `json:"danmakuOpacity,omitempty"`
 	DanmakuArea    float32  `json:"danmakuArea,omitempty"`
-	DanmakuMerge   *bool    `json:"danmakuMerge,omitempty"` // nil or true folds repeats into one, as 来了×12
-	DanmakuBlock   []string `json:"danmakuBlock,omitempty"` // words whose bullet comments are not shown
+	DanmakuMerge     *bool    `json:"danmakuMerge,omitempty"`     // nil or true folds repeats into one, as 来了×12
+	DanmakuHoverHold bool     `json:"danmakuHoverHold,omitempty"` // hovering a bullet comment holds it still with a highlight pill
+	DanmakuBlock     []string `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
 	Quality        string   `json:"quality"`                // "" or 智能 for Douyin's pick
 	LiveQuality    string   `json:"liveQuality,omitempty"`  // "" or 智能 for live default
 	Volume         float64  `json:"volume"`
@@ -43,6 +44,7 @@ type settings struct {
 	Muted           bool     `json:"muted"`
 	StartMute       *bool    `json:"startMute,omitempty"` // 启动时静音: nil or true starts Douyin silent
 	AutoCheckUpdate *bool    `json:"autoCheckUpdate,omitempty"` // nil or true enables automatic update checks
+	LastSeenVersion string   `json:"lastSeenVersion,omitempty"` // last app version whose release notes were seen
 	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
 	StartPage        string `json:"startPage,omitempty"`        // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
 	DownloadDir      string `json:"downloadDir,omitempty"`      // Douyin download directory; "" for ~/Downloads
@@ -105,6 +107,7 @@ func (s settings) equal(other settings) bool {
 		s.DanmakuOpacity == other.DanmakuOpacity &&
 		s.DanmakuArea == other.DanmakuArea &&
 		eqBoolPtr(s.DanmakuMerge, other.DanmakuMerge, true) &&
+		s.DanmakuHoverHold == other.DanmakuHoverHold &&
 		slices.Equal(s.DanmakuBlock, other.DanmakuBlock) &&
 		s.Quality == other.Quality &&
 		s.LiveQuality == other.LiveQuality &&
@@ -114,6 +117,7 @@ func (s settings) equal(other settings) bool {
 		s.Muted == other.Muted &&
 		eqBoolPtr(s.StartMute, other.StartMute, true) &&
 		eqBoolPtr(s.AutoCheckUpdate, other.AutoCheckUpdate, true) &&
+		s.LastSeenVersion == other.LastSeenVersion &&
 		s.Theme == other.Theme &&
 		s.StartPage == other.StartPage &&
 		s.DownloadDir == other.DownloadDir &&
@@ -161,7 +165,9 @@ func settingsFile() string {
 // puts them in place.
 func (a *app) loadSettings(file string) {
 	s := defaultSettings
+	settingsExisted := false
 	if b, err := os.ReadFile(file); err == nil {
+		settingsExisted = true
 		json.Unmarshal(b, &s) // a damaged file leaves the defaults
 	} else if !errors.Is(err, os.ErrNotExist) {
 		a.toast = "设置没读出来：" + err.Error()
@@ -175,6 +181,7 @@ func (a *app) loadSettings(file string) {
 		autoCheckUpdate = *s.AutoCheckUpdate
 	}
 	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
+	a.upd.lastSeenVersion = strings.TrimSpace(s.LastSeenVersion)
 	a.setSkipLive(s.SkipLive)
 	a.setDanmakuStyle(danmakuStyle{
 		Speed:   s.DanmakuSpeed,
@@ -185,6 +192,7 @@ func (a *app) loadSettings(file string) {
 		Area:    s.DanmakuArea,
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
+	a.dmHoverHold = s.DanmakuHoverHold
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.theme = s.Theme
 	a.startPage = parseStartPage(s.StartPage)
@@ -232,6 +240,7 @@ func (a *app) loadSettings(file string) {
 		a.uiScale = s.UIScale
 	}
 	a.settingsFile, a.saved = file, a.current()
+	a.maybeOpenWhatsNew(settingsExisted)
 }
 
 // current is the settings as they are now.
@@ -263,6 +272,7 @@ func (a *app) current() settings {
 		DanmakuOpacity:   dm.Opacity,
 		DanmakuArea:      dm.Area,
 		DanmakuMerge:     dmMerge,
+		DanmakuHoverHold: a.dmHoverHold,
 		DanmakuBlock:     a.dmBlock,
 		Quality:          a.quality,
 		LiveQuality:      a.liveQuality,
@@ -272,6 +282,7 @@ func (a *app) current() settings {
 		Muted:            a.muted && !a.startMuted,
 		StartMute:        boolFalse(a.startMuteOff),
 		AutoCheckUpdate:  autoCheckUpdate,
+		LastSeenVersion:  strings.TrimSpace(a.upd.lastSeenVersion),
 		Theme:            a.theme,
 		StartPage:        a.startPage,
 		DownloadDir:      strings.TrimSpace(a.downloadDir),
@@ -302,33 +313,70 @@ func (a *app) current() settings {
 	}
 }
 
+const settingsSaveDebounce = 400 * time.Millisecond
+
+func (s settings) clone() settings {
+	s.DanmakuBlock = slices.Clone(s.DanmakuBlock)
+	s.KeyBindings = maps.Clone(s.KeyBindings)
+	return s
+}
+
 func (a *app) saveSettings() {
 	a.saveSettingsAt(time.Now(), true)
 }
 
-// saveSettingsAt returns when the view should try again after a failed write.
+// saveSettingsAt persists changed settings atomically (owner-only 0600) and
+// returns when the view should try again (for debounce or after a failed write).
 func (a *app) saveSettingsAt(now time.Time, force bool) time.Duration {
 	const retryDelay = 5 * time.Second
 	s := a.current()
 	if a.settingsFile == "" || s.equal(a.saved) {
 		a.settingsRetryAt = time.Time{}
+		a.settingsDirtyAt = time.Time{}
+		a.settingsPendingValid = false
 		return 0
+	}
+	if !force && a.settingsDebounce > 0 {
+		if !a.settingsPendingValid || !s.equal(a.settingsPending) {
+			a.settingsPending = s.clone()
+			a.settingsPendingValid = true
+			a.settingsDirtyAt = now
+			return a.settingsDebounce
+		}
+		if wait := a.settingsDirtyAt.Add(a.settingsDebounce).Sub(now); wait > 0 {
+			return wait
+		}
 	}
 	if wait := a.settingsRetryAt.Sub(now); !force && wait > 0 {
 		return wait
 	}
 	b, err := json.MarshalIndent(s, "", "  ")
-	tmp := a.settingsFile + ".tmp"
+	dir := filepath.Dir(a.settingsFile)
 	if err == nil {
-		err = os.MkdirAll(filepath.Dir(a.settingsFile), 0o755)
+		err = os.MkdirAll(dir, 0o700)
+	}
+	var tmpPath string
+	if err == nil {
+		var f *os.File
+		f, err = os.CreateTemp(dir, ".settings-*.tmp")
+		if err == nil {
+			tmpPath = f.Name()
+			_, err = f.Write(b)
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+			if err == nil {
+				_ = os.Chmod(tmpPath, 0o600)
+			}
+		}
 	}
 	if err == nil {
-		err = os.WriteFile(tmp, b, 0o644)
-	}
-	if err == nil {
-		err = os.Rename(tmp, a.settingsFile)
+		err = os.Rename(tmpPath, a.settingsFile)
 	}
 	if err != nil {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
 		firstFailure := a.settingsRetryAt.IsZero()
 		a.settingsRetryAt = now.Add(retryDelay)
 		if firstFailure {
@@ -337,8 +385,10 @@ func (a *app) saveSettingsAt(now time.Time, force bool) time.Duration {
 		}
 		return retryDelay
 	}
-	a.saved = s
+	a.saved = s.clone()
 	a.settingsRetryAt = time.Time{}
+	a.settingsDirtyAt = time.Time{}
+	a.settingsPendingValid = false
 	return 0
 }
 
@@ -947,6 +997,31 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 		})
 		group("窗口", func() {
+			row("外观主题", "浅色、深色或跟随系统外观", func() {
+				themeChoices := []struct{ key, label string }{
+					{"", "跟随系统"},
+					{"light", "浅色"},
+					{"dark", "深色"},
+				}
+				labels := make([]string, len(themeChoices))
+				label := themeChoices[0].label
+				for i, tc := range themeChoices {
+					labels[i] = tc.label
+					if tc.key == a.theme {
+						label = tc.label
+					}
+				}
+				sel := ui.Select(c.Key("themeMode"), &label, labels).Width(120).Label("外观主题选择")
+				if sel.Changed() {
+					if idx := slices.Index(labels, label); idx >= 0 {
+						var origin ui.Point
+						if b := sel.Bounds(); b.W > 0 && b.H > 0 {
+							origin = ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+						}
+						a.setThemeAt(c, themeChoices[idx].key, origin)
+					}
+				}
+			})
 			row("界面大小", "文字和按钮一起放大缩小，也可按 "+zoomKeyName, func() {
 				labels := make([]string, len(uiScales))
 				label := ""
@@ -1230,10 +1305,16 @@ func (a *app) settingsBody(c *ui.Context) {
 		}
 	case settingsDanmaku:
 		on := !a.dmOff
+		hoverHold := a.dmHoverHold
 		group("", func() {
 			row("显示弹幕", "", func() {
 				if ui.Switch(c.Key("danmaku"), &on).Label("显示弹幕开关").Changed() {
 					a.dmOff = !on
+				}
+			})
+			row("悬停高亮弹幕", "鼠标移到弹幕上时原地停住并高亮显示；默认关闭以避免与点击暂停冲突", func() {
+				if ui.Switch(c.Key("dmHoverHold"), &hoverHold).Label("悬停高亮弹幕开关").Changed() {
+					a.dmHoverHold = hoverHold
 				}
 			})
 		})
@@ -1510,7 +1591,7 @@ func (a *app) settingsBody(c *ui.Context) {
 			douyinAccountRow()
 		})
 	case settingsUpdate:
-		cur := strings.TrimSpace(mygo.App.Version())
+		cur := a.currentAppVersion()
 		verTitle := "当前版本（开发版）"
 		if cur != "" {
 			verTitle = "当前版本 v" + cur
@@ -1542,6 +1623,7 @@ func (a *app) settingsBody(c *ui.Context) {
 						}
 						if ui.Button(c.Key("update-open-dialog"), actionLabel).Clicked() {
 							a.settingsOpen = false
+							a.upd.whatsNewOpen = false
 							a.upd.dialogOpen = true
 						}
 					}
@@ -1568,5 +1650,80 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 		})
+
+		if a.upd.found != nil {
+			foundItems := parseReleaseNoteItems(a.upd.found.Notes)
+			group("新版本 v"+a.upd.found.Version+" 更新内容", func() {
+				ui.Column(c).Gap(8).Padding(12, 16, 14, 16).Children(func() {
+					if len(foundItems) > 0 {
+						renderReleaseNoteItems(c, foundItems)
+					} else {
+						ui.Text(c, "包含最新功能改进与问题修复，点击上方「查看更新」了解详情并安装。").FontSize(12.5).TextColor(pal.muted)
+					}
+				})
+			})
+		}
+
+		if releases := a.changelogReleases(); len(releases) > 0 {
+			defaultOpenVer := releases[0].Version
+			if cur != "" {
+				for _, rel := range releases {
+					if rel.Version == cur {
+						defaultOpenVer = rel.Version
+						break
+					}
+				}
+			}
+			group("更新内容", func() {
+				for idx, rel := range releases {
+					if idx > 0 {
+						ui.Box(c).Height(1).Background(pal.hairline)
+					}
+					expanded, hasState := a.upd.changelogOpen[rel.Version]
+					if !hasState {
+						expanded = rel.Version == defaultOpenVer
+					}
+					hdr := ui.ButtonBase(c.Key("changelog-ver-"+rel.Version)).MinHeight(46).Padding(10, 12, 10, 12).Margin(2, 4).
+						Radius(10).AlignItems(ui.Center).FocusRing(false).Label("版本 v" + rel.Version + " 更新内容")
+					if hdr.Hovered() {
+						hdr.Background(pal.press)
+					}
+					hdr.Children(func() {
+						ui.Row(c).Gap(8).Grow(1).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "v"+rel.Version).FontSize(14).FontWeight(600).TextColor(pal.strong)
+							tag := ""
+							switch {
+							case cur != "" && rel.Version == cur:
+								tag = "当前版本"
+							case idx == 0 && cur == "":
+								tag = "最新"
+							}
+							if tag != "" {
+								ui.Box(c).Height(20).PaddingX(7).Radius(6).AlignItems(ui.Center).
+									Background(pal.accent.Alpha(0.14)).Children(func() {
+									ui.Text(c, tag).FontSize(11).FontWeight(600).TextColor(pal.accent).SingleLine()
+								})
+							}
+							ui.Box(c).Grow(1)
+							ui.Icon(c, onOff(expanded, iconChevronDown, iconNext)).Size(14, 14).TextColor(pal.faint)
+						})
+					})
+					if hdr.Clicked() {
+						if a.upd.changelogOpen == nil {
+							a.upd.changelogOpen = map[string]bool{}
+						}
+						a.upd.changelogOpen[rel.Version] = !expanded
+					}
+					if expanded {
+						ui.Column(c).Gap(8).Padding(2, 16, 14, 16).Children(func() {
+							if rel.Intro != "" {
+								ui.Text(c, rel.Intro).FontSize(12.5).TextColor(pal.muted)
+							}
+							renderReleaseNoteItems(c, rel.Items)
+						})
+					}
+				}
+			})
+		}
 	}
 }

@@ -14,16 +14,51 @@ import (
 // pinned on top, while keeping full native playback, scroll/keyboard switching,
 // danmaku, captions, and floating overlays across 抖音, 红果短剧, and 哔哩哔哩.
 const (
-	portraitDefaultW   = 340
-	portraitDefaultH   = 604 // 9:16 phone proportion
-	portraitMinW       = 270
-	portraitMinH       = 400
-	portraitSideMargin = 20
+	portraitDefaultW      = 340
+	portraitDefaultH      = 604 // 9:16 phone proportion (fallback & small-laptop floor)
+	portraitMinW          = 270
+	portraitMinH          = 400
+	portraitSideMargin    = 20
+	portraitAspect        = 9.0 / 16.0
+	portraitHeightRatio   = 0.78 // ~78% of work area height (~75% of full screen height)
+	portraitMaxWidthRatio = 0.42 // cap width on vertical/narrow displays while keeping 9:16
+	portraitMarginRatio   = 0.02
+	portraitMinMargin     = 16
+	portraitMaxMargin     = 36
+
+	pipDefaultW           = 480
+	pipDefaultH           = 270 // 16:9 floating PiP fallback & small-laptop floor
+	pipMinW               = 240
+	pipMinH               = 135
+	pipAspect             = 16.0 / 9.0
+	pipWidthRatio         = 0.28 // ~28% of work area width on landscape displays
+	pipPortraitWidthRatio = 0.45 // comfortable width share on vertical displays
+	pipMaxHeightRatio     = 0.30 // prevents oversized PiP on ultrawide displays
 )
 
 var iconPortrait = strokeIcon(`<rect x="6.5" y="2.5" width="11" height="19" rx="2.2"/><path d="M10.5 18.2h3"/>`)
 
-// portraitZoomed returns portrait's minimum content size in window DIPs for zoom z.
+// workAreaFor returns the work area of the display best matching b, falling
+// back to the primary display if DisplayMatching returns an empty rect.
+func workAreaFor(b mygo.Rectangle) mygo.Rectangle {
+	work := mygo.Screen.DisplayMatching(b).WorkArea
+	if work.Width <= 0 || work.Height <= 0 {
+		work = mygo.Screen.PrimaryDisplay().WorkArea
+	}
+	return work
+}
+
+// portraitMarginFor computes a comfortable screen-edge breathing margin scaled
+// gently to the display's smaller dimension.
+func portraitMarginFor(work mygo.Rectangle) int {
+	if work.Width <= 0 || work.Height <= 0 {
+		return portraitSideMargin
+	}
+	m := int(math.Round(float64(min(work.Width, work.Height)) * portraitMarginRatio))
+	return min(portraitMaxMargin, max(portraitMinMargin, m))
+}
+
+// portraitZoomedMin returns portrait's minimum content size in window DIPs for zoom z.
 func portraitZoomedMin(z float32) (int, int) {
 	if z <= 0 {
 		z = 1
@@ -31,9 +66,12 @@ func portraitZoomedMin(z float32) (int, int) {
 	return int(math.Ceil(float64(portraitMinW * z))), int(math.Ceil(float64(portraitMinH * z)))
 }
 
-// portraitDefaultRect computes a 9:16 portrait window rectangle docked on the
-// right (or left when leftSide is true) of work, vertically centered and
-// clamped to fit within work.
+// portraitDefaultRect computes a screen-adaptive 9:16 portrait window rectangle
+// docked on the right (or left when leftSide is true) of work, vertically
+// centered and clamped to fit within work. On larger/higher-resolution displays
+// it scales proportionally to ~78% of work height (capped to 42% of work width
+// on vertical/narrow displays), while small laptops keep at least the baseline
+// 340x604*z size unless clamped by a short screen.
 func portraitDefaultRect(work mygo.Rectangle, frameW, frameH int, z float32, leftSide bool) mygo.Rectangle {
 	if z <= 0 {
 		z = 1
@@ -44,19 +82,32 @@ func portraitDefaultRect(work mygo.Rectangle, frameW, frameH int, z float32, lef
 	if frameH < 0 {
 		frameH = 0
 	}
+	margin := portraitMarginFor(work)
 	minCW, minCH := portraitZoomedMin(z)
 	cw := int(math.Round(float64(portraitDefaultW * z)))
 	ch := int(math.Round(float64(portraitDefaultH * z)))
 
-	if work.Height > 0 {
-		maxCH := work.Height - frameH - 2*portraitSideMargin
+	if work.Width > 0 && work.Height > 0 {
+		adaptCH := int(math.Round(float64(work.Height)*portraitHeightRatio)) - frameH
+		if adaptCH > ch {
+			ch = adaptCH
+		}
+		cw = int(math.Round(float64(ch) * portraitAspect))
+
+		// Cap companion width on narrow/vertical displays while keeping 9:16.
+		shareCW := int(math.Round(float64(work.Width)*portraitMaxWidthRatio)) - frameW
+		if shareCW > 0 && cw > shareCW {
+			cw = max(minCW, shareCW)
+			ch = max(minCH, int(math.Round(float64(cw)/portraitAspect)))
+		}
+
+		// Always fit inside the display's work area with breathing margins.
+		maxCH := work.Height - frameH - 2*margin
 		if maxCH > 0 && ch > maxCH {
 			ch = max(minCH, maxCH)
-			cw = max(minCW, int(math.Round(float64(ch)*9.0/16.0)))
+			cw = max(minCW, int(math.Round(float64(ch)*portraitAspect)))
 		}
-	}
-	if work.Width > 0 {
-		maxCW := work.Width - frameW - 2*portraitSideMargin
+		maxCW := work.Width - frameW - 2*margin
 		if maxCW > 0 && cw > maxCW {
 			cw = max(minCW, maxCW)
 		}
@@ -65,25 +116,78 @@ func portraitDefaultRect(work mygo.Rectangle, frameW, frameH int, z float32, lef
 	outerW := cw + frameW
 	outerH := ch + frameH
 	if work.Width <= 0 || work.Height <= 0 {
-		return mygo.Rectangle{X: portraitSideMargin, Y: portraitSideMargin, Width: outerW, Height: outerH}
+		return mygo.Rectangle{X: margin, Y: margin, Width: outerW, Height: outerH}
 	}
 
-	x := work.X + work.Width - outerW - portraitSideMargin
+	x := work.X + work.Width - outerW - margin
 	if leftSide {
-		x = work.X + portraitSideMargin
+		x = work.X + margin
 	}
 	y := work.Y + (work.Height-outerH)/2
 	return clampRectToWork(mygo.Rectangle{X: x, Y: y, Width: outerW, Height: outerH}, work)
 }
 
+// pipDefaultRect computes a screen-adaptive 16:9 floating PiP window rectangle
+// docked at the bottom-right of work with comfortable margins.
+func pipDefaultRect(work mygo.Rectangle, z float32) mygo.Rectangle {
+	if z <= 0 {
+		z = 1
+	}
+	margin := portraitMarginFor(work)
+	minW := int(math.Ceil(float64(pipMinW * z)))
+	minH := int(math.Ceil(float64(pipMinH * z)))
+	w := int(math.Round(float64(pipDefaultW * z)))
+	h := int(math.Round(float64(pipDefaultH * z)))
+	if work.Width <= 0 || work.Height <= 0 {
+		return mygo.Rectangle{X: margin, Y: margin, Width: w, Height: h}
+	}
+
+	widthRatio := pipWidthRatio
+	if work.Width < work.Height {
+		widthRatio = pipPortraitWidthRatio
+	}
+	adaptW := int(math.Round(float64(work.Width) * widthRatio))
+	maxAdaptW := int(math.Round(float64(work.Height) * pipMaxHeightRatio * pipAspect))
+	if maxAdaptW > 0 && adaptW > maxAdaptW {
+		adaptW = maxAdaptW
+	}
+	if adaptW > w {
+		w = adaptW
+	}
+	h = int(math.Round(float64(w) / pipAspect))
+
+	maxW := work.Width - 2*margin
+	if maxW > 0 && w > maxW {
+		w = max(minW, maxW)
+		h = max(minH, int(math.Round(float64(w)/pipAspect)))
+	}
+	maxH := work.Height - 2*margin
+	if maxH > 0 && h > maxH {
+		h = max(minH, maxH)
+		w = max(minW, int(math.Round(float64(h)*pipAspect)))
+	}
+	if w < minW {
+		w = minW
+	}
+	if h < minH {
+		h = minH
+	}
+
+	x := work.X + work.Width - w - margin
+	y := work.Y + work.Height - h - margin
+	return clampRectToWork(mygo.Rectangle{X: x, Y: y, Width: w, Height: h}, work)
+}
+
 // portraitBoundsFor chooses the window bounds when entering 小竖屏模式: reuse
-// saved if it has valid portrait dimensions and stays reasonably on work, else
-// compute a fresh default docked on the right side of work.
-func portraitBoundsFor(work mygo.Rectangle, frameW, frameH int, z float32, saved mygo.Rectangle) mygo.Rectangle {
+// saved if it was captured on the same display work area (or overlaps when
+// savedWork is unknown) and has valid portrait dimensions; otherwise compute a
+// fresh adaptive default docked on the right side of work.
+func portraitBoundsFor(work mygo.Rectangle, frameW, frameH int, z float32, saved, savedWork mygo.Rectangle) mygo.Rectangle {
 	minCW, minCH := portraitZoomedMin(z)
 	minW := minCW + max(0, frameW)
 	minH := minCH + max(0, frameH)
-	if saved.Width >= minW && saved.Height >= minH {
+	sameDisplay := savedWork.Width <= 0 || savedWork.Height <= 0 || savedWork == work
+	if sameDisplay && saved.Width >= minW && saved.Height >= minH {
 		if work.Width <= 0 || work.Height <= 0 {
 			return saved
 		}
@@ -181,6 +285,9 @@ func (a *app) enterPortrait() {
 	var work mygo.Rectangle
 	var frameW, frameH int
 	if a.win != nil {
+		// Resolve display work area before Unmaximize so a window maximized on
+		// a secondary monitor docks on that same monitor.
+		work = workAreaFor(a.win.Bounds())
 		a.portraitPrevMax = a.win.IsMaximized()
 		if a.portraitPrevMax {
 			a.win.Unmaximize()
@@ -190,7 +297,9 @@ func (a *app) enterPortrait() {
 		a.portraitPrevBounds = b
 		frameW = max(0, b.Width-cb.Width)
 		frameH = max(0, b.Height-cb.Height)
-		work = mygo.Screen.DisplayMatching(b).WorkArea
+		if work.Width <= 0 || work.Height <= 0 {
+			work = workAreaFor(b)
+		}
 	}
 
 	a.portrait = true
@@ -204,7 +313,7 @@ func (a *app) enterPortrait() {
 		minW, minH := portraitZoomedMin(z)
 		a.minSize = [2]int{minW, minH}
 		a.win.SetMinimumSize(minW, minH)
-		target := portraitBoundsFor(work, frameW, frameH, z, a.portraitBounds)
+		target := portraitBoundsFor(work, frameW, frameH, z, a.portraitBounds, a.portraitSavedWork)
 		a.win.SetBounds(target)
 	}
 
@@ -226,6 +335,7 @@ func (a *app) exitPortrait() {
 		b := a.win.Bounds()
 		if b.Width > 0 && b.Height > 0 {
 			a.portraitBounds = b
+			a.portraitSavedWork = workAreaFor(b)
 		}
 	}
 
@@ -275,16 +385,36 @@ func (a *app) dockPortraitSide(leftSide bool) {
 		return
 	}
 	b := a.win.Bounds()
-	work := mygo.Screen.DisplayMatching(b).WorkArea
+	work := workAreaFor(b)
 	if work.Width <= 0 || work.Height <= 0 {
 		return
 	}
-	x := work.X + work.Width - b.Width - portraitSideMargin
+	margin := portraitMarginFor(work)
+	x := work.X + work.Width - b.Width - margin
 	if leftSide {
-		x = work.X + portraitSideMargin
+		x = work.X + margin
 	}
 	r := clampRectToWork(mygo.Rectangle{X: x, Y: b.Y, Width: b.Width, Height: b.Height}, work)
 	a.portraitBounds = r
+	a.portraitSavedWork = work
+	a.win.SetBounds(r)
+}
+
+// resetPortraitSize resizes the active portrait window back to the current
+// display's adaptive 9:16 default size, staying on whichever side it is closer to.
+func (a *app) resetPortraitSize() {
+	if !a.portrait || a.win == nil {
+		return
+	}
+	b := a.win.Bounds()
+	cb := a.win.ContentBounds()
+	work := workAreaFor(b)
+	frameW := max(0, b.Width-cb.Width)
+	frameH := max(0, b.Height-cb.Height)
+	leftSide := work.Width > 0 && b.X+b.Width/2 < work.X+work.Width/2
+	r := portraitDefaultRect(work, frameW, frameH, a.fitZoom(), leftSide)
+	a.portraitBounds = r
+	a.portraitSavedWork = work
 	a.win.SetBounds(r)
 }
 
@@ -415,6 +545,9 @@ func (a *app) addPortraitContextItems(m *ui.Menu) {
 		}
 		if m.Item("贴靠屏幕右侧").Chosen() {
 			a.dockPortraitSide(false)
+		}
+		if m.Item("恢复推荐大小").Chosen() {
+			a.resetPortraitSize()
 		}
 	}
 }

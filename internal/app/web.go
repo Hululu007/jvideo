@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -31,15 +32,19 @@ var installWebView2Fn = wv2.InstallRuntime
 // without use, unless it shows. Its fields belong to the UI goroutine; its
 // dy.Web methods are for the others.
 type web struct {
-	a        *app
-	v        *mygo.WebView
-	openFn   func(url string) error // test hook overriding NewWebView/LoadURL
-	signOnly bool                   // loaded signPage rather than a full Douyin page
-	layout   bool                   // laid out under the app, for a script that finds things by their place
-	idle     *time.Timer
-	idleGen  int
-	busy     int // scripts or navigation still using the page
-	closed   bool
+	a              *app
+	v              *mygo.WebView
+	openFn         func(url string) error          // test hook overriding NewWebView/LoadURL
+	cookiesFn      func() ([]dy.Cookie, error)     // test hook overriding WebKit cookie reads
+	httpCheckFn    func([]dy.Cookie) (bool, error) // test hook overriding CheckLogin in startLogin
+	clearCookiesFn func()                          // test hook overriding siteCookies deletion in logout
+	authGen        atomic.Uint64                   // bumped on logout and explicit login to fence startLogin
+	signOnly       bool                            // loaded signPage rather than a full Douyin page
+	layout         bool                            // laid out under the app, for a script that finds things by their place
+	idle           *time.Timer
+	idleGen        int
+	busy           int // scripts or navigation still using the page
+	closed         bool
 }
 
 const (
@@ -366,6 +371,9 @@ func siteCookies(site string) ([]mygo.Cookie, error) {
 }
 
 func (w *web) Cookies() ([]dy.Cookie, error) {
+	if w.cookiesFn != nil {
+		return w.cookiesFn()
+	}
 	list, err := siteCookies("douyin.com")
 	if err != nil {
 		return nil, err
@@ -424,20 +432,42 @@ func resolveStartupLogin(
 // with its cookies; not, the client goes on anonymous and the login shows,
 // the first time and after a logout.
 func (a *app) startLogin() {
+	authGen := a.web.authGen.Load()
+	var logoutSeq uint64
+	if a.c != nil {
+		logoutSeq = a.c.LogoutGen()
+	}
+	httpCheck := a.web.httpCheckFn
+	if httpCheck == nil && a.c != nil {
+		httpCheck = a.c.CheckLogin
+	}
 	go func() {
 		cs, err := a.web.Cookies()
-		action := resolveStartupLogin(cs, err, a.c.CheckLogin, func() loginCheck {
+		action := resolveStartupLogin(cs, err, httpCheck, func() loginCheck {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			return a.web.checkSignedIn(ctx)
 		})
+		if a.web.authGen.Load() != authGen {
+			return
+		}
 		switch action {
 		case startupLoginSignedIn:
-			err = a.c.SaveCookies(cs)
+			var saved bool
+			saved, err = a.c.SaveStartupCookies(cs, logoutSeq)
+			if err == nil && !saved {
+				return
+			}
 		case startupLoginLoggedOut:
+			if a.web.authGen.Load() != authGen {
+				return
+			}
 			err = a.c.Logout() // cookies.json from elsewhere: no login of this device
 		}
 		a.post(func() {
+			if a.web.authGen.Load() != authGen {
+				return
+			}
 			if err != nil && !wv2.IsRuntimeError(err) {
 				a.toast = "登录状态没读到：" + err.Error()
 			}
@@ -445,10 +475,12 @@ func (a *app) startLogin() {
 			case startupLoginKeep:
 				a.fill()
 			case startupLoginSignedIn:
+				a.accountGen++
 				a.signedIn = true
 				a.fill()
 				a.loadAccount()
 			case startupLoginLoggedOut:
+				a.accountGen++
 				a.signedIn = false
 				a.fill()
 				if a.mode == modeDouyin {
@@ -629,6 +661,9 @@ func (w *web) checkSignedIn(ctx context.Context) loginCheck {
 // under the app, to scan with the Douyin app. The login is in once Douyin,
 // asked from the page, says so; a cookie alone is not enough.
 func (a *app) openLogin() {
+	if !a.signedIn {
+		a.accountGen++
+	}
 	if a.loginOpen {
 		return
 	}
@@ -916,6 +951,8 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 			a.toast = "登录没保存：" + err.Error()
 			return
 		}
+		a.web.authGen.Add(1)
+		a.accountGen++
 		a.signedIn = true
 		a.toast = "已登录"
 		a.loadAccount()
@@ -927,20 +964,33 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 // what the account showed.
 func (a *app) logout() {
 	a.signedIn = false
+	a.accountGen++
+	a.loginGen++
+	a.web.authGen.Add(1)
+	if a.c != nil {
+		a.c.MarkLoggedOut()
+	}
 	if a.isMine(a.pages[0]) {
 		a.root(a.picks)
 	}
 	a.me, a.follows, a.mine, a.later, a.stacks = dy.User{}, nil, nil, nil, nil
 	a.followState, a.followBusy = nil, nil
 	a.watched = nil // the account's, not the next one's
+	a.clearWatchedFile()
 	if a.watchTimer != nil {
 		a.watchTimer.Stop()
 		a.watchTimer = nil
 	}
 	a.web.destroy()
+	clearSite := a.web.clearCookiesFn
 	go func() {
-		err := a.c.Logout()
-		if list, lerr := siteCookies("douyin.com"); lerr == nil {
+		var err error
+		if a.c != nil {
+			err = a.c.Logout()
+		}
+		if clearSite != nil {
+			clearSite()
+		} else if list, lerr := siteCookies("douyin.com"); lerr == nil {
 			for _, k := range list {
 				mygo.Cookies.Delete(k)
 			}

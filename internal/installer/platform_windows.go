@@ -86,11 +86,11 @@ func (windowsPlatform) FreeDiskSpace(dir string) (uint64, error) {
 }
 
 const closeAppScript = `$ErrorActionPreference = 'SilentlyContinue'
-$dir = $env:JVIDEO_APP_DIR.TrimEnd('\') + '\'
+$targetExe = [System.IO.Path]::GetFullPath($env:JVIDEO_APP_EXE)
 $selfPid = [int]$env:JVIDEO_SELF_PID
 function Get-AppProcess {
 	@(Get-CimInstance Win32_Process | Where-Object {
-		$_.ExecutablePath -and $_.ProcessId -ne $PID -and $_.ProcessId -ne $selfPid -and $_.ExecutablePath.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase)
+		$_.ExecutablePath -and $_.ProcessId -ne $PID -and $_.ProcessId -ne $selfPid -and [System.IO.Path]::GetFullPath($_.ExecutablePath).Equals($targetExe, [StringComparison]::OrdinalIgnoreCase)
 	} | ForEach-Object { Get-Process -Id $_.ProcessId })
 }
 $running = Get-AppProcess
@@ -154,9 +154,10 @@ func runHiddenPowerShell(script string, extraEnv ...string) (int, error) {
 }
 
 func (windowsPlatform) HasRunningApp(dir string) (bool, error) {
+	targetExe := filepath.Join(filepath.Clean(dir), ExeName)
 	code, err := runHiddenPowerShell(
 		closeAppScript,
-		"JVIDEO_APP_DIR="+filepath.Clean(dir),
+		"JVIDEO_APP_EXE="+targetExe,
 		fmt.Sprintf("JVIDEO_SELF_PID=%d", os.Getpid()),
 		"JVIDEO_APP_CHECK=1",
 	)
@@ -167,9 +168,10 @@ func (windowsPlatform) HasRunningApp(dir string) (bool, error) {
 }
 
 func (windowsPlatform) CloseRunningApp(dir string) error {
+	targetExe := filepath.Join(filepath.Clean(dir), ExeName)
 	code, err := runHiddenPowerShell(
 		closeAppScript,
-		"JVIDEO_APP_DIR="+filepath.Clean(dir),
+		"JVIDEO_APP_EXE="+targetExe,
 		fmt.Sprintf("JVIDEO_SELF_PID=%d", os.Getpid()),
 		"JVIDEO_APP_CHECK=0",
 	)

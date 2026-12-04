@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -24,6 +25,15 @@ func (a *app) fetchImage(u string) ([]byte, error) {
 		return a.c.Image(u)
 	}
 	return nil, errors.New("image client unavailable")
+}
+
+// saveImageToTemp streams an original album photo (up to 64 MiB) into a
+// temporary file in dir so large photos are not truncated at the 8 MiB display cap.
+func (a *app) saveImageToTemp(ctx context.Context, u, dir string) (string, []byte, error) {
+	if a.c != nil {
+		return a.c.DownloadImage(ctx, u, dir)
+	}
+	return "", nil, errors.New("image client unavailable")
 }
 
 // openActiveLogin launches the Douyin login flow.

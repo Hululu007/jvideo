@@ -30,7 +30,7 @@ func pointerOn(fl dmFlying) dmPointer { return dmPointer{x: fl.x + 10, y: fl.y +
 // stood, not from where its time would have it, and once it has crossed
 // nothing of it is kept.
 func TestDanmakuHoverHolds(t *testing.T) {
-	a := &app{}
+	a := &app{dmHoverHold: true}
 	s := &slot{danmaku: []dy.Danmaku{{At: 0, Text: "旁边飞过"}, {At: 100 * time.Millisecond, Text: "停一下看看"}}}
 	fly := hoverFly(a, &s.dm, &s.danmaku)
 	first := fly(2*time.Second, dmPointer{})["停一下看看"]
@@ -63,7 +63,7 @@ func TestDanmakuHoverHolds(t *testing.T) {
 // vanish: moved to the nearest lane clear for it, not over the other; one
 // setting off after it was let go keeps clear of where it is.
 func TestDanmakuHoverLetGoFliesAcross(t *testing.T) {
-	a := &app{}
+	a := &app{dmHoverHold: true}
 	list := []dy.Danmaku{{At: 0, Text: "第一条弹幕"}, {At: 2 * time.Second, Text: "第二条弹幕"}}
 	fly := hoverFly(a, &dmField{}, &list)
 	at := fly(3*time.Second, dmPointer{})
@@ -110,7 +110,7 @@ func TestDanmakuHoverInPlayer(t *testing.T) {
 	ready(t, s)
 	s.resume = 5 * time.Second
 	s.danmaku = []dy.Danmaku{{At: 0, Text: "停下来让我看清楚这一条"}}
-	a := withRoots(&app{pages: []*page{p}})
+	a := withRoots(&app{pages: []*page{p}, dmHoverHold: true})
 	tt := newTester(a)
 	tt.Frame()
 	scale := float32(tt.Image().Rect.Dx()) / 1100
@@ -152,5 +152,95 @@ func TestDanmakuHoverInPlayer(t *testing.T) {
 	tt.Advance(time.Second / 60)
 	if after := shown(); mid(held)-mid(after) < 20 || mid(held)-mid(after) > 120 || after.Dx() >= held.Dx() {
 		t.Fatalf("let go: painted at %v, held at %v", after, held)
+	}
+}
+
+// By default (dmHoverHold off), hovering a flying comment neither holds it nor
+// draws a highlight pill, and clicking on it pauses playback directly; turning
+// dmHoverHold off while a comment is held releases it to fly on.
+func TestDanmakuHoverDisabledByDefault(t *testing.T) {
+	p := stub("推荐", 1)
+	s := p.list[0]
+	s.v = dy.Video{ID: "v", Author: "作者", Duration: time.Minute}
+	ready(t, s)
+	s.resume = 5 * time.Second
+	s.danmaku = []dy.Danmaku{{At: 0, Text: "默认不悬停高亮"}}
+	a := withRoots(&app{pages: []*page{p}})
+	if a.dmHoverHold {
+		t.Fatal("dmHoverHold should be false by default")
+	}
+	tt := newTester(a)
+	tt.Frame()
+	scale := float32(tt.Image().Rect.Dx()) / 1100
+	shown := func() (r image.Rectangle) {
+		on := slices.Clone(tt.Image().Pix)
+		a.dmOff = true
+		tt.Frame()
+		off := tt.Image()
+		for y := off.Rect.Min.Y; y < off.Rect.Dy()/2; y++ {
+			for x := off.Rect.Min.X; x < off.Rect.Max.X; x++ {
+				if i := off.PixOffset(x, y); !slices.Equal(on[i:i+4], off.Pix[i:i+4]) {
+					r = r.Union(image.Rect(x, y, x+1, y+1))
+				}
+			}
+		}
+		a.dmOff = false
+		tt.Frame()
+		return image.Rect(int(float32(r.Min.X)/scale), int(float32(r.Min.Y)/scale), int(float32(r.Max.X)/scale), int(float32(r.Max.Y)/scale))
+	}
+	flying := shown()
+	if flying.Empty() {
+		t.Fatal("no comment painted")
+	}
+	ptr := image.Pt((flying.Min.X+flying.Max.X)/2, flying.Min.Y+flying.Dy()/2)
+	tt.Move(float32(ptr.X), float32(ptr.Y))
+	tt.Frame()
+	if len(s.dm.held) != 0 {
+		t.Fatalf("hovered with dmHoverHold off: held=%v", s.dm.held)
+	}
+	s.resume += 500 * time.Millisecond
+	tt.Advance(time.Second / 60)
+	if moved := shown(); moved == flying || moved.Dx() >= flying.Dx()+10 {
+		t.Fatalf("comment should keep flying without a highlight pill: before=%v after=%v", flying, moved)
+	}
+	tt.ClickAt(float32(ptr.X), float32(ptr.Y))
+	tt.Frame()
+	if !a.paused {
+		t.Fatal("clicking where a danmaku flew should pause playback")
+	}
+
+	// The bar's danmaku settings popover toggles dmHoverHold live.
+	if err := tt.Click("弹幕设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("悬停高亮弹幕"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.dmHoverHold {
+		t.Fatal("popover toggle did not enable dmHoverHold")
+	}
+	if err := tt.Click("悬停高亮弹幕"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.dmHoverHold {
+		t.Fatal("popover toggle did not disable dmHoverHold")
+	}
+
+	// Turning dmHoverHold off while a comment is held lets it go immediately.
+	a2 := &app{dmHoverHold: true}
+	list := []dy.Danmaku{{At: 0, Text: "中途关闭悬停"}}
+	f := &dmField{}
+	fly := hoverFly(a2, f, &list)
+	first := fly(2*time.Second, dmPointer{})["中途关闭悬停"]
+	on := pointerOn(first)
+	if got := fly(2*time.Second, on)["中途关闭悬停"]; !got.held {
+		t.Fatalf("expected held when enabled: %+v", got)
+	}
+	a2.dmHoverHold = false
+	if got := fly(3*time.Second, on)["中途关闭悬停"]; got.held {
+		t.Fatalf("expected released after disabling dmHoverHold: %+v", got)
 	}
 }

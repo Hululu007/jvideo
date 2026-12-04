@@ -119,6 +119,40 @@ func main() {
 	mygo.App.Run()
 }
 
+var (
+	notifySilentErrorFn = notifySilentError
+	silentErrorLogDirFn = defaultSilentErrorLogDir
+)
+
+func defaultSilentErrorLogDir() string {
+	if base, err := os.UserCacheDir(); err == nil && strings.TrimSpace(base) != "" {
+		return filepath.Join(base, "Jvideo")
+	}
+	return os.TempDir()
+}
+
+func writeSilentErrorLog(action string, err error) string {
+	dir := ""
+	if silentErrorLogDirFn != nil {
+		dir = silentErrorLogDirFn()
+	}
+	if strings.TrimSpace(dir) == "" {
+		return ""
+	}
+	if mkErr := os.MkdirAll(dir, 0o755); mkErr != nil {
+		return ""
+	}
+	logPath := filepath.Join(dir, "setup-error.log")
+	line := fmt.Sprintf("[%s] %s failed: %v\n", time.Now().Format(time.RFC3339), action, err)
+	f, openErr := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if openErr != nil {
+		return ""
+	}
+	_, _ = f.WriteString(line)
+	_ = f.Close()
+	return logPath
+}
+
 func runSilent(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) error {
 	ctx := context.Background()
 	if cli.uninstall {
@@ -128,10 +162,21 @@ func runSilent(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) e
 				dir = ex.InstallDir
 			}
 		}
-		return installer.Uninstall(ctx, plat, installer.UninstallOptions{
+		err := installer.Uninstall(ctx, plat, installer.UninstallOptions{
 			InstallDir:        dir,
 			ForceCloseRunning: true,
 		}, nil)
+		if err != nil {
+			logPath := writeSilentErrorLog("silent-uninstall", err)
+			msg := fmt.Sprintf("静默卸载失败：%v", err)
+			if logPath != "" {
+				msg += "\n\n错误日志：" + logPath
+			}
+			if notifySilentErrorFn != nil {
+				notifySilentErrorFn("Jvideo 卸载失败", msg)
+			}
+		}
+		return err
 	}
 	dir := cli.dir
 	if dir == "" {
@@ -140,6 +185,10 @@ func runSilent(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) e
 		} else {
 			dir = plat.DefaultInstallDir()
 		}
+	}
+	exeName := installer.ExeName
+	if bundle != nil && bundle.Meta.ExeName != "" {
+		exeName = bundle.Meta.ExeName
 	}
 	installedDir, err := installer.Install(ctx, bundle, plat, installer.InstallOptions{
 		InstallDir:        dir,
@@ -150,13 +199,33 @@ func runSilent(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) e
 		EnabledModes:      cli.modes,
 	}, nil)
 	if err != nil {
+		logPath := writeSilentErrorLog("silent-install", err)
+		targetDir := installedDir
+		if targetDir == "" {
+			targetDir = dir
+		}
+		relaunched := false
+		if cli.launch && targetDir != "" {
+			existingExe := filepath.Join(targetDir, exeName)
+			if info, statErr := os.Stat(existingExe); statErr == nil && !info.IsDir() {
+				if launchErr := plat.LaunchApp(existingExe); launchErr == nil {
+					relaunched = true
+				}
+			}
+		}
+		msg := fmt.Sprintf("静默更新失败：%v", err)
+		if relaunched {
+			msg += "\n\n已保留并重新启动原有版本。"
+		}
+		if logPath != "" {
+			msg += "\n错误日志：" + logPath
+		}
+		if notifySilentErrorFn != nil {
+			notifySilentErrorFn("Jvideo 更新失败", msg)
+		}
 		return err
 	}
 	if cli.launch {
-		exeName := installer.ExeName
-		if bundle != nil && bundle.Meta.ExeName != "" {
-			exeName = bundle.Meta.ExeName
-		}
 		return plat.LaunchApp(filepath.Join(installedDir, exeName))
 	}
 	return nil

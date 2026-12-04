@@ -3,6 +3,8 @@ package hub
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -10,6 +12,9 @@ import (
 	"sync"
 	"time"
 )
+
+// ErrCorruptLog reports that an existing hub log file could not be parsed as JSON.
+var ErrCorruptLog = errors.New("hub: corrupt log")
 
 // maxWatched and maxSearches bound what the log keeps, newest first.
 const (
@@ -30,15 +35,20 @@ type Query struct {
 type Log struct {
 	path     string
 	mu       sync.Mutex
+	saveMu   sync.Mutex // serializes snapshot -> marshal -> writeFn without holding mu during disk I/O
 	watched  map[string]Item
 	searches []Query
 	// cleared is when each source's history was last cleared: what its
 	// site still lists from before then stays hidden.
-	cleared map[Source]time.Time
-	dirty   bool
-	timer   *time.Timer
-	now     func() time.Time
-	writeFn func(path string, data []byte) error
+	cleared    map[Source]time.Time
+	dirty      bool
+	timer      *time.Timer
+	retryDelay time.Duration
+	writeDelay time.Duration // optional test override; default 1500ms
+	retryBase  time.Duration // optional test override; default 2s
+	retryMax   time.Duration // optional test override; default 60s
+	now        func() time.Time
+	writeFn    func(path string, data []byte) error
 }
 
 type logFile struct {
@@ -64,7 +74,7 @@ func OpenLog(path string) (*Log, error) {
 	}
 	var f logFile
 	if err := json.Unmarshal(data, &f); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrCorruptLog, err)
 	}
 	for _, it := range f.Watched {
 		if it.ID == "" {
@@ -232,15 +242,54 @@ func (l *Log) scheduleLocked() {
 	if l.path == "" || l.timer != nil {
 		return
 	}
-	l.timer = time.AfterFunc(1500*time.Millisecond, func() {
+	delay := l.writeDelay
+	if delay <= 0 {
+		delay = 1500 * time.Millisecond
+	}
+	l.armTimerLocked(delay)
+}
+
+func (l *Log) armTimerLocked(delay time.Duration) {
+	l.timer = time.AfterFunc(delay, func() {
 		l.mu.Lock()
 		l.timer = nil
 		l.mu.Unlock()
-		_ = l.write()
+		if err := l.write(); err != nil {
+			log.Printf("hub: write %s: %v", l.path, err)
+			l.scheduleRetry()
+		}
 	})
 }
 
+func (l *Log) scheduleRetry() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if !l.dirty || l.path == "" || l.timer != nil {
+		return
+	}
+	base := l.retryBase
+	if base <= 0 {
+		base = 2 * time.Second
+	}
+	maxDelay := l.retryMax
+	if maxDelay <= 0 {
+		maxDelay = 60 * time.Second
+	}
+	if l.retryDelay <= 0 {
+		l.retryDelay = base
+	} else {
+		l.retryDelay *= 2
+		if l.retryDelay > maxDelay {
+			l.retryDelay = maxDelay
+		}
+	}
+	l.armTimerLocked(l.retryDelay)
+}
+
 func (l *Log) write() error {
+	l.saveMu.Lock()
+	defer l.saveMu.Unlock()
+
 	l.mu.Lock()
 	if !l.dirty {
 		l.mu.Unlock()
@@ -262,6 +311,9 @@ func (l *Log) write() error {
 
 	data, err := json.Marshal(logFile{Version: 1, Watched: items, Searches: searches, Cleared: cleared})
 	if err != nil {
+		l.mu.Lock()
+		l.dirty = true
+		l.mu.Unlock()
 		return err
 	}
 	if werr := writeFn(path, data); werr != nil {
@@ -270,6 +322,9 @@ func (l *Log) write() error {
 		l.mu.Unlock()
 		return werr
 	}
+	l.mu.Lock()
+	l.retryDelay = 0
+	l.mu.Unlock()
 	return nil
 }
 
