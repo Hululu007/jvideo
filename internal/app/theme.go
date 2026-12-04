@@ -163,7 +163,16 @@ func (a *app) applyThemeSource() {
 	}
 }
 
-func (a *app) toggleTheme() {
-	a.theme = onOff(a.isDark(), "light", "dark")
+func (a *app) setTheme(v string) {
+	switch v {
+	case "light", "dark":
+		a.theme = v
+	default:
+		a.theme = ""
+	}
 	a.applyThemeSource()
+}
+
+func (a *app) toggleTheme() {
+	a.setTheme(onOff(a.isDark(), "light", "dark"))
 }

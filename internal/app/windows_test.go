@@ -2,12 +2,16 @@
 
 package app
 
-import "testing"
+import (
+	"testing"
 
-func TestWindowsCaptionButtonsKeepNotificationsClear(t *testing.T) {
-	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	"douyin/internal/dy"
+)
+
+func TestWindowsCaptionButtonsKeepTopRightClear(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: &dy.Client{}})
 	tt := newTester(a)
-	for _, name := range []string{"私信", "通知"} {
+	for _, name := range []string{"窗口置顶", "登录", "设置"} {
 		box, ok := tt.Find(name)
 		if !ok {
 			t.Fatalf("missing %s", name)

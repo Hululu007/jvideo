@@ -13,8 +13,6 @@ import (
 var (
 	iconRefresh = strokeIcon(`<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>`)
 	iconTrend   = strokeIcon(`<path d="m21 7-7.5 7.5-4.5-4.5L3 16"/><path d="M16 7h5v5"/>`)
-	iconSun     = strokeIcon(`<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>`)
-	iconMoon    = strokeIcon(`<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/>`)
 )
 
 const (
@@ -416,50 +414,10 @@ func (a *app) topRight(c *ui.Context) {
 	nameW := onOff(w < 1100, float32(56), 100) // the search field's, in a narrow window
 	row.Children(func() {
 		a.updatePill(c)
-		themeIcon := onOff(pal.dark, iconSun, iconMoon)
-		themeLabel := onOff(pal.dark, "切换浅色主题", "切换深色主题")
-		if iconButton(c.Key("theme"), themeIcon, 16, pal.muted, themeLabel).Clicked() {
-			a.toggleTheme()
-		}
-		if a.showsPlayer() && w >= 1120 && a.upd.found == nil {
-			tip := "小竖屏"
-			if k := a.bound(actPortrait).name; k != "" {
-				tip += " (" + k + ")"
-			}
-			pb := iconButton(c.Key("top-portrait"), iconPortrait, 16, pal.muted, "小竖屏")
-			pb.Tooltip(tip)
-			if pb.Clicked() {
-				a.togglePortrait()
-			}
-		}
 		if a.pinButton(c).Clicked() {
 			a.toggleAlwaysOnTop()
 		}
 		if a.isShortVideo() {
-			if iconButton(c.Key("dm"), iconChat, 16, onOff(a.dms != nil, pal.strong, pal.muted), onOff(a.dms != nil, "收起私信", "私信")).Clicked() {
-				if a.dms != nil {
-					a.dms = nil
-				} else {
-					a.openDMs()
-				}
-			}
-			ui.Box(c.Key("bell-wrap")).Children(func() {
-				if iconButton(c.Key("bell"), iconBell, 16, onOff(a.notes != nil, pal.strong, pal.muted), onOff(a.notes != nil, "收起通知", "通知")).Clicked() {
-					if a.notes != nil {
-						a.notes = nil
-					} else {
-						a.openNotes()
-					}
-				}
-				if a.unread > 0 {
-					ui.Box(c).Absolute().Top(3).Right(2).MinWidth(15).Height(15).PaddingX(4).Radius(8).
-						Background(pal.accent).Center().
-						HitTest(func(float32, float32, ui.Rect) bool { return false }). // the bell under it takes the click
-						Children(func() {
-							ui.Text(c, fmt.Sprint(min(a.unread, 99))).FontSize(9.5).FontWeight(700).TextColor(white)
-						})
-				}
-			})
 			switch {
 			case a.signedIn || a.me.Name != "":
 				mine := a.mine[a.mineTab]
@@ -531,12 +489,12 @@ func (a *app) topRight(c *ui.Context) {
 	})
 }
 
-// dockRow draws one entry of a mode's left dock, its label sliding in as the
-// dock opens, and reports whether it was clicked. Every mode's dock uses it for
-// the 历史 entry the hub adds; the rest of each dock keeps its own loop.
-func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, activeText ui.Color, labelAlpha float32) bool {
+// dockActionRow draws a drawer/toggle entry in the left dock (such as 历史,
+// 私信, 通知), with distinct accessible label vs display text and an optional
+// unread badge on the icon.
+func dockActionRow(c *ui.Context, key string, icon *ui.SVG, text, accessLabel string, on bool, activeText ui.Color, labelAlpha float32, badge int) bool {
 	b := ui.ButtonBase(c.Key(key)).Row().Height(42).PaddingX(11).
-		Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(label)
+		Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(accessLabel)
 	bg, color := ui.Transparent, pal.muted
 	switch {
 	case on:
@@ -554,13 +512,28 @@ func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, act
 	}
 	b.Children(func() {
 		ui.Icon(c, icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
+		if badge > 0 {
+			ui.Box(c.Key(key+"-badge")).Absolute().Top(4).Left(22).MinWidth(15).Height(15).PaddingX(4).Radius(8).
+				Background(pal.accent).Center().
+				HitTest(func(float32, float32, ui.Rect) bool { return false }).
+				Children(func() {
+					ui.Text(c, fmt.Sprint(min(badge, 99))).FontSize(9.5).FontWeight(700).TextColor(white)
+				})
+		}
 		if labelAlpha > 0.01 {
-			ui.Text(c, label).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
+			ui.Text(c, text).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
 				TextColor(color).SingleLine().Opacity(labelAlpha).
 				AnimatePose(ui.Pose{X: (1 - labelAlpha) * -6}, ui.Snappy)
 		}
 	})
 	return b.Clicked()
+}
+
+// dockRow draws one entry of a mode's left dock, its label sliding in as the
+// dock opens, and reports whether it was clicked. Every mode's dock uses it for
+// the 历史 entry the hub adds; the rest of each dock keeps its own loop.
+func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, activeText ui.Color, labelAlpha float32) bool {
+	return dockActionRow(c, key, icon, label, label, on, activeText, labelAlpha, 0)
 }
 
 // dock is the navigation down the left of every page: icons at rest, their
@@ -572,7 +545,6 @@ func (a *app) dock(c *ui.Context, h float32) {
 		icon  *ui.SVG
 		label string
 		page  *page
-		div   bool
 	}
 	var items []dockItem
 	if a.feed != nil {
@@ -581,17 +553,11 @@ func (a *app) dock(c *ui.Context, h float32) {
 	if a.picks != nil {
 		items = append(items, dockItem{key: "picks", icon: iconCompass, label: "精选", page: a.picks})
 	}
-	if a.follow != nil || a.friends != nil {
-		items = append(items, dockItem{key: "div0", div: true})
-	}
 	if a.follow != nil {
 		items = append(items, dockItem{key: "follow", icon: iconFollow, label: "关注", page: a.follow})
 	}
 	if a.friends != nil {
 		items = append(items, dockItem{key: "friends", icon: iconFriends, label: "朋友", page: a.friends})
-	}
-	if a.live != nil || a.drama != nil {
-		items = append(items, dockItem{key: "div1", div: true})
 	}
 	if a.live != nil {
 		items = append(items, dockItem{key: "live", icon: iconLive, label: "直播", page: a.live})
@@ -601,10 +567,8 @@ func (a *app) dock(c *ui.Context, h float32) {
 	}
 
 	const dockItemH = float32(42)
-	estH := float32(16) + dockItemH + 5 + 9 // 历史 and its divider
-	for _, it := range items {
-		estH += onOff(it.div, float32(9), dockItemH+5)
-	}
+	// 历史 + divider + content roots + divider + 私信 & 通知.
+	estH := float32(16) + float32(len(items)+3)*(dockItemH+5) + 2*9
 	root := a.pages[0]
 	dock := ui.Column(c.Key("dock")).Absolute().Left(dockLeft).Top(max(66, (h-estH)/2)).
 		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
@@ -621,10 +585,6 @@ func (a *app) dock(c *ui.Context, h float32) {
 		}
 		ui.Box(c.Key("div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
-			if it.div {
-				ui.Box(c.Key(it.key)).Height(1).Margin(2, 10).Background(pal.hairline)
-				continue
-			}
 			on := it.page == root
 			b := ui.ButtonBase(c.Key("dock:" + it.key)).Row().Height(dockItemH).PaddingX(11).
 				Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(it.label)
@@ -653,6 +613,21 @@ func (a *app) dock(c *ui.Context, h float32) {
 			})
 			if b.Clicked() && it.page != nil {
 				a.root(it.page)
+			}
+		}
+		ui.Box(c.Key("div-msg")).Height(1).Margin(2, 10).Background(pal.hairline)
+		if dockActionRow(c, "dock:dm", iconChat, "私信", onOff(a.dms != nil, "收起私信", "私信"), a.dms != nil, pal.strong, labelAlpha, 0) {
+			if a.dms != nil {
+				a.dms = nil
+			} else {
+				a.openDMs()
+			}
+		}
+		if dockActionRow(c, "dock:bell", iconBell, "通知", onOff(a.notes != nil, "收起通知", "通知"), a.notes != nil, pal.strong, labelAlpha, a.unread) {
+			if a.notes != nil {
+				a.notes = nil
+			} else {
+				a.openNotes()
 			}
 		}
 	})

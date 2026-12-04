@@ -770,3 +770,46 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 		t.Fatalf("netease start root = %v, want neteaseRootPlaylists", parseNeteaseStartPageRoot(reloaded.neteaseStartPage))
 	}
 }
+
+func TestThemeSettingInWindowGroup(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsFile: file})
+	tt := newTester(a)
+	tt.Frame()
+
+	// Theme toggle is no longer in the top bar.
+	for _, removed := range []string{"切换浅色主题", "切换深色主题"} {
+		if _, ok := tt.Find(removed); ok {
+			t.Fatalf("top bar should not contain removed theme button %q", removed)
+		}
+	}
+
+	// Open 设置 → 播放 (where the 窗口 group lives) and switch 外观主题.
+	a.openSettings(settingsPlay)
+	tt.Frame()
+	if !tt.HasText("外观主题") {
+		t.Fatalf("window settings group missing 外观主题: %q", tt.Texts())
+	}
+
+	pick := func(option, wantTheme string, wantDark bool) {
+		t.Helper()
+		if err := tt.Click("外观主题选择"); err != nil {
+			t.Fatalf("open 外观主题选择: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click(option); err != nil {
+			t.Fatalf("choose %q: %v", option, err)
+		}
+		tt.Frame()
+		if a.theme != wantTheme {
+			t.Fatalf("after %q: a.theme = %q, want %q", option, a.theme, wantTheme)
+		}
+		if pal.dark != wantDark {
+			t.Fatalf("after %q: pal.dark = %v, want %v", option, pal.dark, wantDark)
+		}
+	}
+
+	pick("深色", "dark", true)
+	pick("浅色", "light", false)
+	pick("跟随系统", "", false)
+}
