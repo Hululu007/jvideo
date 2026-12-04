@@ -1109,9 +1109,13 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				hp.playMedia(a.loudness(), a.muted)
 			}
 			if h.hist != nil && hp.series.ID != "" {
+				dur := hp.duration()
+				if dur > 0 && ep.Duration <= 0 {
+					ep.Duration = dur
+				}
 				_ = h.hist.RecordProgressAsync(hp.series, ep, startPos)
 				hp.savedAt = time.Now()
-				a.hgRecordWatch(hp.series, ep, startPos)
+				a.hgRecordWatch(hp.series, ep, startPos, dur)
 			}
 		})
 	}()
@@ -1164,11 +1168,15 @@ func (a *app) hgCheckpoint(force bool) {
 		return
 	}
 	pos := hp.currentPos()
+	dur := hp.duration()
+	if dur > 0 && ep.Duration <= 0 {
+		ep.Duration = dur
+	}
 	hp.resume = pos
 	hp.savedAt = now
 	_ = h.hist.RecordProgressAsync(hp.series, ep, pos)
-	a.hgRecordWatch(hp.series, ep, pos)
-	a.hgSyncProgress(hp.series, ep, pos, hp.duration(), force)
+	a.hgRecordWatch(hp.series, ep, pos, dur)
+	a.hgSyncProgress(hp.series, ep, pos, dur, force)
 }
 
 // hgStopPlayer checkpoints progress, releases active media, clears hp, and exits theater.
@@ -1373,6 +1381,15 @@ func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 				}
 			})
 		} else {
+			if ep, ok := hp.currentEpisode(); ok && hp.series.ID != "" {
+				donePos := dur
+				if donePos <= 0 {
+					donePos = at
+				}
+				if donePos > 0 {
+					a.hgRecordWatch(hp.series, ep, donePos, dur)
+				}
+			}
 			hp.paused = true
 			hp.pauseMedia()
 			if hp.epIdx+1 >= len(hp.episodes) {

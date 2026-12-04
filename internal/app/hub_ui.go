@@ -79,10 +79,14 @@ func (a *app) shortVideoSource() hub.Source {
 }
 
 // hgRecordWatch puts a drama episode on the cross-mode timeline.
-func (a *app) hgRecordWatch(series hg.Series, ep hg.Episode, pos time.Duration) {
+func (a *app) hgRecordWatch(series hg.Series, ep hg.Episode, pos, dur time.Duration) {
+	if dur <= 0 {
+		dur = ep.Duration
+	}
 	a.recordItem(hub.Item{
 		Source: hub.Hongguo, ID: series.ID, Episode: ep.Index,
-		Title: series.Title, Cover: series.CoverURL, Progress: pos,
+		Title: series.Title, Cover: series.CoverURL,
+		Duration: dur, Progress: pos,
 	})
 }
 
