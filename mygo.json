@@ -3,6 +3,13 @@
   "identifier": "dev.deepfry.jvideo",
   "version": "0.2.2",
   "out": "build.noindex",
+  "resourcesExclude": [
+    "icon-macos.icns",
+    "icon-macos.svg"
+  ],
+  "macos": {
+    "icon": "resources/icon-macos.icns"
+  },
   "i18n": {
     "dir": "locales",
     "source": "zh-Hans"
