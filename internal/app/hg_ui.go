@@ -425,7 +425,7 @@ func (a *app) hgErrorBanner(c *ui.Context, key string, info hg.ErrorInfo, onRetr
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if info.CanInstallCodec {
-				a.hevcFixButtons(c, key, onRetry)
+				a.hevcFixButtons(c, key, info, onRetry)
 			}
 			if ui.Button(c.Key("retry:"+key), "重试").Clicked() && onRetry != nil {
 				onRetry()

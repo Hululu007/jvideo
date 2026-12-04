@@ -1599,7 +1599,7 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	}
 
 	// 一键安装 installs the free extension, then replays the episode on its own.
-	a.installHEVCExt = func(_ context.Context, progress func(int)) (bool, error) {
+	a.installHEVCExt = func(_ context.Context, _ bool, progress func(int)) (bool, error) {
 		progress(60)
 		return false, nil
 	}
@@ -1625,6 +1625,28 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	tt.Frame()
 	if !tt.HasText("错误码 0xc00d36b4") || !tt.HasText("收集日志") {
 		t.Fatalf("installed banner lacks the error code: %q", tt.Texts())
+	}
+
+	// An extension Windows refuses as unlicensed (#84): 一键修复 replaces it.
+	vp4.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00db3b3)"))
+	tt.Frame()
+	tt.Frame()
+	replaced := false
+	a.installHEVCExt = func(_ context.Context, replace bool, _ func(int)) (bool, error) {
+		replaced = replace
+		return false, nil
+	}
+	if err := tt.Click("一键修复"); err != nil {
+		t.Fatalf("no 一键修复 on the unlicensed banner: %v (texts=%q)", err, tt.Texts())
+	}
+	waitUntil(t, a, tt, "replay after the replace", func() bool {
+		mu.Lock()
+		n := len(*opened)
+		mu.Unlock()
+		return n >= 5 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	if !replaced {
+		t.Fatal("一键修复 installed without replacing the refused extension")
 	}
 }
 

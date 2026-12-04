@@ -319,7 +319,7 @@ func (a *app) ensureModuleResources(m appMode) string {
 			a.installWebView2ForModule()
 		}
 		if needHEVC {
-			a.startHEVCInstall(false, func() {
+			a.startHEVCInstall(false, false, func() {
 				a.toast = "HEVC 视频扩展安装完成，高清硬解已就绪"
 			})
 		}
@@ -333,14 +333,14 @@ func (a *app) ensureModuleResources(m appMode) string {
 		}
 	case modeHongguo:
 		if !a.hasHEVCDecoder() {
-			a.startHEVCInstall(false, func() {
+			a.startHEVCInstall(false, false, func() {
 				a.toast = "HEVC 视频扩展安装完成，红果短剧已就绪"
 			})
 			return "已添加 红果短剧，正在自动安装必需的 HEVC 视频扩展…"
 		}
 	case modeBili:
 		if !a.hasHEVCDecoder() {
-			a.startHEVCInstall(false, func() {
+			a.startHEVCInstall(false, false, func() {
 				a.toast = "HEVC 视频扩展安装完成，B站高清硬解已就绪"
 			})
 			return "已添加 哔哩哔哩，正在安装推荐的 HEVC 视频扩展…"
