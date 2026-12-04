@@ -3083,12 +3083,17 @@ func (a *app) toggle() {
 	a.preloadNextVideo(a.cur())
 }
 
-// search opens the videos found for q, and the accounts above them.
+// search opens the videos found for q, and the accounts above them; from
+// Douyin's 直播 tab or a search of it, the rooms on air found for q.
 func (a *app) search(q string) {
 	if q = strings.TrimSpace(q); q != "" {
 		a.query = q
 		if a.hub != nil {
 			a.hub.RecordSearch(q, a.shortVideoSource())
+		}
+		if len(a.pages) > 0 && a.cur().isLiveOnly() {
+			a.open(&page{title: "直播搜索：" + q, next: a.c.SearchLive(q), grid: true, liveOnly: true, covers: liveCovers, verifyPath: dy.SearchLiveVerifyPath(q)})
+			return
 		}
 		p := &page{title: "搜索：" + q, next: a.c.Search(q), grid: true, verifyPath: dy.SearchVerifyPath(q)}
 		a.open(p)

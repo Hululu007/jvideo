@@ -657,8 +657,12 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			field.Border(1, pal.searchBorder)
 		}
 		field.Children(func() {
+			hint := "搜索你感兴趣的内容"
+			if p.isLiveOnly() {
+				hint = "搜索直播间"
+			}
 			in := ui.TextInputBase(c.Key("search"), &a.query).Bind(&a.searchBox).Grow(1).
-				Placeholder("搜索你感兴趣的内容").FontSize(13.5).Label("搜索")
+				Placeholder(hint).FontSize(13.5).Label("搜索")
 			if in.Submitted() {
 				a.search(a.query)
 			} else if in.Changed() {

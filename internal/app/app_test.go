@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -219,6 +220,25 @@ func TestLiveSearchEnter(t *testing.T) {
 	tt.Frame()
 	if len(a.pages) != 2 || a.cur().title != "搜索：猫" || !tt.HasText("搜索：猫") {
 		t.Fatalf("after Enter: %d pages", len(a.pages))
+	}
+}
+
+// On the 直播 tab the search box searches the rooms on air, in a page that is
+// itself a 直播 page, so searching there again searches rooms too. The
+// client is offline: every request fails at once.
+func TestSearchFromLiveTab(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dt := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = dt })
+	http.DefaultTransport = &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return nil, errors.New("offline") }}
+	c, _ := dy.New() // no ttwid offline; the client works on without one
+	live := stub("直播", 1)
+	live.grid, live.liveOnly = true, true
+	a := withRoots(&app{c: c, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64)})
+	a.pages = append(a.pages, live)
+	a.search("王者荣耀")
+	if p := a.cur(); p.title != "直播搜索：王者荣耀" || !p.isLiveOnly() || p.verifyPath != dy.SearchLiveVerifyPath("王者荣耀") {
+		t.Fatalf("opened %q liveOnly=%v", p.title, p.isLiveOnly())
 	}
 }
 
