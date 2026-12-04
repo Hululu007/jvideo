@@ -50,6 +50,10 @@ type hevcFix struct {
 // installHEVC installs Microsoft's free HEVC Video Extension and calls
 // onInstalled, the player's retry, once it is in place.
 func (a *app) installHEVC(onInstalled func()) {
+	a.startHEVCInstall(true, onInstalled)
+}
+
+func (a *app) startHEVCInstall(openStoreOnFail bool, onInstalled func()) {
 	if a.hevc.state == hevcFixInstalling {
 		return
 	}
@@ -77,7 +81,13 @@ func (a *app) installHEVC(onInstalled func()) {
 				}
 			default:
 				a.hevc = hevcFix{state: hevcFixFailed}
-				_ = openExternalBrowser(hevcStoreURL)
+				if openStoreOnFail {
+					if a.openExternalURL != nil {
+						_ = a.openExternalURL(hevcStoreURL)
+					} else {
+						_ = openExternalBrowser(hevcStoreURL)
+					}
+				}
 			}
 		})
 	}()

@@ -160,13 +160,18 @@ func runSilentInstaller(ctx context.Context, exePath string) error {
 		HideWindow:    true,
 		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
 	}
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("静默安装 WebView2 失败：%w", err)
+	err := cmd.Run()
+	if err == nil {
+		return nil
 	}
-	return nil
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) && errno == windows.ERROR_ELEVATION_REQUIRED {
+		return runElevatedInstaller(ctx, exePath, "/silent /install")
+	}
+	return fmt.Errorf("静默安装 WebView2 失败：%w", err)
 }
 
 type shellExecuteInfo struct {
@@ -232,24 +237,24 @@ func runElevatedInstaller(ctx context.Context, exePath, params string) error {
 	}
 	defer windows.CloseHandle(sei.hProcess)
 
-	done := make(chan error, 1)
-	go func() {
-		_, werr := windows.WaitForSingleObject(sei.hProcess, windows.INFINITE)
+	for {
+		ev, werr := windows.WaitForSingleObject(sei.hProcess, 100)
 		if werr != nil {
-			done <- werr
-			return
+			return werr
 		}
-		var code uint32
-		if err := windows.GetExitCodeProcess(sei.hProcess, &code); err == nil && code != 0 {
-			done <- fmt.Errorf("安装程序退出码 %d", code)
-			return
+		switch ev {
+		case windows.WAIT_OBJECT_0:
+			var code uint32
+			if err := windows.GetExitCodeProcess(sei.hProcess, &code); err == nil && code != 0 {
+				return fmt.Errorf("安装程序退出码 %d", code)
+			}
+			return nil
+		case uint32(windows.WAIT_TIMEOUT):
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("等待安装程序结束失败（状态 0x%x）", ev)
 		}
-		done <- nil
-	}()
-	select {
-	case err := <-done:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
 	}
 }

@@ -275,6 +275,21 @@ func (u *releaseUpdater) fetchFeed(ctx context.Context, feedURL string) (*releas
 	return &feed, nil
 }
 
+type releaseCandidate struct {
+	installer releaseAsset
+	checksum  releaseAsset
+}
+
+type installerLaunchError struct {
+	err error
+}
+
+func (e *installerLaunchError) Error() string {
+	return fmt.Sprintf("启动安装程序失败：%v", e.err)
+}
+
+func (e *installerLaunchError) Unwrap() error { return e.err }
+
 func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 	curRaw := ""
 	if u.currentVersion != nil {
@@ -294,6 +309,8 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 	var checked bool
 	var best *release
 	var bestVer semver
+	var bestNotes, bestPageURL string
+	var bestCandidates []releaseCandidate
 	for _, feedURL := range u.feeds {
 		feed, err := u.fetchFeed(ctx, feedURL)
 		if err != nil {
@@ -313,8 +330,17 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 			checked = true
 			continue
 		}
-		if best != nil && remoteVer.compare(bestVer) <= 0 {
-			continue
+
+		inApp := u.goos == "windows" && (u.packaged == nil || u.packaged())
+		hasBest := best != nil || len(bestCandidates) > 0
+		if hasBest {
+			cmpVer := remoteVer.compare(bestVer)
+			if cmpVer < 0 {
+				continue
+			}
+			if cmpVer == 0 && !inApp {
+				continue
+			}
 		}
 
 		pageURL := fmt.Sprintf("%s/tag/v%s", defaultReleasesPageURL, remoteVer.String())
@@ -322,7 +348,6 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 			pageURL = strings.TrimSpace(feed.HTMLURL)
 		}
 
-		inApp := u.goos == "windows" && (u.packaged == nil || u.packaged())
 		if !inApp {
 			openFn := u.openURL
 			if openFn == nil {
@@ -338,6 +363,7 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 				},
 			}
 			bestVer = remoteVer
+			bestCandidates = nil
 			continue
 		}
 
@@ -360,15 +386,30 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 			assetErr = err
 			continue
 		}
+		if !hasBest || remoteVer.compare(bestVer) > 0 {
+			best = nil
+			bestVer = remoteVer
+			bestNotes = strings.TrimSpace(feed.Body)
+			bestPageURL = pageURL
+			bestCandidates = nil
+		} else if bestNotes == "" {
+			bestNotes = strings.TrimSpace(feed.Body)
+		}
+		bestCandidates = append(bestCandidates, releaseCandidate{
+			installer: installerAsset,
+			checksum:  checksumAsset,
+		})
+	}
+	if len(bestCandidates) > 0 {
+		candidates := append([]releaseCandidate(nil), bestCandidates...)
 		best = &release{
-			Version: remoteVer.String(),
-			Notes:   strings.TrimSpace(feed.Body),
-			pageURL: pageURL,
+			Version: bestVer.String(),
+			Notes:   bestNotes,
+			pageURL: bestPageURL,
 			install: func(ctx context.Context, progress func(done, total int64)) error {
-				return u.downloadAndInstall(ctx, installerAsset, checksumAsset, progress)
+				return u.downloadAndInstallCandidates(ctx, candidates, progress)
 			},
 		}
-		bestVer = remoteVer
 	}
 	if best != nil {
 		return best, nil
@@ -383,6 +424,31 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 		lastErr = errors.New("未配置更新源")
 	}
 	return nil, lastErr
+}
+
+func (u *releaseUpdater) downloadAndInstallCandidates(ctx context.Context, candidates []releaseCandidate, progress func(done, total int64)) error {
+	var lastErr error
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		err := u.downloadAndInstall(ctx, cand.installer, cand.checksum, progress)
+		if err == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		var launchErr *installerLaunchError
+		if errors.As(err, &launchErr) {
+			return err
+		}
+		lastErr = err
+	}
+	if lastErr == nil {
+		return errors.New("没有可用的更新源")
+	}
+	return lastErr
 }
 
 func findAsset(assets []releaseAsset, name string) (releaseAsset, bool) {
@@ -528,7 +594,7 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 		launch = launchWindowsInstaller
 	}
 	if err := launch(dstPath); err != nil {
-		return fmt.Errorf("启动安装程序失败：%w", err)
+		return &installerLaunchError{err: err}
 	}
 	keepTmp = true
 	return nil

@@ -21,7 +21,7 @@ var logoPNG []byte
 
 const (
 	winWidth  = 560
-	winHeight = 500
+	winHeight = 648
 )
 
 var (
@@ -54,15 +54,17 @@ var (
 )
 
 type platformTag struct {
-	name  string
-	color ui.Color
+	id      string
+	name    string
+	summary string
+	color   ui.Color
 }
 
 var jvideoPlatforms = []platformTag{
-	{name: "抖音", color: ui.Hex("#fe2c55")},
-	{name: "红果短剧", color: ui.Hex("#ff4d3d")},
-	{name: "哔哩哔哩", color: ui.Hex("#fb7299")},
-	{name: "网易云音乐", color: ui.Hex("#ec4141")},
+	{id: installer.FeatureDouyin, name: "抖音", summary: "短视频、直播与弹幕", color: ui.Hex("#fe2c55")},
+	{id: installer.FeatureHongguo, name: "红果短剧", summary: "免费短剧与漫剧追剧", color: ui.Hex("#ff4d3d")},
+	{id: installer.FeatureBili, name: "哔哩哔哩", summary: "视频、番剧与直播", color: ui.Hex("#fb7299")},
+	{id: installer.FeatureNetease, name: "网易云音乐", summary: "歌单、排行与双语歌词", color: ui.Hex("#ec4141")},
 }
 
 type setupPalette struct {
@@ -254,9 +256,9 @@ func (s *setupApp) view(c *ui.Context) {
 	root.Children(func() {
 		ui.Column(c.Key("frame")).Fill().Children(func() {
 			s.titleBar(c, pal, screen)
-			body := ui.Column(c.Key("body")).Grow(1).Padding(6, 28, 22, 28).Justify(ui.Center)
+			body := ui.Column(c.Key("body")).Grow(1).Padding(4, 28, 18, 28).Justify(ui.Center)
 			body.Children(func() {
-				stage := ui.Column(c.Key(screenKey(screen))).Gap(14).
+				stage := ui.Column(c.Key(screenKey(screen))).Gap(12).
 					Transition(ui.ElementTransition{
 						Animation: &screenAnim,
 						Enter:     &ui.Motion{Y: 14, Opacity: 0, Scale: 0.975},
@@ -513,7 +515,7 @@ func surfaceCard(c *ui.Context, key string, pal setupPalette, pad, gap float32) 
 
 func (s *setupApp) installReadyView(c *ui.Context, pal setupPalette) {
 	s.refreshDiskSpace()
-	s.heroHeader(c, pal, "Jvideo", "抖音 · 红果短剧 · 哔哩哔哩 · 网易云音乐 原生桌面客户端", true)
+	s.heroHeader(c, pal, "Jvideo", "原生桌面影音客户端 · 按需选择功能，安装后可随时增减", false)
 
 	if s.existing.Found {
 		msg := "检测到本机已安装 Jvideo，将自动保留配置并覆盖升级"
@@ -528,8 +530,11 @@ func (s *setupApp) installReadyView(c *ui.Context, pal setupPalette) {
 	}
 
 	// Main action card.
-	card := surfaceCard(c, "install-card", pal, 18, 12)
+	card := surfaceCard(c, "install-card", pal, 15, 10)
 	card.Children(func() {
+		s.featurePicker(c, pal)
+		s.resourcePreflight(c, pal)
+
 		ctaLabel := "立即安装"
 		if s.existing.Found {
 			ctaLabel = "立即升级"
@@ -624,7 +629,138 @@ func (s *setupApp) installReadyView(c *ui.Context, pal setupPalette) {
 	// Footer hint.
 	ui.Row(c.Key("footer-hint")).Justify(ui.SpaceBetween).AlignItems(ui.Center).Padding(0, 4).Children(func() {
 		ui.Text(c, "仅安装到当前用户目录，无需管理员权限").FontSize(11.5).TextColor(pal.faint).SingleLine()
-		ui.Text(c, "右键输入框可复制粘贴").FontSize(11.5).TextColor(pal.faint).SingleLine()
+		ui.Text(c, "安装后可在「设置 → 功能模块」随时增减").FontSize(11.5).TextColor(pal.faint).SingleLine()
+	})
+}
+
+func (s *setupApp) featurePicker(c *ui.Context, pal setupPalette) {
+	selected := s.selectedFeatures()
+	ui.Column(c.Key("feature-picker")).Gap(6).Children(func() {
+		ui.Row(c.Key("feature-picker-head")).AlignItems(ui.Center).Justify(ui.SpaceBetween).Padding(0, 2).Children(func() {
+			ui.Text(c, "选择要安装的功能").FontSize(12.5).FontWeight(600).TextColor(pal.strong).SingleLine()
+			if s.featureHint != "" {
+				ui.Text(c, s.featureHint).FontSize(11.5).FontWeight(500).TextColor(pal.warning).SingleLine()
+			} else {
+				ui.Text(c, fmt.Sprintf("已选 %d/%d 项 · 后续可随时增减", len(selected), len(jvideoPlatforms))).
+					FontSize(11.5).TextColor(pal.faint).SingleLine()
+			}
+		})
+
+		for rowIdx := 0; rowIdx < len(jvideoPlatforms); rowIdx += 2 {
+			ui.Row(c.Key(fmt.Sprintf("feat-row-%d", rowIdx))).Gap(8).Children(func() {
+				for _, tag := range jvideoPlatforms[rowIdx:min(rowIdx+2, len(jvideoPlatforms))] {
+					tag := tag
+					on := s.enabledFeatures[tag.id]
+					tile := ui.ButtonBase(c.Key("feat-"+tag.id)).Role(ui.RoleCheckBox).Checked(on).Label(tag.name).
+						Grow(1).MinWidth(0).Height(44).Padding(0, 11).Radius(11).AlignItems(ui.Center).Gap(9).FocusRing(false)
+
+					bg := pal.cardAlt
+					bd := pal.border
+					if on {
+						bg = tag.color.Alpha(0.10)
+						if !pal.dark {
+							bg = tag.color.Alpha(0.07)
+						}
+						bd = tag.color.Alpha(0.38)
+					}
+					if tile.Hovered() {
+						if on {
+							bg = tag.color.Alpha(0.15)
+						} else {
+							bg = pal.hover
+						}
+					}
+					tile.Background(tile.AnimateColor("bg", bg, colorAnim)).Border(1, tile.AnimateColor("bd", bd, colorAnim))
+					tile.Children(func() {
+						dotColor := tag.color
+						if !on {
+							dotColor = pal.faint
+						}
+						ui.Box(c.Key("feat-dot-"+tag.id)).Size(8, 8).Radius(999).Background(dotColor).Shrink(0)
+						ui.Column(c.Key("feat-text-"+tag.id)).Grow(1).MinWidth(0).Gap(1).Children(func() {
+							nameCol := pal.muted
+							if on {
+								nameCol = pal.strong
+							}
+							ui.Text(c, tag.name).FontSize(12.5).FontWeight(600).TextColor(nameCol).SingleLine()
+							ui.Text(c, tag.summary).FontSize(10.5).TextColor(pal.faint).SingleLine()
+						})
+						chk := ui.Box(c.Key("feat-chk-"+tag.id)).Size(16, 16).Radius(5).Center().Shrink(0)
+						chkBg := pal.inputBg
+						if on {
+							chkBg = tag.color
+						}
+						chk.Background(chk.AnimateColor("bg", chkBg, colorAnim))
+						if on {
+							chk.Children(func() {
+								ui.Icon(c, iconCheck).Size(11, 11).TextColor(white)
+							})
+						} else {
+							chk.Border(1.2, pal.inputBorder)
+						}
+					})
+					if tile.Clicked() {
+						s.toggleFeature(tag.id)
+					}
+				}
+			})
+		}
+	})
+}
+
+func (s *setupApp) resourcePreflight(c *ui.Context, pal setupPalette) {
+	reqs := installer.RequiredResources(s.selectedFeatures())
+	if len(reqs) == 0 {
+		ui.Row(c.Key("res-none")).Padding(7, 10).Radius(10).Gap(7).AlignItems(ui.Center).
+			Background(pal.successSoft).Border(1, pal.success.Alpha(0.22)).Children(func() {
+			ui.Icon(c, iconCheck).Size(12, 12).TextColor(pal.success).Shrink(0)
+			ui.Text(c, "当前所选功能无需额外系统组件，可直接轻量安装使用").FontSize(11.5).TextColor(pal.success).SingleLine()
+		})
+		return
+	}
+
+	missingCount := 0
+	for _, r := range reqs {
+		if !s.resourceInstalled[r.ID] {
+			missingCount++
+		}
+	}
+	boxBg := pal.cardAlt
+	boxBd := pal.border
+	if missingCount > 0 {
+		boxBg = pal.warningSoft
+		boxBd = pal.warning.Alpha(0.28)
+	}
+	ui.Column(c.Key("res-preflight")).Padding(8, 11).Radius(10).Gap(5).
+		Background(boxBg).Border(1, boxBd).Children(func() {
+		ui.Row(c.Key("res-preflight-head")).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+			ui.Text(c, "所需运行组件").FontSize(11.5).FontWeight(600).TextColor(pal.text).SingleLine()
+			if missingCount == 0 {
+				ui.Text(c, "本机已全部就绪").FontSize(11).FontWeight(500).TextColor(pal.success).SingleLine()
+			} else {
+				ui.Text(c, fmt.Sprintf("缺少 %d 项 · 安装时将自动下载并安装", missingCount)).
+					FontSize(11).FontWeight(500).TextColor(pal.warning).SingleLine()
+			}
+		})
+		for _, r := range reqs {
+			installed := s.resourceInstalled[r.ID]
+			ui.Row(c.Key("res-item-"+r.ID)).Gap(6).AlignItems(ui.Center).Children(func() {
+				if installed {
+					ui.Icon(c, iconCheck).Size(11, 11).TextColor(pal.success).Shrink(0)
+				} else {
+					ui.Box(c.Key("res-dot-"+r.ID)).Size(6, 6).Radius(999).Background(pal.warning).Shrink(0)
+				}
+				ui.Text(c, r.Name).FontSize(11.5).FontWeight(500).TextColor(pal.text).SingleLine()
+				ui.Text(c, "· "+r.Reason).FontSize(11).TextColor(pal.muted).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+				status := "将自动安装"
+				statusCol := pal.warning
+				if installed {
+					status = "已就绪"
+					statusCol = pal.success
+				}
+				ui.Text(c, status).FontSize(11).FontWeight(600).TextColor(statusCol).SingleLine().Shrink(0)
+			})
+		}
 	})
 }
 
@@ -767,7 +903,7 @@ func (s *setupApp) progressView(c *ui.Context, pal setupPalette, heading string,
 		})
 
 		// 3-step live milestone row aligned with installer.Install / Uninstall stages.
-		steps := [3]string{"检查运行环境", "解压应用文件", "快捷方式与注册"}
+		steps := [3]string{"解压应用文件", "快捷方式与配置", "安装所需组件"}
 		activeIdx := 0
 		if uninstall {
 			steps = [3]string{"检查运行状态", "清理快捷方式与注册", "删除应用文件"}
@@ -779,7 +915,7 @@ func (s *setupApp) progressView(c *ui.Context, pal setupPalette, heading string,
 		} else {
 			if frac >= 0.84 {
 				activeIdx = 2
-			} else if frac >= 0.12 {
+			} else if frac >= 0.72 {
 				activeIdx = 1
 			}
 		}
@@ -848,7 +984,7 @@ func (s *setupApp) installDoneView(c *ui.Context, pal setupPalette, enteredAt ti
 			celebrationBadge(c, "done-badge", pal, enteredAt, true)
 			ui.Column(c.Key("done-titles")).Gap(4).Grow(1).MinWidth(0).Children(func() {
 				ui.Text(c, "Jvideo 安装完成").FontSize(20).FontWeight(700).TextColor(pal.strong)
-				ui.Text(c, "已准备就绪，随时畅享抖音、红果短剧、哔哩哔哩与网易云音乐。").FontSize(12.5).TextColor(pal.muted)
+				ui.Text(c, fmt.Sprintf("已启用 %s。后续可在应用内「设置 → 功能模块」随时新增或调整。", installer.FormatFeatureNames(s.selectedFeatures()))).FontSize(12.5).TextColor(pal.muted)
 			})
 		})
 
@@ -857,6 +993,58 @@ func (s *setupApp) installDoneView(c *ui.Context, pal setupPalette, enteredAt ti
 			ui.Text(c, "安装位置").FontSize(11).TextColor(pal.faint)
 			ui.Text(c, dir).FontSize(12).TextColor(pal.text).Selectable()
 		})
+
+		s.mu.Lock()
+		outcomes := append([]installer.ResourceInstallOutcome(nil), s.resourceOutcomes...)
+		retrying := s.retryingResources
+		s.mu.Unlock()
+		if len(outcomes) > 0 {
+			var failed []installer.ResourceInstallOutcome
+			var readyNames []string
+			for _, o := range outcomes {
+				if o.Err != "" || !o.Installed {
+					failed = append(failed, o)
+				} else {
+					readyNames = append(readyNames, o.Name)
+				}
+			}
+			if len(failed) == 0 {
+				ui.Row(c.Key("done-res-ok")).Padding(8, 11).Radius(10).Gap(7).AlignItems(ui.Center).
+					Background(pal.successSoft).Border(1, pal.success.Alpha(0.24)).Children(func() {
+					ui.Icon(c, iconCheck).Size(13, 13).TextColor(pal.success).Shrink(0)
+					ui.Text(c, "所需运行组件已全部就绪："+strings.Join(readyNames, "、")).
+						FontSize(11.5).TextColor(pal.success).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+				})
+			} else {
+				ui.Column(c.Key("done-res-warn")).Padding(10, 12).Radius(10).Gap(6).
+					Background(pal.warningSoft).Border(1, pal.warning.Alpha(0.30)).Children(func() {
+					ui.Row(c.Key("done-res-warn-head")).AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
+						ui.Row(c.Key("done-res-warn-title")).Gap(6).AlignItems(ui.Center).Grow(1).MinWidth(0).Children(func() {
+							ui.Icon(c, iconAlert).Size(13, 13).TextColor(pal.warning).Shrink(0)
+							ui.Text(c, "部分运行组件未能自动安装，可在下方重试或进入「设置 → 功能模块」补装").
+								FontSize(11.5).FontWeight(600).TextColor(pal.warning).Grow(1).Shrink(1).MinWidth(0)
+						})
+						retryLabel := "重试安装组件"
+						if retrying {
+							retryLabel = "安装中…"
+						}
+						rb := secondaryButton(c, "done-res-retry", retryLabel, pal).Height(28).Padding(0, 10)
+						if retrying {
+							rb.Disabled(true).Opacity(0.55)
+						} else if rb.Clicked() {
+							s.retryResources()
+						}
+					})
+					for _, f := range failed {
+						detail := f.Err
+						if detail == "" {
+							detail = "未检测到已安装"
+						}
+						ui.Text(c, fmt.Sprintf("· %s：%s", f.Name, detail)).FontSize(11).TextColor(pal.muted)
+					}
+				})
+			}
+		}
 
 		ui.Row(c.Key("done-actions")).Gap(10).Children(func() {
 			if primaryButton(c, "done-launch", "立即启动 Jvideo", pal.accent, pal.accentLight, pal.accentDeep, pal.accentHover, pal.accentShadow, true).Grow(1).Clicked() {

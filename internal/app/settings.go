@@ -33,8 +33,9 @@ type settings struct {
 	DanmakuStroke  string   `json:"danmakuStroke,omitempty"`
 	DanmakuOpacity float32  `json:"danmakuOpacity,omitempty"`
 	DanmakuArea    float32  `json:"danmakuArea,omitempty"`
-	DanmakuMerge   *bool    `json:"danmakuMerge,omitempty"` // nil or true folds repeats into one, as 来了×12
-	DanmakuBlock   []string `json:"danmakuBlock,omitempty"` // words whose bullet comments are not shown
+	DanmakuMerge     *bool    `json:"danmakuMerge,omitempty"`     // nil or true folds repeats into one, as 来了×12
+	DanmakuHoverHold bool     `json:"danmakuHoverHold,omitempty"` // hovering a bullet comment holds it still with a highlight pill
+	DanmakuBlock     []string `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
 	Quality        string   `json:"quality"`                // "" or 智能 for Douyin's pick
 	LiveQuality    string   `json:"liveQuality,omitempty"`  // "" or 智能 for live default
 	Volume         float64  `json:"volume"`
@@ -43,12 +44,14 @@ type settings struct {
 	Muted           bool     `json:"muted"`
 	StartMute       *bool    `json:"startMute,omitempty"` // 启动时静音: nil or true starts Douyin silent
 	AutoCheckUpdate *bool    `json:"autoCheckUpdate,omitempty"` // nil or true enables automatic update checks
+	LastSeenVersion string   `json:"lastSeenVersion,omitempty"` // last app version whose release notes were seen
 	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
 	StartPage        string `json:"startPage,omitempty"`        // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
 	DownloadDir      string `json:"downloadDir,omitempty"`      // Douyin download directory; "" for ~/Downloads
 	DownloadConfirm  *bool  `json:"downloadConfirm,omitempty"`  // nil or true: confirm before starting a download
-	Mode             string `json:"mode,omitempty"`
-	HGStartPage      string `json:"hgStartPage,omitempty"`      // Hongguo: "" (发现), "rank", "filter", "new", "track"
+	Mode             string   `json:"mode,omitempty"`
+	EnabledModes     []string `json:"enabledModes,omitempty"`
+	HGStartPage      string   `json:"hgStartPage,omitempty"`      // Hongguo: "" (发现), "rank", "filter", "new", "track"
 	HGAutoNext       *bool  `json:"hgAutoNext,omitempty"`       // nil or true: auto-advance Hongguo episodes
 	HGQuality        string `json:"hgQuality,omitempty"`        // "" or 智能 for Hongguo's pick
 	BiliStartPage    string `json:"biliStartPage,omitempty"`    // Bilibili: "" (首页), "dynamic", "popular", "rank", "pgc", "live", "mine"
@@ -104,6 +107,7 @@ func (s settings) equal(other settings) bool {
 		s.DanmakuOpacity == other.DanmakuOpacity &&
 		s.DanmakuArea == other.DanmakuArea &&
 		eqBoolPtr(s.DanmakuMerge, other.DanmakuMerge, true) &&
+		s.DanmakuHoverHold == other.DanmakuHoverHold &&
 		slices.Equal(s.DanmakuBlock, other.DanmakuBlock) &&
 		s.Quality == other.Quality &&
 		s.LiveQuality == other.LiveQuality &&
@@ -113,11 +117,13 @@ func (s settings) equal(other settings) bool {
 		s.Muted == other.Muted &&
 		eqBoolPtr(s.StartMute, other.StartMute, true) &&
 		eqBoolPtr(s.AutoCheckUpdate, other.AutoCheckUpdate, true) &&
+		s.LastSeenVersion == other.LastSeenVersion &&
 		s.Theme == other.Theme &&
 		s.StartPage == other.StartPage &&
 		s.DownloadDir == other.DownloadDir &&
 		eqBoolPtr(s.DownloadConfirm, other.DownloadConfirm, true) &&
 		s.Mode == other.Mode &&
+		slices.Equal(normalizeModeStrings(s.EnabledModes), normalizeModeStrings(other.EnabledModes)) &&
 		s.HGStartPage == other.HGStartPage &&
 		eqBoolPtr(s.HGAutoNext, other.HGAutoNext, true) &&
 		s.HGQuality == other.HGQuality &&
@@ -159,7 +165,9 @@ func settingsFile() string {
 // puts them in place.
 func (a *app) loadSettings(file string) {
 	s := defaultSettings
+	settingsExisted := false
 	if b, err := os.ReadFile(file); err == nil {
+		settingsExisted = true
 		json.Unmarshal(b, &s) // a damaged file leaves the defaults
 	} else if !errors.Is(err, os.ErrNotExist) {
 		a.toast = "设置没读出来：" + err.Error()
@@ -173,6 +181,7 @@ func (a *app) loadSettings(file string) {
 		autoCheckUpdate = *s.AutoCheckUpdate
 	}
 	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
+	a.upd.lastSeenVersion = strings.TrimSpace(s.LastSeenVersion)
 	a.setSkipLive(s.SkipLive)
 	a.setDanmakuStyle(danmakuStyle{
 		Speed:   s.DanmakuSpeed,
@@ -183,12 +192,17 @@ func (a *app) loadSettings(file string) {
 		Area:    s.DanmakuArea,
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
+	a.dmHoverHold = s.DanmakuHoverHold
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.theme = s.Theme
 	a.startPage = parseStartPage(s.StartPage)
 	a.downloadDir = strings.TrimSpace(s.DownloadDir)
 	a.downloadConfirmOff = s.DownloadConfirm != nil && !*s.DownloadConfirm
+	a.enabledModes = parseEnabledModes(s.EnabledModes)
 	a.mode = parseAppMode(s.Mode)
+	if !a.isModeEnabled(a.mode) {
+		a.mode = a.firstEnabledMode()
+	}
 	a.hgStartPage = parseHGStartPage(s.HGStartPage)
 	a.hgAutoNextOff = s.HGAutoNext != nil && !*s.HGAutoNext
 	a.hgQuality = parseHGQuality(s.HGQuality)
@@ -226,6 +240,7 @@ func (a *app) loadSettings(file string) {
 		a.uiScale = s.UIScale
 	}
 	a.settingsFile, a.saved = file, a.current()
+	a.maybeOpenWhatsNew(settingsExisted)
 }
 
 // current is the settings as they are now.
@@ -257,6 +272,7 @@ func (a *app) current() settings {
 		DanmakuOpacity:   dm.Opacity,
 		DanmakuArea:      dm.Area,
 		DanmakuMerge:     dmMerge,
+		DanmakuHoverHold: a.dmHoverHold,
 		DanmakuBlock:     a.dmBlock,
 		Quality:          a.quality,
 		LiveQuality:      a.liveQuality,
@@ -266,11 +282,13 @@ func (a *app) current() settings {
 		Muted:            a.muted && !a.startMuted,
 		StartMute:        boolFalse(a.startMuteOff),
 		AutoCheckUpdate:  autoCheckUpdate,
+		LastSeenVersion:  strings.TrimSpace(a.upd.lastSeenVersion),
 		Theme:            a.theme,
 		StartPage:        a.startPage,
 		DownloadDir:      strings.TrimSpace(a.downloadDir),
 		DownloadConfirm:  boolFalse(a.downloadConfirmOff),
 		Mode:             a.mode.String(),
+		EnabledModes:     enabledModeStrings(a.enabledModes),
 		HGStartPage:      a.hgStartPage,
 		HGAutoNext:       boolFalse(a.hgAutoNextOff),
 		HGQuality:        a.hgQuality,
@@ -295,33 +313,70 @@ func (a *app) current() settings {
 	}
 }
 
+const settingsSaveDebounce = 400 * time.Millisecond
+
+func (s settings) clone() settings {
+	s.DanmakuBlock = slices.Clone(s.DanmakuBlock)
+	s.KeyBindings = maps.Clone(s.KeyBindings)
+	return s
+}
+
 func (a *app) saveSettings() {
 	a.saveSettingsAt(time.Now(), true)
 }
 
-// saveSettingsAt returns when the view should try again after a failed write.
+// saveSettingsAt persists changed settings atomically (owner-only 0600) and
+// returns when the view should try again (for debounce or after a failed write).
 func (a *app) saveSettingsAt(now time.Time, force bool) time.Duration {
 	const retryDelay = 5 * time.Second
 	s := a.current()
 	if a.settingsFile == "" || s.equal(a.saved) {
 		a.settingsRetryAt = time.Time{}
+		a.settingsDirtyAt = time.Time{}
+		a.settingsPendingValid = false
 		return 0
+	}
+	if !force && a.settingsDebounce > 0 {
+		if !a.settingsPendingValid || !s.equal(a.settingsPending) {
+			a.settingsPending = s.clone()
+			a.settingsPendingValid = true
+			a.settingsDirtyAt = now
+			return a.settingsDebounce
+		}
+		if wait := a.settingsDirtyAt.Add(a.settingsDebounce).Sub(now); wait > 0 {
+			return wait
+		}
 	}
 	if wait := a.settingsRetryAt.Sub(now); !force && wait > 0 {
 		return wait
 	}
 	b, err := json.MarshalIndent(s, "", "  ")
-	tmp := a.settingsFile + ".tmp"
+	dir := filepath.Dir(a.settingsFile)
 	if err == nil {
-		err = os.MkdirAll(filepath.Dir(a.settingsFile), 0o755)
+		err = os.MkdirAll(dir, 0o700)
+	}
+	var tmpPath string
+	if err == nil {
+		var f *os.File
+		f, err = os.CreateTemp(dir, ".settings-*.tmp")
+		if err == nil {
+			tmpPath = f.Name()
+			_, err = f.Write(b)
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+			if err == nil {
+				_ = os.Chmod(tmpPath, 0o600)
+			}
+		}
 	}
 	if err == nil {
-		err = os.WriteFile(tmp, b, 0o644)
-	}
-	if err == nil {
-		err = os.Rename(tmp, a.settingsFile)
+		err = os.Rename(tmpPath, a.settingsFile)
 	}
 	if err != nil {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
 		firstFailure := a.settingsRetryAt.IsZero()
 		a.settingsRetryAt = now.Add(retryDelay)
 		if firstFailure {
@@ -330,8 +385,10 @@ func (a *app) saveSettingsAt(now time.Time, force bool) time.Duration {
 		}
 		return retryDelay
 	}
-	a.saved = s
+	a.saved = s.clone()
 	a.settingsRetryAt = time.Time{}
+	a.settingsDirtyAt = time.Time{}
+	a.settingsPendingValid = false
 	return 0
 }
 
@@ -579,6 +636,7 @@ type settingsPage int
 const (
 	settingsPlay settingsPage = iota
 	settingsDanmaku
+	settingsModules
 	settingsDouyin
 	settingsHongguo
 	settingsBili
@@ -588,7 +646,24 @@ const (
 	settingsUpdate
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键", "账号", "更新"}
+var settingsPageNames = [...]string{"播放", "弹幕", "功能模块", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键", "账号", "更新"}
+
+func (a *app) isSettingsPageVisible(p settingsPage) bool {
+	switch p {
+	case settingsDouyin:
+		return a.isModeEnabled(modeDouyin)
+	case settingsHongguo:
+		return a.isModeEnabled(modeHongguo)
+	case settingsBili:
+		return a.isModeEnabled(modeBili)
+	case settingsNetease:
+		return a.isModeEnabled(modeNetease)
+	case settingsAccount:
+		return !(a.c == nil && a.mode != modeHongguo && a.mode != modeBili && a.mode != modeNetease)
+	default:
+		return true
+	}
+}
 
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
@@ -613,6 +688,9 @@ func (a *app) settingsDialog(c *ui.Context) {
 			a.settingsPage = settingsPlay
 		}
 	}
+	if !a.isSettingsPageVisible(a.settingsPage) {
+		a.settingsPage = settingsModules
+	}
 	// The signer's fields apply as they lose focus, the page or the dialog
 	// closing with them.
 	urlFocused, tokFocused := c.Focused(a.hgSignerURLBox), c.Focused(a.hgSignerTokenBox)
@@ -635,12 +713,17 @@ func (a *app) settingsDialog(c *ui.Context) {
 				ui.Column(c.Key("settings-nav")).Width(172).Padding(18, 12, 18, 12).Gap(2).
 					Background(onOff(pal.dark, pal.raised, pal.bg)).Role(ui.RoleTabList).Children(func() {
 					ui.Text(c, "设置").FontSize(17).FontWeight(700).TextColor(pal.strong).Padding(0, 10, 12, 10)
+					seenPlatformNav := false
 					for i, name := range settingsPageNames {
 						p := settingsPage(i)
-						if p == settingsAccount && a.c == nil && a.mode != modeHongguo && a.mode != modeBili && a.mode != modeNetease {
+						if !a.isSettingsPageVisible(p) {
 							continue
 						}
-						if p == settingsDouyin || p == settingsKeys {
+						isPlatformPage := p == settingsDouyin || p == settingsHongguo || p == settingsBili || p == settingsNetease
+						if isPlatformPage && !seenPlatformNav {
+							seenPlatformNav = true
+							ui.Box(c.Key("settings-nav-div-platforms")).Height(1).Margin(6, 10).Background(pal.hairline)
+						} else if p == settingsKeys {
 							ui.Box(c.Key("settings-nav-div-" + name)).Height(1).Margin(6, 10).Background(pal.hairline)
 						}
 						on := p == a.settingsPage
@@ -914,6 +997,31 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 		})
 		group("窗口", func() {
+			row("外观主题", "浅色、深色或跟随系统外观", func() {
+				themeChoices := []struct{ key, label string }{
+					{"", "跟随系统"},
+					{"light", "浅色"},
+					{"dark", "深色"},
+				}
+				labels := make([]string, len(themeChoices))
+				label := themeChoices[0].label
+				for i, tc := range themeChoices {
+					labels[i] = tc.label
+					if tc.key == a.theme {
+						label = tc.label
+					}
+				}
+				sel := ui.Select(c.Key("themeMode"), &label, labels).Width(120).Label("外观主题选择")
+				if sel.Changed() {
+					if idx := slices.Index(labels, label); idx >= 0 {
+						var origin ui.Point
+						if b := sel.Bounds(); b.W > 0 && b.H > 0 {
+							origin = ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+						}
+						a.setThemeAt(c, themeChoices[idx].key, origin)
+					}
+				}
+			})
 			row("界面大小", "文字和按钮一起放大缩小，也可按 "+zoomKeyName, func() {
 				labels := make([]string, len(uiScales))
 				label := ""
@@ -944,6 +1052,182 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 			bossKeyRow("老板键", "全局快捷键，按下立即暂停并隐藏到托盘，再按恢复")
 		})
+	case settingsModules:
+		enabledCount := len(a.enabledModeList())
+		ui.Text(c, "按需开启或停用平台功能。未启用的平台会从切换菜单与全站搜索中隐藏，也不占用后台资源；已停用平台的本地配置与登录状态会保留，随时可重新添加。").
+			FontSize(12.5).LineHeight(1.5).TextColor(pal.muted).Margin(0, 4, 12, 4)
+
+		group(fmt.Sprintf("已启用 %d / %d 个功能", enabledCount, len(modeCatalog)), func() {
+			for idx, item := range modeCatalog {
+				item := item
+				enabled := a.isModeEnabled(item.mode)
+				active := a.mode == item.mode
+				onlyOne := enabled && enabledCount <= 1
+				if idx > 0 {
+					ui.Box(c).Height(1).Background(pal.hairline)
+				}
+				rows++
+				ui.Row(c.Key("mod-row-"+item.mode.String())).Gap(14).AlignItems(ui.Center).MinHeight(64).Padding(12, 16, 12, 16).Children(func() {
+					ui.Image(c, item.icon()).Size(28, 28).Shrink(0)
+					ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, item.title).FontSize(14).FontWeight(600).TextColor(onOff(enabled, pal.strong, pal.muted)).SingleLine()
+							statusText := "未安装"
+							statusBg := pal.raised
+							statusCol := pal.faint
+							switch {
+							case active:
+								statusText = "当前使用"
+								statusBg = pal.accent.Alpha(0.16)
+								statusCol = pal.accent
+							case enabled:
+								statusText = "已启用"
+								statusBg = pal.raised
+								statusCol = pal.muted
+							}
+							ui.Box(c).Padding(2, 7).Radius(999).Background(statusBg).Children(func() {
+								ui.Text(c, statusText).FontSize(11).FontWeight(600).TextColor(statusCol).SingleLine()
+							})
+						})
+						desc := item.summary
+						switch item.mode {
+						case modeDouyin:
+							if !a.hasWebView2Runtime() {
+								desc += " · 缺少 WebView2 运行时（登录必需，添加后自动安装）"
+							}
+						case modeHongguo:
+							if !a.hasHEVCDecoder() {
+								desc += " · 缺少 HEVC 视频扩展（播放必需，添加后自动安装）"
+							}
+						case modeBili:
+							if !a.hasHEVCDecoder() {
+								desc += " · 推荐安装 HEVC 视频扩展（开启高清硬解）"
+							}
+						case modeNetease:
+							desc += " · 无需额外系统组件"
+						}
+						ui.Text(c, desc).FontSize(12).TextColor(pal.faint)
+					})
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if enabled {
+							if !active {
+								if ui.Button(c.Key("mod-open-"+item.mode.String()), "打开").Label("打开"+item.title).Clicked() {
+									a.settingsOpen = false
+									a.switchMode(item.mode)
+								}
+							}
+							on := true
+							sw := ui.Switch(c.Key("mod-sw-"+item.mode.String()), &on).Label("启用" + item.title)
+							if onlyOne {
+								sw.Disabled(true).Tooltip("至少保留一个功能模块")
+							} else if sw.Changed() {
+								a.setModeEnabled(item.mode, on)
+							}
+						} else {
+							if ui.Button(c.Key("mod-add-"+item.mode.String()), "添加").Label("添加"+item.title).Clicked() {
+								a.setModeEnabled(item.mode, true)
+							}
+						}
+					})
+				})
+			}
+		})
+		needWV2 := a.isModeEnabled(modeDouyin)
+		needHEVC := a.isModeEnabled(modeHongguo) || a.isModeEnabled(modeDouyin) || a.isModeEnabled(modeBili)
+		if needWV2 || needHEVC {
+			group("所需运行组件", func() {
+				if needWV2 {
+					wvReady := a.hasWebView2Runtime()
+					note := "抖音登录与互动必需，当前未检测到可用运行时"
+					switch {
+					case wvReady:
+						note = "已安装 · 抖音登录与互动已就绪"
+					case a.wv2ModInstalling:
+						note = a.wv2ModStatus
+						if note == "" {
+							note = "正在安装 WebView2 运行时…"
+						}
+					case a.wv2ModErr != "":
+						note = "自动安装未完成：" + a.wv2ModErr
+					}
+					row("WebView2 运行时", note, func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							switch {
+							case wvReady:
+								ui.Text(c, "已就绪").FontSize(12.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+							case a.wv2ModInstalling:
+								ui.Button(c.Key("mod-wv2-installing"), "安装中…").Disabled(true)
+							default:
+								if a.wv2ModErr != "" {
+									if ui.Button(c.Key("mod-wv2-browser"), "浏览器下载").Clicked() {
+										a.openWebView2DownloadPage()
+									}
+								}
+								btnLabel := onOff(a.wv2ModErr != "", "重试安装", "一键安装")
+								if ui.Button(c.Key("mod-wv2-install"), btnLabel).Label("安装 WebView2 运行时").Clicked() {
+									a.installWebView2ForModule()
+								}
+							}
+						})
+					})
+				}
+				if needHEVC {
+					hevcReady := a.hasHEVCDecoder()
+					note := "红果短剧播放必需，抖音/B站 1080P/4K 高清硬解推荐"
+					switch {
+					case hevcReady:
+						note = "已安装 · 支持红果短剧播放与高清视频硬解"
+					case a.hevc.state == hevcFixInstalling:
+						note = fmt.Sprintf("正在下载并安装微软免费 HEVC 视频扩展… %d%%", a.hevc.percent)
+					case a.hevc.state == hevcFixFailed:
+						note = "自动安装未成功，可重试或前往微软商店免费获取"
+					}
+					row("HEVC 视频扩展", note, func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							switch {
+							case hevcReady:
+								ui.Text(c, "已就绪").FontSize(12.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+							case a.hevc.state == hevcFixInstalling:
+								ui.Button(c.Key("mod-hevc-installing"), "安装中…").Disabled(true)
+							default:
+								if a.hevc.state == hevcFixFailed {
+									if ui.Button(c.Key("mod-hevc-store"), "打开微软商店").Clicked() {
+										if a.openExternalURL != nil {
+											_ = a.openExternalURL(hevcStoreURL)
+										} else {
+											_ = openExternalBrowser(hevcStoreURL)
+										}
+									}
+								}
+								btnLabel := onOff(a.hevc.state == hevcFixFailed, "重试安装", "一键安装")
+								if ui.Button(c.Key("mod-hevc-install"), btnLabel).Label("安装 HEVC 视频扩展").Clicked() {
+									a.startHEVCInstall(false, func() {
+										a.toast = "HEVC 视频扩展安装完成"
+									})
+								}
+							}
+						})
+					})
+				}
+			})
+		}
+		if disabled := a.disabledModeList(); len(disabled) > 0 {
+			group("快捷操作", func() {
+				row("启用全部功能", "一次性添加所有未启用的平台模块，并自动补齐所需组件", func() {
+					if ui.Button(c.Key("mod-enable-all"), "全部添加").Clicked() {
+						a.enabledModes = nil
+						a.saveSettings()
+						a.toast = "已启用全部 4 个功能模块"
+						for _, dm := range disabled {
+							if msg := a.ensureModuleResources(dm); msg != "已添加 "+modeTitle(dm) {
+								a.toast = "已启用全部功能，正在自动补齐所需运行组件…"
+							}
+						}
+						a.redraw()
+					}
+				})
+			})
+		}
 	case settingsDouyin:
 		q := a.quality
 		if q == "" {
@@ -1021,10 +1305,16 @@ func (a *app) settingsBody(c *ui.Context) {
 		}
 	case settingsDanmaku:
 		on := !a.dmOff
+		hoverHold := a.dmHoverHold
 		group("", func() {
 			row("显示弹幕", "", func() {
 				if ui.Switch(c.Key("danmaku"), &on).Label("显示弹幕开关").Changed() {
 					a.dmOff = !on
+				}
+			})
+			row("悬停高亮弹幕", "鼠标移到弹幕上时原地停住并高亮显示；默认关闭以避免与点击暂停冲突", func() {
+				if ui.Switch(c.Key("dmHoverHold"), &hoverHold).Label("悬停高亮弹幕开关").Changed() {
+					a.dmHoverHold = hoverHold
 				}
 			})
 		})
@@ -1301,7 +1591,7 @@ func (a *app) settingsBody(c *ui.Context) {
 			douyinAccountRow()
 		})
 	case settingsUpdate:
-		cur := strings.TrimSpace(mygo.App.Version())
+		cur := a.currentAppVersion()
 		verTitle := "当前版本（开发版）"
 		if cur != "" {
 			verTitle = "当前版本 v" + cur
@@ -1333,6 +1623,7 @@ func (a *app) settingsBody(c *ui.Context) {
 						}
 						if ui.Button(c.Key("update-open-dialog"), actionLabel).Clicked() {
 							a.settingsOpen = false
+							a.upd.whatsNewOpen = false
 							a.upd.dialogOpen = true
 						}
 					}
@@ -1359,5 +1650,80 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 		})
+
+		if a.upd.found != nil {
+			foundItems := parseReleaseNoteItems(a.upd.found.Notes)
+			group("新版本 v"+a.upd.found.Version+" 更新内容", func() {
+				ui.Column(c).Gap(8).Padding(12, 16, 14, 16).Children(func() {
+					if len(foundItems) > 0 {
+						renderReleaseNoteItems(c, foundItems)
+					} else {
+						ui.Text(c, "包含最新功能改进与问题修复，点击上方「查看更新」了解详情并安装。").FontSize(12.5).TextColor(pal.muted)
+					}
+				})
+			})
+		}
+
+		if releases := a.changelogReleases(); len(releases) > 0 {
+			defaultOpenVer := releases[0].Version
+			if cur != "" {
+				for _, rel := range releases {
+					if rel.Version == cur {
+						defaultOpenVer = rel.Version
+						break
+					}
+				}
+			}
+			group("更新内容", func() {
+				for idx, rel := range releases {
+					if idx > 0 {
+						ui.Box(c).Height(1).Background(pal.hairline)
+					}
+					expanded, hasState := a.upd.changelogOpen[rel.Version]
+					if !hasState {
+						expanded = rel.Version == defaultOpenVer
+					}
+					hdr := ui.ButtonBase(c.Key("changelog-ver-"+rel.Version)).MinHeight(46).Padding(10, 12, 10, 12).Margin(2, 4).
+						Radius(10).AlignItems(ui.Center).FocusRing(false).Label("版本 v" + rel.Version + " 更新内容")
+					if hdr.Hovered() {
+						hdr.Background(pal.press)
+					}
+					hdr.Children(func() {
+						ui.Row(c).Gap(8).Grow(1).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "v"+rel.Version).FontSize(14).FontWeight(600).TextColor(pal.strong)
+							tag := ""
+							switch {
+							case cur != "" && rel.Version == cur:
+								tag = "当前版本"
+							case idx == 0 && cur == "":
+								tag = "最新"
+							}
+							if tag != "" {
+								ui.Box(c).Height(20).PaddingX(7).Radius(6).AlignItems(ui.Center).
+									Background(pal.accent.Alpha(0.14)).Children(func() {
+									ui.Text(c, tag).FontSize(11).FontWeight(600).TextColor(pal.accent).SingleLine()
+								})
+							}
+							ui.Box(c).Grow(1)
+							ui.Icon(c, onOff(expanded, iconChevronDown, iconNext)).Size(14, 14).TextColor(pal.faint)
+						})
+					})
+					if hdr.Clicked() {
+						if a.upd.changelogOpen == nil {
+							a.upd.changelogOpen = map[string]bool{}
+						}
+						a.upd.changelogOpen[rel.Version] = !expanded
+					}
+					if expanded {
+						ui.Column(c).Gap(8).Padding(2, 16, 14, 16).Children(func() {
+							if rel.Intro != "" {
+								ui.Text(c, rel.Intro).FontSize(12.5).TextColor(pal.muted)
+							}
+							renderReleaseNoteItems(c, rel.Items)
+						})
+					}
+				}
+			})
+		}
 	}
 }

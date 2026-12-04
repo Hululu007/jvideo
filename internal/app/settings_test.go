@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -22,7 +23,7 @@ func TestSettings(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
-	if a.autoNext || a.dmOff || a.volume != 1 || a.speed != 1 || !a.upd.auto {
+	if a.autoNext || a.dmOff || a.dmHoverHold || a.volume != 1 || a.speed != 1 || !a.upd.auto {
 		t.Fatalf("defaults: %+v", a.current())
 	}
 	tt := newTester(a)
@@ -45,8 +46,15 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("显示弹幕") || tt.HasText("播完自动下一个") {
+	if !tt.HasText("显示弹幕") || !tt.HasText("悬停高亮弹幕") || tt.HasText("播完自动下一个") {
 		t.Fatalf("弹幕 page: %q", tt.Texts())
+	}
+	if err := tt.Click("悬停高亮弹幕开关"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.dmHoverHold {
+		t.Fatal("dmHoverHold not enabled from settings")
 	}
 	if err := tt.Click("播放"); err != nil {
 		t.Fatal(err)
@@ -70,12 +78,12 @@ func TestSettings(t *testing.T) {
 	a.setDanmakuStyle(danmakuStyle{Speed: 0.75, Size: 21, Weight: dmWeightNormal, Stroke: dmStrokeThick, Opacity: 0.75, Area: 0.75})
 	tt.Frame()
 	b, err := os.ReadFile(file)
-	if err != nil || !strings.Contains(string(b), `"autoNext": true`) || !strings.Contains(string(b), `"volume": 0.4`) || !strings.Contains(string(b), `"danmakuStroke": "thick"`) || !strings.Contains(string(b), `"danmakuWeight": 500`) || !strings.Contains(string(b), `"danmakuArea": 0.75`) {
+	if err != nil || !strings.Contains(string(b), `"autoNext": true`) || !strings.Contains(string(b), `"danmakuHoverHold": true`) || !strings.Contains(string(b), `"volume": 0.4`) || !strings.Contains(string(b), `"danmakuStroke": "thick"`) || !strings.Contains(string(b), `"danmakuWeight": 500`) || !strings.Contains(string(b), `"danmakuArea": 0.75`) {
 		t.Fatalf("written: %s, %v", b, err)
 	}
 	next := &app{}
 	next.loadSettings(file)
-	if !next.autoNext || next.volume != 0.4 || next.speed != 2 || next.dmOff {
+	if !next.autoNext || !next.dmHoverHold || next.volume != 0.4 || next.speed != 2 || next.dmOff {
 		t.Fatalf("read back: %+v", next.current())
 	}
 	if got := next.danmakuStyle(); got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeThick || got.Opacity != 0.75 || got.Area != 0.75 {
@@ -768,5 +776,122 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	}
 	if parseNeteaseStartPageRoot(reloaded.neteaseStartPage) != neteaseRootPlaylists {
 		t.Fatalf("netease start root = %v, want neteaseRootPlaylists", parseNeteaseStartPageRoot(reloaded.neteaseStartPage))
+	}
+}
+
+func TestThemeSettingInWindowGroup(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, settingsFile: file})
+	tt := newTester(a)
+	tt.Frame()
+
+	// Theme toggle is no longer in the top bar.
+	for _, removed := range []string{"切换浅色主题", "切换深色主题"} {
+		if _, ok := tt.Find(removed); ok {
+			t.Fatalf("top bar should not contain removed theme button %q", removed)
+		}
+	}
+
+	// Open 设置 → 播放 (where the 窗口 group lives) and switch 外观主题.
+	a.openSettings(settingsPlay)
+	tt.Frame()
+	if !tt.HasText("外观主题") {
+		t.Fatalf("window settings group missing 外观主题: %q", tt.Texts())
+	}
+
+	pick := func(option, wantTheme string, wantDark bool) {
+		t.Helper()
+		if err := tt.Click("外观主题选择"); err != nil {
+			t.Fatalf("open 外观主题选择: %v", err)
+		}
+		tt.Frame()
+		if err := tt.Click(option); err != nil {
+			t.Fatalf("choose %q: %v", option, err)
+		}
+		tt.Frame()
+		if a.themeFx.capturePending {
+			tt.Frame()
+		}
+		if a.theme != wantTheme {
+			t.Fatalf("after %q: a.theme = %q, want %q", option, a.theme, wantTheme)
+		}
+		if pal.dark != wantDark {
+			t.Fatalf("after %q: pal.dark = %v, want %v", option, pal.dark, wantDark)
+		}
+	}
+
+	pick("深色", "dark", true)
+	pick("浅色", "light", false)
+	pick("跟随系统", "", false)
+}
+
+func TestSettingsDebounceCoalescesRapidChangesAndFlushesOnForce(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	a.settingsDebounce = settingsSaveDebounce
+
+	t0 := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	// Simulate 30 rapid slider frames (every 16ms) — none should write to disk yet.
+	for i := 1; i <= 30; i++ {
+		a.setVolume(float64(i)/100.0, false)
+		delay := a.saveSettingsAt(t0.Add(time.Duration(i)*16*time.Millisecond), false)
+		if delay != settingsSaveDebounce {
+			t.Fatalf("frame %d: delay=%v, want %v", i, delay, settingsSaveDebounce)
+		}
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("expected no disk write during rapid slider drag, stat err=%v", err)
+	}
+
+	// Halfway through debounce window: still waiting, returning remaining time.
+	lastChange := t0.Add(30 * 16 * time.Millisecond)
+	if wait := a.saveSettingsAt(lastChange.Add(150*time.Millisecond), false); wait != settingsSaveDebounce-150*time.Millisecond {
+		t.Fatalf("mid-debounce wait = %v, want %v", wait, settingsSaveDebounce-150*time.Millisecond)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("expected no disk write before debounce elapses, stat err=%v", err)
+	}
+
+	// Once debounce elapses, one write flushes the latest value.
+	if wait := a.saveSettingsAt(lastChange.Add(settingsSaveDebounce), false); wait != 0 {
+		t.Fatalf("post-debounce wait = %v, want 0", wait)
+	}
+	reloaded := &app{}
+	reloaded.loadSettings(file)
+	if math.Abs(reloaded.volume-0.30) > 1e-9 {
+		t.Fatalf("reloaded volume = %v, want 0.30", reloaded.volume)
+	}
+
+	// Force save (e.g. app quit) flushes immediately without waiting for debounce.
+	a.setVolume(0.85, false)
+	if wait := a.saveSettingsAt(lastChange.Add(settingsSaveDebounce+10*time.Millisecond), false); wait != settingsSaveDebounce {
+		t.Fatalf("expected pending debounce, got %v", wait)
+	}
+	if wait := a.saveSettingsAt(lastChange.Add(settingsSaveDebounce+20*time.Millisecond), true); wait != 0 {
+		t.Fatalf("force save wait = %v, want 0", wait)
+	}
+	reloaded2 := &app{}
+	reloaded2.loadSettings(file)
+	if math.Abs(reloaded2.volume-0.85) > 1e-9 {
+		t.Fatalf("reloaded2 volume = %v, want 0.85", reloaded2.volume)
+	}
+}
+
+func TestSettingsFilePermissionsOwnerOnly(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "sub", "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	a.hgSignerToken = "secret-signer-token"
+	a.saveSettings()
+
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatalf("stat settings.json: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("settings.json mode = %#o, want 0600", perm)
+		}
 	}
 }

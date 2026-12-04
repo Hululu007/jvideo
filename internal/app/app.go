@@ -267,8 +267,9 @@ type app struct {
 	dySync    accountSync    // when Douyin's account and follows were last fetched (platform.go)
 	relations relationDialog // the 关注 / 粉丝 lists, opened from the counts (chrome.go)
 
-	picks, feed *page  // the roots: 精选's covers, 推荐's videos one by one
-	theme       string // "", "light", or "dark"; "" follows system appearance
+	picks, feed *page          // the roots: 精选's covers, 推荐's videos one by one
+	theme       string         // "", "light", or "dark"; "" follows system appearance
+	themeFx     themeTransition // radial circular reveal when toggling light/dark theme
 	startPage   string // Douyin startup page key ("" = 推荐)
 	winBg       string // the window's background color, as last set (view)
 	img         *images    // covers and avatars
@@ -324,6 +325,7 @@ type app struct {
 	dmOff          bool          // bullet comments hidden
 	dmStyle        danmakuStyle  // bullet-comment speed, font size, stroke, opacity
 	dmMergeOff     bool          // repeats each shown, rather than folded into one as 来了×12
+	dmHoverHold    bool          // hovering a bullet comment holds it still with a highlight pill
 	dmBlock        []string      // words whose bullet comments are not shown, kept on this computer
 	dmBlockText    string        // the blocked word being written in the settings
 	dmBlockBox     ui.Handle
@@ -347,6 +349,7 @@ type app struct {
 	portraitPrevBounds  mygo.Rectangle // main window bounds before entering portrait
 	portraitPrevMax     bool           // whether main window was maximized before entering portrait
 	portraitBounds      mygo.Rectangle // last user-positioned portrait bounds in this session
+	portraitSavedWork   mygo.Rectangle // display work area when portraitBounds was saved
 	portraitRestoring   bool           // waiting for restored bounds after leaving portrait
 	topLeftEnd  float32 // the top bar's left group's right edge, as laid out last (searchField)
 	topRightX   float32 // the top-right buttons' left edge, as laid out last
@@ -445,13 +448,18 @@ type app struct {
 	settingsFile string       // where the settings are kept, "" not to keep them
 	saved        settings     // as last written
 
-	settingsRetryAt time.Time
+	settingsRetryAt      time.Time
+	settingsDebounce     time.Duration
+	settingsDirtyAt      time.Time
+	settingsPending      settings
+	settingsPendingValid bool
 
 	hub    *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
 	hubUI  hubUIState // its 历史 / 全部来源搜索 panel
 	hubRev int        // counts what was recorded, so the panel reloads after one
 
 	mode          appMode
+	enabledModes  []appMode // empty means all four modes enabled (backward compatible default)
 	brandMenuOpen bool
 	hg            *hgApp
 	bili          *biliApp
@@ -481,9 +489,16 @@ type app struct {
 	hgSignerTokenFocused bool
 	settingsWasOpen      bool // as of the last frame, so the dialog knows it opened or closed
 	hgResetBusy          bool
-	hevc                 hevcFix                                        // the one-click HEVC Video Extension install, Windows only
-	installHEVCExt       func(context.Context, func(int)) (bool, error) // test hook; nil means media.InstallHEVC
+	hevc                 hevcFix                                             // the one-click HEVC Video Extension install, Windows only
+	installHEVCExt       func(context.Context, func(int)) (bool, error)      // test hook; nil means media.InstallHEVC
+	hasHEVCFn            func() bool                                         // test hook; nil means media.HasHEVCDecoder
+	hasWebView2Fn        func() bool                                         // test hook; nil means wv2.HasRuntime
+	installWebView2Mod   func(context.Context, func(string, float64)) error  // test hook; nil means installWebView2Fn
+	wv2ModInstalling     bool
+	wv2ModStatus         string
+	wv2ModErr            string
 	douyinStarted        bool
+	newDouyinClient      func() (*dy.Client, error) // lazy Douyin client constructor (dy.New in Run)
 	newHGService         func(hg.Config) (hg.Service, error) // test hook for lazy Hongguo service creation
 	newHGAccount         func(hg.Service) hgAccountAPI       // test hook for the Hongguo account service
 	openHGStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
@@ -502,11 +517,12 @@ type app struct {
 	pickDownloadDirFn    func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
 	openDownloadPathFn   func(path string, reveal bool) error            // test hook; nil uses mygo.Shell
 
-	web       web  // the app's Douyin page, which logs in and writes (web.go)
-	signedIn  bool // WebKit holds a login
-	loginOpen bool // Douyin's login shows over the window
-	loginGen  int  // counts the logins shown, each waited for once
-	login     login
+	web        web    // the app's Douyin page, which logs in and writes (web.go)
+	signedIn   bool   // WebKit holds a login
+	accountGen uint64 // bumped on login, logout, or session invalidation to fence stale loadAccount
+	loginOpen  bool   // Douyin's login shows over the window
+	loginGen   int    // counts the logins shown, each waited for once
+	login      login
 }
 
 // notes is the notifications, loaded a page at a time.
@@ -816,6 +832,7 @@ func (a *app) applyLoginRecheck(what string, st loginCheck) {
 		return
 	}
 	a.signedIn = false
+	a.accountGen++
 	a.openLogin()
 }
 
@@ -1074,18 +1091,24 @@ func (a *app) setPipMode(on, inactive bool) {
 	if a.win == nil { // a test's view
 		return
 	}
-	a.pip = mygo.NewWindow(mygo.WindowOptions{
+	pipWork := workAreaFor(a.win.Bounds())
+	pipRect := pipDefaultRect(pipWork, a.fitZoom())
+	opts := mygo.WindowOptions{
 		Title:           "Jvideo 小窗",
-		Width:           480,
-		Height:          270,
-		MinWidth:        240,
-		MinHeight:       135,
+		Width:           pipRect.Width,
+		Height:          pipRect.Height,
+		MinWidth:        pipMinW,
+		MinHeight:       pipMinH,
 		StateKey:        "pip",
 		Frameless:       true,
 		Hidden:          inactive,
 		BackgroundColor: "#000000",
 		Content:         ui.View(a.pipView),
-	})
+	}
+	if pipWork.Width > 0 && pipWork.Height > 0 {
+		opts.Position = &mygo.Point{X: pipRect.X, Y: pipRect.Y}
+	}
+	a.pip = mygo.NewWindow(opts)
 	a.pip.SetAlwaysOnTop(true)
 	a.pip.SetOpacity(1 - a.seeThrough)
 	if inactive {
@@ -1744,6 +1767,10 @@ func (a *app) escape() {
 		a.upd.dialogOpen = false
 		return
 	}
+	if a.upd.whatsNewOpen {
+		a.upd.whatsNewOpen = false
+		return
+	}
 	if a.settingsOpen {
 		a.settingsOpen = false
 		return
@@ -2270,6 +2297,7 @@ func (a *app) play(p *page, i int) {
 // loadAccount fetches the account logged in and all it follows, for the dock and 关注.
 // shortcut: loads every account followed at once; page it on scroll if lists of thousands matter.
 func (a *app) loadAccount() {
+	gen := a.accountGen
 	go func() {
 		me, err := a.c.Self()
 		var us []dy.User
@@ -2279,34 +2307,41 @@ func (a *app) loadAccount() {
 			us, err = allUsers(a.c.Following(me.ID))
 		}
 		a.post(func() {
-			a.setFollows(us, err)
-			a.me, a.unread = me, unread
-			if me.ID != "" {
-				a.resumeWatched(me.ID)
-			}
-			if a.later == nil {
-				a.later, a.laterBusy = map[string]bool{}, map[string]bool{}
-			}
-			for _, v := range later {
-				a.later[v.ID] = true
-			}
-			if me.ID != "" && a.mine == nil {
-				list := func(title string, from func() dy.Pager[dy.Video]) *page {
-					return &page{title: title, next: from(), grid: true, restart: from, covers: portraitCovers}
-				}
-				posts := list("作品", func() dy.Pager[dy.Video] { return a.c.MyPosts(me.ID) })
-				posts.authorID = me.ID
-				a.mine = map[string]*page{
-					"作品":   posts,
-					"喜欢":   list("喜欢", func() dy.Pager[dy.Video] { return a.c.Liked(me.ID) }),
-					"收藏":   list("收藏", a.c.Collected),
-					"观看历史": list("观看历史", a.c.History),
-					"稍后再看": list("稍后再看", a.c.WatchLater),
-				}
-				a.mineTab = "作品"
-			}
+			a.applyAccountLoad(gen, me, us, later, unread, err)
 		})
 	}()
+}
+
+func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.Video, unread int, err error) {
+	if !a.signedIn || gen != a.accountGen {
+		return
+	}
+	a.setFollows(us, err)
+	a.me, a.unread = me, unread
+	if me.ID != "" {
+		a.resumeWatched(me.ID)
+	}
+	if a.later == nil {
+		a.later, a.laterBusy = map[string]bool{}, map[string]bool{}
+	}
+	for _, v := range later {
+		a.later[v.ID] = true
+	}
+	if me.ID != "" && a.mine == nil {
+		list := func(title string, from func() dy.Pager[dy.Video]) *page {
+			return &page{title: title, next: from(), grid: true, restart: from, covers: portraitCovers}
+		}
+		posts := list("作品", func() dy.Pager[dy.Video] { return a.c.MyPosts(me.ID) })
+		posts.authorID = me.ID
+		a.mine = map[string]*page{
+			"作品":   posts,
+			"喜欢":   list("喜欢", func() dy.Pager[dy.Video] { return a.c.Liked(me.ID) }),
+			"收藏":   list("收藏", a.c.Collected),
+			"观看历史": list("观看历史", a.c.History),
+			"稍后再看": list("稍后再看", a.c.WatchLater),
+		}
+		a.mineTab = "作品"
+	}
 }
 
 // back closes the page on top and goes on with the one under it.
@@ -2993,7 +3028,12 @@ func (a *app) suggest() {
 			go func() {
 				ws, err := a.c.Suggest(q)
 				if err == nil {
-					a.post(func() { a.sugs, a.sugFor = ws, q })
+					a.post(func() {
+						if seq != a.sugSeq {
+							return
+						}
+						a.sugs, a.sugFor = ws, q
+					})
 				}
 			}()
 		})
@@ -3091,6 +3131,57 @@ func (a *app) selfCheck(dir string) {
 	os.Exit(0)
 }
 
+// ensureDouyin lazily creates the Douyin HTTP client, root pages, and write
+// hooks on first entry into Douyin mode or cross-platform search when Douyin is
+// enabled. When Douyin is disabled, Run skips dy.New entirely so no ByteDance
+// network requests happen at startup.
+func (a *app) ensureDouyin() error {
+	if a.c != nil || a.newDouyinClient == nil {
+		return nil
+	}
+	c, err := a.newDouyinClient()
+	if err != nil {
+		if len(a.pages) == 0 {
+			a.pages = []*page{{title: "推荐", done: true, msg: "抖音初始化失败：" + err.Error()}}
+		}
+		return err
+	}
+	a.attachDouyinClient(c)
+	return nil
+}
+
+func (a *app) attachDouyinClient(c *dy.Client) {
+	if c == nil {
+		return
+	}
+	a.c = c
+	if a.tabPages == nil {
+		a.tabPages = map[int]*page{}
+	}
+	a.feed = &page{title: "推荐", next: c.Feed}
+	a.picks = picksPage(c, "精选", 0)
+	a.tabPages[0] = a.picks
+	a.follow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
+	a.friends = &page{title: "朋友", next: c.FriendFeed(), grid: true, restart: c.FriendFeed}
+	a.live = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
+	a.drama = picksPage(c, "短剧", 300214) // 精选's 小剧场: Douyin's own 短剧 page comes rendered, with no list to read
+	a.setLiked, a.setSaved, a.likeComment = c.SetLiked, c.SetSaved, c.SetCommentLiked
+	a.setFollowed = c.SetFollowed
+	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
+	a.replies = c.Replies
+	a.sendShare = func(v dy.Video, name string) error { return c.ShareTo(v, name, false) }
+	a.setLater = c.SetWatchLater
+	a.sendWatched = c.Watched
+	a.sendDanmaku = func(id string, at time.Duration, text string) error {
+		if a.me.UID == "" {
+			return errors.New("账号还没载入")
+		}
+		return c.SendDanmaku(id, a.me.UID, at, text)
+	}
+	c.SetWeb(&a.web)
+	a.pages = []*page{a.initialPage()}
+}
+
 func (a *app) startDouyinServices() {
 	if a.douyinStarted || a.win == nil || a.c == nil {
 		return
@@ -3127,24 +3218,17 @@ func Run() error {
 			activeApp.showFromTray()
 		}
 	})
-	c, err := dy.New()
-	if err != nil {
-		return err
-	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return err
 	}
-	a := &app{c: c, dir: filepath.Join(cache, "Jvideo", "videos"), cacheDir: filepath.Join(cache, "Jvideo"),
-		feed: &page{title: "推荐", next: c.Feed}, tabPages: map[int]*page{}}
+	a := &app{
+		dir:             filepath.Join(cache, "Jvideo", "videos"),
+		cacheDir:        filepath.Join(cache, "Jvideo"),
+		tabPages:        map[int]*page{},
+		newDouyinClient: dy.New,
+	}
 	activeApp = a
-	a.picks = picksPage(c, "精选", 0)
-	a.tabPages[0] = a.picks
-	a.follow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
-	a.friends = &page{title: "朋友", next: c.FriendFeed(), grid: true, restart: c.FriendFeed}
-	a.live = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
-	a.drama = picksPage(c, "短剧", 300214) // 精选's 小剧场: Douyin's own 短剧 page comes rendered, with no list to read
-	a.pages = []*page{a.feed}
 	a.img = newImages(a.fetchImage, a.post)
 	a.img.cacheDir = a.coverCacheDir()
 	a.img.releasePixels = true
@@ -3152,24 +3236,15 @@ func Run() error {
 	a.photos.keep, a.photos.budget, a.photos.releasePixels = photoKeep, photoBudget, true
 	a.openMusic = openMusic
 	a.openLivePhoto = a.openLiveClip
-	a.setLiked, a.setSaved, a.likeComment = c.SetLiked, c.SetSaved, c.SetCommentLiked
-	a.setFollowed = c.SetFollowed
-	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
-	a.replies = c.Replies
-	a.sendShare = func(v dy.Video, name string) error { return c.ShareTo(v, name, false) }
-	a.setLater = c.SetWatchLater
-	a.sendWatched = c.Watched
-	a.sendDanmaku = func(id string, at time.Duration, text string) error {
-		if a.me.UID == "" {
-			return errors.New("账号还没载入")
-		}
-		return c.SendDanmaku(id, a.me.UID, at, text)
-	}
 	a.web.a = a
-	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	a.settingsDebounce = settingsSaveDebounce
+	if a.mode == modeDouyin {
+		if err := a.ensureDouyin(); err != nil {
+			return err
+		}
+	}
 	a.muteAtStart()
-	a.pages = []*page{a.initialPage()}
 	a.openHubLog()
 	os.RemoveAll(a.dir) // leftovers of a crashed run
 	if os.Getenv("DY_LIVE_WRITE") != "" {
