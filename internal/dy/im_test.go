@@ -101,7 +101,7 @@ func TestPlayURLQualities(t *testing.T) {
 		g("low_540_0", "dash", 1024, 576, 30),
 		g("adapt_low_540_0", "mp4", 1024, 576, 25),
 		func() gear { x := g("1080_1_1", "mp4", 1920, 1080, 20); x.H265 = 1; return x }(),
-	})
+	}, true)
 	if u != "https://x/aweme/v1/play/?lower_540_0mp4" {
 		t.Fatalf("智能 picked %s", u)
 	}
@@ -120,7 +120,7 @@ func TestPlayURLSupports4KAnd2K(t *testing.T) {
 	g := func(name, format string, h265, w, h int, size int64) gear {
 		return gear{Name: name, Format: format, H265: h265, Addr: addr{URLs: []string{"https://x/aweme/v1/play/?" + name + "_" + format}, W: w, H: h, Size: size}}
 	}
-	u, _, qs := playURL(addr{}, []gear{
+	gears := []gear{
 		g("ame_bvc1_adapt_lower_4_1", "mp4", 1, 4096, 2048, 624),
 		g("ame_bvc1_adapt_lowest_4_1", "mp4", 1, 4096, 2048, 418),
 		g("ame_bvc1_adapt_lowest_4_1", "dash", 1, 4096, 2048, 391),
@@ -128,20 +128,31 @@ func TestPlayURLSupports4KAnd2K(t *testing.T) {
 		g("normal_1080_0", "mp4", 0, 2160, 1080, 221),
 		g("normal_720_0", "mp4", 0, 1440, 720, 175),
 		g("lower_540_0", "mp4", 0, 1152, 576, 116),
-	})
-	if u != "https://x/aweme/v1/play/?lower_540_0_mp4" {
-		t.Fatalf("智能 picked %s", u)
 	}
-	want := []struct {
+	type quality struct {
 		name string
 		size int64
-	}{{"4K", 418}, {"2K", 266}, {"1080P", 221}, {"720P", 175}, {"540P", 116}}
-	if len(qs) != len(want) {
-		t.Fatalf("qualities %+v", qs)
 	}
-	for i, w := range want {
-		if qs[i].Name != w.name || qs[i].Size != w.size {
-			t.Fatalf("quality[%d] = %+v, want %+v", i, qs[i], w)
+	for _, tc := range []struct {
+		hevc bool
+		want []quality
+	}{
+		{true, []quality{{"4K", 418}, {"2K", 266}, {"1080P", 221}, {"720P", 175}, {"540P", 116}}},
+		// No HEVC decoder (Windows without the extension): 4K and 2K exist
+		// only as HEVC, so they are not offered at all (#127).
+		{false, []quality{{"1080P", 221}, {"720P", 175}, {"540P", 116}}},
+	} {
+		u, _, qs := playURL(addr{}, gears, tc.hevc)
+		if u != "https://x/aweme/v1/play/?lower_540_0_mp4" {
+			t.Fatalf("hevc=%v: 智能 picked %s", tc.hevc, u)
+		}
+		if len(qs) != len(tc.want) {
+			t.Fatalf("hevc=%v: qualities %+v", tc.hevc, qs)
+		}
+		for i, w := range tc.want {
+			if qs[i].Name != w.name || qs[i].Size != w.size {
+				t.Fatalf("hevc=%v: quality[%d] = %+v, want %+v", tc.hevc, i, qs[i], w)
+			}
 		}
 	}
 }

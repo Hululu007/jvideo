@@ -215,7 +215,8 @@ type SubtitleTrack struct {
 
 // Quality is a definition a video comes in: 4K, 2K, 1080P, 720P or 540P
 // with its sound. 1080P and below prefer H.264; 4K and 2K allow HEVC MP4
-// because Douyin only serves UHD gears in H.265.
+// because Douyin only serves UHD gears in H.265, and only on a machine that
+// decodes HEVC (#127).
 type Quality struct {
 	Name string
 	URL  string
@@ -950,13 +951,14 @@ func matchQualityClass(w, h int) (qualityClass, bool) {
 // selectable definitions (4K, 2K, 1080P, 720P, 540P). The top play_addr can
 // be 1080p and 100 MB+ for a long video, so 智能 picks the smallest H.264 mp4
 // of at least 540p; dash gears have no audio. 4K and 2K accept muxed H.265 mp4
-// when no H.264 gear exists for that resolution.
+// when no H.264 gear exists for that resolution and hevc says this machine
+// decodes it: without a decoder Windows fails it with 0xc00d5212 (#127).
 func playURL(top addr, gears []struct {
 	Name   string `json:"gear_name"`
 	H265   int    `json:"is_h265"`
 	Format string // "dash" for a picture without its sound
 	Addr   addr   `json:"play_addr"`
-}) (u string, best addr, qs []Quality) {
+}, hevc bool) (u string, best addr, qs []Quality) {
 	find := func(a addr) string {
 		for _, u := range a.URLs {
 			if strings.Contains(u, "aweme/v1/play") {
@@ -993,7 +995,7 @@ func playURL(top addr, gears []struct {
 			if have, exists := h264ByClass[cl.name]; !exists || smaller(g.Addr, have) {
 				h264ByClass[cl.name] = g.Addr
 			}
-		} else if cl.allowH265 && g.Format == "mp4" {
+		} else if hevc && cl.allowH265 && g.Format == "mp4" {
 			if have, exists := h265ByClass[cl.name]; !exists || smaller(g.Addr, have) {
 				h265ByClass[cl.name] = g.Addr
 			}
@@ -1150,7 +1152,7 @@ func videos(list []aweme) []Video {
 			out = append(out, v)
 			continue
 		}
-		play, pa, qs := playURL(a.Video.PlayAddr, a.Video.Gears)
+		play, pa, qs := playURL(a.Video.PlayAddr, a.Video.Gears, media.SupportsHEVCHardware())
 		if play == "" {
 			continue
 		}
