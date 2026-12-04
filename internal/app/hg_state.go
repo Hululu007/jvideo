@@ -566,7 +566,7 @@ func (a *app) hgSelectDiscoverChannel(ch string) {
 }
 
 func (a *app) hgPrefetchDiscoverCovers(h *hgApp, channel string) {
-	if h == nil || h.img == nil {
+	if a.mode != modeHongguo || h == nil || h.img == nil {
 		return
 	}
 	l := h.discoverList(channel)

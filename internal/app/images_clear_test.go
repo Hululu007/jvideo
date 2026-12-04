@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"image"
 	"image/png"
@@ -9,6 +10,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/hg"
 )
 
 func testSizedPNG(t *testing.T, w, h int) []byte {
@@ -196,5 +198,38 @@ func TestClearInactiveAlbumPhotosOnLeave(t *testing.T) {
 	a.sync()
 	if len(a.photos.m) != 0 || a.photos.bytes != 0 {
 		t.Fatalf("a.photos not cleared on grid page: len=%d bytes=%d", len(a.photos.m), a.photos.bytes)
+	}
+}
+
+func TestHGDiscoverAfterSwitchToBili(t *testing.T) {
+	returned := hg.Series{ID: "new", CoverURL: "https://hg.test/new.png"}
+	release := make(chan struct{})
+	h := &hgApp{
+		svc: &stubHGService{
+			discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
+				<-release
+				return hg.Page[hg.Series]{Items: []hg.Series{returned}, Cursor: "next", HasMore: true}, nil
+			},
+		},
+	}
+	a := &app{
+		mode:           modeHongguo,
+		hg:             h,
+		posted:         make(chan func(), 16),
+		newBiliService: func(bili.Config) bili.Service { return nil },
+	}
+	h.img = newImages(func(string) ([]byte, error) { return nil, errors.New("unexpected cover fetch") }, a.post)
+
+	a.hgLoadDiscover("真人剧", false)
+	a.switchMode(modeBili)
+	close(release)
+	(<-a.posted)()
+
+	l := h.discoverList("真人剧")
+	if a.mode != modeBili || !l.loaded || l.loading || len(l.items) != 1 || l.items[0].ID != returned.ID || l.cursor != "next" || !l.hasMore {
+		t.Fatalf("mode=%v, Hongguo Discover=%+v, want Bilibili with the returned Hongguo page retained", a.mode, l)
+	}
+	if len(h.img.m) != 0 {
+		t.Fatalf("late Hongguo Discover started %d cover loads in Bilibili", len(h.img.m))
 	}
 }
