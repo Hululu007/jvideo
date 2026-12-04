@@ -695,11 +695,25 @@ func (a *app) collect(s *slot) {
 	a.write(s, &s.saving, &s.v.Saved, &s.v.Collects, func(id string, on bool) error { return save(id, kind, on) }, "收藏")
 }
 
-// followStatus returns the latest known follow status (0, 1, or 2) for secUID.
-func (a *app) followStatus(secUID string, fallback int) int {
+func (a *app) douyinFollowingUser(secUID string) dy.User {
 	if secUID != "" {
-		if st, ok := a.followState[secUID]; ok {
-			return st
+		for _, u := range a.follows {
+			if u.ID == secUID {
+				return u
+			}
+		}
+	}
+	return dy.User{}
+}
+
+// followStatus also uses membership in 关注 when an entry carries no positive relation.
+func (a *app) followStatus(secUID string, fallback int) int {
+	if st, ok := a.followState[secUID]; ok {
+		return st
+	}
+	if fallback == 0 {
+		if u := a.douyinFollowingUser(secUID); u.ID != "" {
+			return max(1, u.FollowStatus)
 		}
 	}
 	return fallback
@@ -722,8 +736,11 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 	if send == nil {
 		return
 	}
-	prev := a.followStatus(secUID, fallback)
-	want := prev == 0
+	prev, hadOverride := a.followState[secUID]
+	want := a.followStatus(secUID, fallback) == 0
+	if uid == "" {
+		uid = a.douyinFollowingUser(secUID).UID
+	}
 	optimistic := 0
 	step := -1
 	if want {
@@ -751,7 +768,11 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 		a.post(func() {
 			delete(a.followBusy, secUID)
 			if err != nil {
-				a.followState[secUID] = prev
+				if hadOverride {
+					a.followState[secUID] = prev
+				} else {
+					delete(a.followState, secUID)
+				}
 				a.adjustProfileFollowers(secUID, -step)
 				a.toast = onOff(want, "关注", "取消关注") + "没成功：" + err.Error()
 				if errors.Is(err, dy.ErrNeedLogin) {

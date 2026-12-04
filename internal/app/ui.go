@@ -450,7 +450,13 @@ func (a *app) followsRow(c *ui.Context) {
 		ui.Text(c, a.followMsg).FontSize(12).TextColor(pal.faint).Margin(4, 24, 8, 24)
 		return
 	}
-	a.usersRow(c.Key("follows"), a.follows)
+	var us []dy.User
+	for _, u := range a.follows {
+		if st, changed := a.followState[u.ID]; !changed || st > 0 || a.followBusy[u.ID] {
+			us = append(us, u)
+		}
+	}
+	a.usersRow(c.Key("follows"), us)
 }
 
 // usersRow is accounts in a row, each a picture over its name, which opens
@@ -3355,10 +3361,14 @@ func (a *app) worksHead(c *ui.Context, sh *sheet, u *dy.User) {
 		if v.AuthorID == "" || v.AuthorID == a.me.ID {
 			return
 		}
-		followed := a.followStatus(v.AuthorID, v.AuthorFollow) > 0
-		if followPill(c, "works-follow", onOff(followed, "已关注", "关注"), followed, a.followBusy[v.AuthorID]) {
-			a.toggleFollow(v.AuthorID, v.AuthorUID, v.Author, v.AuthorFollow)
+		uid, status := v.AuthorUID, v.AuthorFollow
+		if u != nil && u.ID == v.AuthorID {
+			if uid == "" {
+				uid = u.UID
+			}
+			status = max(status, u.FollowStatus)
 		}
+		a.followPill(c, v.AuthorID, uid, v.Author, status)
 	})
 }
 
