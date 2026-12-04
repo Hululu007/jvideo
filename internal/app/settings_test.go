@@ -22,7 +22,7 @@ func TestSettings(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)
-	if a.autoNext || a.dmOff || a.volume != 1 || a.speed != 1 || !a.upd.auto {
+	if a.autoNext || a.dmOff || a.dmHoverHold || a.volume != 1 || a.speed != 1 || !a.upd.auto {
 		t.Fatalf("defaults: %+v", a.current())
 	}
 	tt := newTester(a)
@@ -45,8 +45,15 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("显示弹幕") || tt.HasText("播完自动下一个") {
+	if !tt.HasText("显示弹幕") || !tt.HasText("悬停高亮弹幕") || tt.HasText("播完自动下一个") {
 		t.Fatalf("弹幕 page: %q", tt.Texts())
+	}
+	if err := tt.Click("悬停高亮弹幕开关"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.dmHoverHold {
+		t.Fatal("dmHoverHold not enabled from settings")
 	}
 	if err := tt.Click("播放"); err != nil {
 		t.Fatal(err)
@@ -70,12 +77,12 @@ func TestSettings(t *testing.T) {
 	a.setDanmakuStyle(danmakuStyle{Speed: 0.75, Size: 21, Weight: dmWeightNormal, Stroke: dmStrokeThick, Opacity: 0.75, Area: 0.75})
 	tt.Frame()
 	b, err := os.ReadFile(file)
-	if err != nil || !strings.Contains(string(b), `"autoNext": true`) || !strings.Contains(string(b), `"volume": 0.4`) || !strings.Contains(string(b), `"danmakuStroke": "thick"`) || !strings.Contains(string(b), `"danmakuWeight": 500`) || !strings.Contains(string(b), `"danmakuArea": 0.75`) {
+	if err != nil || !strings.Contains(string(b), `"autoNext": true`) || !strings.Contains(string(b), `"danmakuHoverHold": true`) || !strings.Contains(string(b), `"volume": 0.4`) || !strings.Contains(string(b), `"danmakuStroke": "thick"`) || !strings.Contains(string(b), `"danmakuWeight": 500`) || !strings.Contains(string(b), `"danmakuArea": 0.75`) {
 		t.Fatalf("written: %s, %v", b, err)
 	}
 	next := &app{}
 	next.loadSettings(file)
-	if !next.autoNext || next.volume != 0.4 || next.speed != 2 || next.dmOff {
+	if !next.autoNext || !next.dmHoverHold || next.volume != 0.4 || next.speed != 2 || next.dmOff {
 		t.Fatalf("read back: %+v", next.current())
 	}
 	if got := next.danmakuStyle(); got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeThick || got.Opacity != 0.75 || got.Area != 0.75 {

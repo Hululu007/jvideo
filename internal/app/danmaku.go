@@ -639,6 +639,9 @@ func flyDanmakuIn[D any](a *app, f *dmField, list []D, key func(D) dy.Danmaku, a
 			out[i].n = g.n
 		}
 	}
+	if !a.dmHoverHold {
+		pt = dmPointer{}
+	}
 	return f.holdUnder(a, out, pt, at, w, flightDur, lanes, laneH), next
 }
 
@@ -1031,7 +1034,9 @@ func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h
 		var pt dmPointer
 		if moving {
 			late = time.Since(p.Now())
-			pt.x, pt.y, pt.over = canvas.PointerPosition()
+			if a.dmHoverHold {
+				pt.x, pt.y, pt.over = canvas.PointerPosition()
+			}
 		}
 		flying, next := fly(r.W, r.H, late, pt)
 		for _, f := range flying {
@@ -1150,6 +1155,12 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 				if dmToggle(c, key+"-block", block, "管理屏蔽词", len(a.dmBlock) > 0).Clicked() {
 					*open = false
 					a.openSettings(settingsDanmaku)
+				}
+			})
+			ui.Row(c.Key(key + "-interact")).Gap(6).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, "交互").FontSize(11.5).FontWeight(600).TextColor(vid.muted).Grow(1)
+				if dmToggle(c, key+"-hover", "悬停高亮", "悬停高亮弹幕", a.dmHoverHold).Clicked() {
+					a.dmHoverHold = !a.dmHoverHold
 				}
 			})
 		})

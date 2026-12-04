@@ -33,8 +33,9 @@ type settings struct {
 	DanmakuStroke  string   `json:"danmakuStroke,omitempty"`
 	DanmakuOpacity float32  `json:"danmakuOpacity,omitempty"`
 	DanmakuArea    float32  `json:"danmakuArea,omitempty"`
-	DanmakuMerge   *bool    `json:"danmakuMerge,omitempty"` // nil or true folds repeats into one, as 来了×12
-	DanmakuBlock   []string `json:"danmakuBlock,omitempty"` // words whose bullet comments are not shown
+	DanmakuMerge     *bool    `json:"danmakuMerge,omitempty"`     // nil or true folds repeats into one, as 来了×12
+	DanmakuHoverHold bool     `json:"danmakuHoverHold,omitempty"` // hovering a bullet comment holds it still with a highlight pill
+	DanmakuBlock     []string `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
 	Quality        string   `json:"quality"`                // "" or 智能 for Douyin's pick
 	LiveQuality    string   `json:"liveQuality,omitempty"`  // "" or 智能 for live default
 	Volume         float64  `json:"volume"`
@@ -104,6 +105,7 @@ func (s settings) equal(other settings) bool {
 		s.DanmakuOpacity == other.DanmakuOpacity &&
 		s.DanmakuArea == other.DanmakuArea &&
 		eqBoolPtr(s.DanmakuMerge, other.DanmakuMerge, true) &&
+		s.DanmakuHoverHold == other.DanmakuHoverHold &&
 		slices.Equal(s.DanmakuBlock, other.DanmakuBlock) &&
 		s.Quality == other.Quality &&
 		s.LiveQuality == other.LiveQuality &&
@@ -183,6 +185,7 @@ func (a *app) loadSettings(file string) {
 		Area:    s.DanmakuArea,
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
+	a.dmHoverHold = s.DanmakuHoverHold
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.theme = s.Theme
 	a.startPage = parseStartPage(s.StartPage)
@@ -257,6 +260,7 @@ func (a *app) current() settings {
 		DanmakuOpacity:   dm.Opacity,
 		DanmakuArea:      dm.Area,
 		DanmakuMerge:     dmMerge,
+		DanmakuHoverHold: a.dmHoverHold,
 		DanmakuBlock:     a.dmBlock,
 		Quality:          a.quality,
 		LiveQuality:      a.liveQuality,
@@ -1021,10 +1025,16 @@ func (a *app) settingsBody(c *ui.Context) {
 		}
 	case settingsDanmaku:
 		on := !a.dmOff
+		hoverHold := a.dmHoverHold
 		group("", func() {
 			row("显示弹幕", "", func() {
 				if ui.Switch(c.Key("danmaku"), &on).Label("显示弹幕开关").Changed() {
 					a.dmOff = !on
+				}
+			})
+			row("悬停高亮弹幕", "鼠标移到弹幕上时原地停住并高亮显示；默认关闭以避免与点击暂停冲突", func() {
+				if ui.Switch(c.Key("dmHoverHold"), &hoverHold).Label("悬停高亮弹幕开关").Changed() {
+					a.dmHoverHold = hoverHold
 				}
 			})
 		})
