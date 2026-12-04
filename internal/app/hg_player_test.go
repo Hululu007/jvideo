@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -1481,6 +1482,13 @@ func TestHGInvalidMediaTypeTriesNextRendition(t *testing.T) {
 				}}, nil
 			}}
 			a, tt, opened, mu := newHGPlayerTestEnv(t, svc, time.Minute)
+			open := a.openHGStream
+			a.openHGStream = func(ctx context.Context, u string, opts media.StreamOptions, native bool) (players, error) {
+				if opts.SourceReader {
+					return players{}, errors.New("Source Reader also rejected the format")
+				}
+				return open(ctx, u, opts, native)
+			}
 			a.switchMode(modeHongguo)
 			a.hgOpenPlayer(hg.Series{ID: "s", Title: "测试剧"}, []hg.Episode{{ID: "ep", Index: 1}}, 0)
 			waitUntil(t, a, tt, "first rendition", func() bool { return a.hg.player.pl.vp != nil })
@@ -1496,9 +1504,71 @@ func TestHGInvalidMediaTypeTriesNextRendition(t *testing.T) {
 			mu.Unlock()
 			a.hg.player.pl.vp.(*fakeHGVideoPlayer).setErr(failure)
 			tt.Frame()
-			tt.Frame()
+			waitUntil(t, a, tt, "HEVC guidance after exhausting renditions", func() bool { return !a.hg.player.loading && tt.HasText("HEVC") })
 			if resolves.Load() != 1 || !tt.HasText("HEVC") || len(a.hg.player.pb.Streams) != 2 {
 				t.Fatalf("exhausted renditions: resolves %d, menu %d, UI %v", resolves.Load(), len(a.hg.player.pb.Streams), tt.Texts())
+			}
+		})
+	}
+}
+
+func TestHGPlayerFallsBackToSourceReaderOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Source Reader is a Windows playback path")
+	}
+	for _, tc := range []struct {
+		name, code string
+		late       bool
+	}{
+		{"during open", "0xc00d5212", false},
+		{"while resuming saved progress", "0xc00d36b4", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const source = "https://cdn.example/hevc.mp4"
+			svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+				return hg.Playback{EpisodeID: id, Duration: time.Minute, Streams: []hg.Stream{{
+					Definition: "1080p", Codec: "bytevc1", URL: source,
+				}}}, nil
+			}}
+			a, tt, opened, mu := newHGPlayerTestEnv(t, svc, time.Minute)
+			failure := errors.New("video: Media Foundation could not play the video (error 4, " + tc.code + ")")
+			open := a.openHGStream
+			a.openHGStream = func(ctx context.Context, u string, opts media.StreamOptions, native bool) (players, error) {
+				pl, err := open(ctx, u, opts, native)
+				if !tc.late && !opts.SourceReader {
+					pl.close()
+					return players{}, failure
+				}
+				return pl, err
+			}
+			a.switchMode(modeHongguo)
+			a.hgOpenPlayer(hg.Series{ID: "s", Title: "测试剧"}, []hg.Episode{{ID: "ep", Index: 1}}, 0)
+			var wantPos time.Duration
+			if tc.late {
+				waitUntil(t, a, tt, "Media Engine opened", func() bool { return a.hg.player.pl.vp != nil })
+				first := a.hg.player.pl.vp.(*fakeHGVideoPlayer)
+				wantPos = 25 * time.Second
+				a.hg.player.seekMedia(wantPos)
+				first.mu.Lock()
+				first.pos, first.seeking = 0, true
+				first.mu.Unlock()
+				first.setErr(failure)
+				tt.Frame()
+			}
+			waitUntil(t, a, tt, "episode playing with Source Reader", func() bool {
+				p, ok := a.hg.player.pl.vp.(*fakeHGVideoPlayer)
+				return ok && p.opts.SourceReader && p.Playing()
+			})
+			mu.Lock()
+			defer mu.Unlock()
+			if len(*opened) != 2 || (*opened)[0].url != source || (*opened)[1].url != source {
+				t.Fatalf("expected one retry on the same stream: %v", *opened)
+			}
+			if pos := (*opened)[1].player.Position(); pos != wantPos {
+				t.Fatalf("fallback position = %v, want %v", pos, wantPos)
+			}
+			if calls := svc.resolveCount("ep"); calls != 1 {
+				t.Fatalf("ResolvePlayback called %d times, want 1", calls)
 			}
 		})
 	}
@@ -1525,6 +1595,13 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	}
 
 	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	open := a.openHGStream
+	a.openHGStream = func(ctx context.Context, u string, opts media.StreamOptions, native bool) (players, error) {
+		if opts.SourceReader {
+			return players{}, errors.New("Source Reader also rejected the format")
+		}
+		return open(ctx, u, opts, native)
+	}
 	a.switchMode(modeHongguo)
 	tt.Frame()
 
@@ -1575,7 +1652,7 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 		t.Fatalf("expected error banner mentioning HEVC/network guidance, got texts=%q", tt.Texts())
 	}
 
-	// Codec-unsupported error (missing Windows HEVC extension) must show guidance immediately without auto-retrying.
+	// Show codec guidance after the compatibility decoder also fails.
 	a.hgRetryPlayback()
 	tt.Frame()
 	waitUntil(t, a, tt, "manual retry ready", func() bool {
@@ -1590,7 +1667,7 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	mu.Unlock()
 	vp3.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00d5212)"))
 	tt.Frame()
-	tt.Frame()
+	waitUntil(t, a, tt, "HEVC extension guidance", func() bool { return !a.hg.player.loading && tt.HasText("HEVC 视频扩展") })
 	if resolves.Load() != beforeCodec {
 		t.Fatalf("codec error should not trigger auto-retry: resolves %d -> %d", beforeCodec, resolves.Load())
 	}
@@ -1622,12 +1699,20 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	mu.Unlock()
 	vp4.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00d36b4)"))
 	tt.Frame()
-	tt.Frame()
+	waitUntil(t, a, tt, "installed extension diagnostic", func() bool { return !a.hg.player.loading && tt.HasText("错误码 0xc00d36b4") })
 	if !tt.HasText("错误码 0xc00d36b4") || !tt.HasText("收集日志") {
 		t.Fatalf("installed banner lacks the error code: %q", tt.Texts())
 	}
 
 	// An extension Windows refuses as unlicensed (#84): 一键修复 replaces it.
+	if runtime.GOOS == "windows" {
+		if !tt.HasText("诊断信息") {
+			t.Fatal("diagnostics missing after both decoders failed")
+		}
+		a.hgRetryPlayback()
+		waitUntil(t, a, tt, "manual retry before licensing failure", func() bool { return a.hg.player.pl.vp != nil && !a.hg.player.loading })
+		vp4 = a.hg.player.pl.vp.(*fakeHGVideoPlayer)
+	}
 	vp4.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00db3b3)"))
 	tt.Frame()
 	tt.Frame()
