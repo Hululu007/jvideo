@@ -245,7 +245,7 @@ func (a *app) updatePill(c *ui.Context) {
 	}
 	u := &a.upd
 	w, _ := c.Size()
-	compact := w > 0 && w < 1080
+	compact := w > 0 && w < 1200
 	text := "新版本 v" + u.found.Version
 	if compact {
 		text = "新版本"
