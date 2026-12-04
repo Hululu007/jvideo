@@ -32,9 +32,8 @@ const (
 	signatureAssetName = "SHA256SUMS.txt.sig"
 	// defaultUpdatePublicKey 是用于验证应用内更新 SHA256SUMS.txt.sig 的内置 Ed25519 公钥
 	// （32 字节公钥的标准 Base64 编码）。
-	// 占位值：正式发版前维护者需运行 `go run ./cmd/sign-update -genkey` 生成密钥对，
-	// 将私钥配置为仓库 Secret `UPDATE_SIGNING_KEY`，并用生成的公钥替换此常量。
-	defaultUpdatePublicKey = "PLACEHOLDER_REPLACE_WITH_ED25519_PUBLIC_KEY_BASE64"
+	// 对应私钥存于仓库 Secret `UPDATE_SIGNING_KEY`，备份在 1Password「Jvideo 更新签名密钥」。
+	defaultUpdatePublicKey = "QE57ocltt+c941iv6SYHp0HSxdBaNF07kP9M6nfzFyE="
 
 	updateTempPrefix   = "jvideo-update-"
 	maxUpdateFeedBytes = 1 << 20   // 1 MiB
