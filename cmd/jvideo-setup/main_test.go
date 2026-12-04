@@ -2,10 +2,13 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"image/png"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -102,8 +105,8 @@ func waitScreen(t *testing.T, s *setupApp, tt *ui.Tester, want setupScreen) {
 }
 
 func TestParseCLIArgs(t *testing.T) {
-	c := parseCLIArgs(`C:\Temp\jvideo-setup-0.1.0-amd64.exe`, []string{"/S", "--launch", `/D=D:\Apps\Jvideo`})
-	if !c.silent || !c.launch || c.uninstall || c.dir != `D:\Apps\Jvideo` {
+	c := parseCLIArgs(`C:\Temp\jvideo-setup-0.1.0-amd64.exe`, []string{"/S", "--launch", `/D=D:\Apps\Jvideo`, "--modes=bili,netease"})
+	if !c.silent || !c.launch || c.uninstall || c.dir != `D:\Apps\Jvideo` || !slices.Equal(c.modes, []string{"bilibili", "netease"}) {
 		t.Fatalf("unexpected cli: %+v", c)
 	}
 	u := parseCLIArgs(`C:\Users\me\AppData\Local\Programs\Jvideo\Uninstall.exe`, nil)
@@ -149,6 +152,7 @@ func TestInstallerUIChineseCustomOptionsAndContextMenu(t *testing.T) {
 		running:    true,
 	}
 	s := newSetupApp(cliArgs{}, bundle, plat)
+	s.settingsPath = filepath.Join(t.TempDir(), "settings.json")
 	s.dark = true
 	s.themePicked = true
 	var quitCalled bool
@@ -246,6 +250,7 @@ func TestInstallerUIContentNotObscuredByBackdrop(t *testing.T) {
 			dest := filepath.Join(t.TempDir(), "Jvideo")
 			plat := &stubPlatform{defaultDir: dest, freeSpace: 64 << 30}
 			s := newSetupApp(cliArgs{}, bundle, plat)
+			s.settingsPath = filepath.Join(t.TempDir(), "settings.json")
 			s.dark = tc.dark
 			s.themePicked = true
 			s.screen = tc.screen
@@ -287,6 +292,7 @@ func TestInstallerUIProgressAndCelebrationAnimations(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "Jvideo")
 	plat := &stubPlatform{defaultDir: dest, freeSpace: 64 << 30}
 	s := newSetupApp(cliArgs{}, bundle, plat)
+	s.settingsPath = filepath.Join(t.TempDir(), "settings.json")
 	s.dark = false
 	s.themePicked = true
 	s.screen = screenInstalling
@@ -294,7 +300,7 @@ func TestInstallerUIProgressAndCelebrationAnimations(t *testing.T) {
 
 	tt := ui.NewTester(s.view, winWidth, winHeight)
 	tt.Advance(300 * time.Millisecond)
-	if !tt.HasText("检查运行环境") || !tt.HasText("解压应用文件") || !tt.HasText("快捷方式与注册") || !tt.HasText("52%") {
+	if !tt.HasText("解压应用文件") || !tt.HasText("快捷方式与配置") || !tt.HasText("安装所需组件") || !tt.HasText("52%") {
 		t.Fatalf("missing progress milestone texts: %q", tt.Texts())
 	}
 
@@ -333,4 +339,152 @@ func TestInstallerLogoMatchesJvideoBrand(t *testing.T) {
 	if a>>8 < 200 || r>>8 < 180 || g>>8 > 120 || bl>>8 > 100 {
 		t.Fatalf("center pixel (%d,%d,%d,%d) does not match Jvideo red play triangle", r>>8, g>>8, bl>>8, a>>8)
 	}
+}
+
+func TestInstallerFeatureSelectionUIAndPersistence(t *testing.T) {
+	bundle := makeTestBundle(t)
+	tmp := t.TempDir()
+	dest := filepath.Join(tmp, "Jvideo")
+	settingsPath := filepath.Join(tmp, "settings.json")
+	plat := &stubPlatform{defaultDir: dest, freeSpace: 64 << 30}
+
+	s := newSetupApp(cliArgs{}, bundle, plat)
+	s.settingsPath = settingsPath
+	s.dark = true
+	s.themePicked = true
+
+	tt := ui.NewTester(s.view, winWidth, winHeight)
+	if !tt.HasText("选择要安装的功能") || !tt.HasText("已选 4/4 项 · 后续可随时增减") {
+		t.Fatalf("missing feature picker header: %q", tt.Texts())
+	}
+
+	// Uncheck Douyin, Hongguo, and NetEase -> only Bilibili remains.
+	for _, label := range []string{"抖音", "红果短剧", "网易云音乐"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %s: %v", label, err)
+		}
+		tt.Frame()
+	}
+	if !slices.Equal(s.selectedFeatures(), []string{installer.FeatureBili}) {
+		t.Fatalf("selectedFeatures = %v, want [bilibili]", s.selectedFeatures())
+	}
+
+	// Attempting to uncheck the last remaining feature keeps it checked and shows warning hint.
+	if err := tt.Click("哔哩哔哩"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !slices.Equal(s.selectedFeatures(), []string{installer.FeatureBili}) || !tt.HasText("至少保留 1 个功能") {
+		t.Fatalf("expected last feature guard, selected=%v texts=%q", s.selectedFeatures(), tt.Texts())
+	}
+
+	// Add NetEase back, then run install.
+	if err := tt.Click("网易云音乐"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("立即安装"); err != nil {
+		t.Fatal(err)
+	}
+	waitScreen(t, s, tt, screenInstallDone)
+
+	if !tt.HasText("已启用 哔哩哔哩与网易云音乐。后续可在应用内「设置 → 功能模块」随时新增或调整。") {
+		t.Fatalf("install done screen did not summarize chosen features: %q", tt.Texts())
+	}
+	saved, ok := installer.ReadEnabledModes(settingsPath)
+	if !ok || !slices.Equal(saved, []string{installer.FeatureBili, installer.FeatureNetease}) {
+		t.Fatalf("persisted enabledModes = %v (ok=%v), want [bilibili netease]", saved, ok)
+	}
+}
+
+type resourceStubPlatform struct {
+	stubPlatform
+	mu        sync.Mutex
+	installed map[string]bool
+	failNext  map[string]error
+}
+
+func (p *resourceStubPlatform) CheckResource(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.installed[id]
+}
+
+func (p *resourceStubPlatform) EnsureResource(_ context.Context, id string, _ func(string)) (bool, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.installed[id] {
+		return true, nil
+	}
+	if err := p.failNext[id]; err != nil {
+		delete(p.failNext, id)
+		return false, err
+	}
+	if p.installed == nil {
+		p.installed = map[string]bool{}
+	}
+	p.installed[id] = true
+	return false, nil
+}
+
+func TestInstallerResourcePreflightAndRetryUI(t *testing.T) {
+	bundle := makeTestBundle(t)
+	tmp := t.TempDir()
+	dest := filepath.Join(tmp, "Jvideo")
+	settingsPath := filepath.Join(tmp, "settings.json")
+	plat := &resourceStubPlatform{
+		stubPlatform: stubPlatform{defaultDir: dest, freeSpace: 64 << 30},
+		installed:    map[string]bool{},
+		failNext:     map[string]error{installer.ResourceHEVC: errors.New("连接微软服务器超时")},
+	}
+
+	s := newSetupApp(cliArgs{}, bundle, plat)
+	s.settingsPath = settingsPath
+	s.dark = true
+	s.themePicked = true
+
+	tt := ui.NewTester(s.view, winWidth, winHeight)
+	if !tt.HasText("所需运行组件") || !tt.HasText("缺少 2 项 · 安装时将自动下载并安装") || !tt.HasText("WebView2 运行时") || !tt.HasText("HEVC 视频扩展") {
+		t.Fatalf("preflight did not show missing WebView2 + HEVC: %q", tt.Texts())
+	}
+
+	// Keep only NetEase -> preflight should show zero extra system components required.
+	for _, label := range []string{"抖音", "红果短剧", "哔哩哔哩"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+	}
+	if !tt.HasText("当前所选功能无需额外系统组件，可直接轻量安装使用") {
+		t.Fatalf("NetEase-only preflight mismatch: %q", tt.Texts())
+	}
+
+	// Re-select Hongguo -> requires HEVC; install fails HEVC once, then retry succeeds.
+	if err := tt.Click("红果短剧"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("缺少 1 项 · 安装时将自动下载并安装") || !tt.HasText("HEVC 视频扩展") {
+		t.Fatalf("Hongguo preflight should show missing HEVC: %q", tt.Texts())
+	}
+	if err := tt.Click("立即安装"); err != nil {
+		t.Fatal(err)
+	}
+	waitScreen(t, s, tt, screenInstallDone)
+
+	if !tt.HasText("重试安装组件") || !tt.HasText("· HEVC 视频扩展：连接微软服务器超时") {
+		t.Fatalf("done screen should report HEVC install failure and offer retry: %q", tt.Texts())
+	}
+	if err := tt.Click("重试安装组件"); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		tt.Frame()
+		if tt.HasText("所需运行组件已全部就绪：HEVC 视频扩展") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("retry did not transition to ready state: %q", tt.Texts())
 }

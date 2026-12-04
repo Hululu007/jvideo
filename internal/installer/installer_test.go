@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -545,5 +547,224 @@ func TestInstallRotatesVersionedIconAndRefreshesShell(t *testing.T) {
 	}
 	if len(plat.refreshedPaths) == 0 {
 		t.Fatalf("expected RefreshShellIcons on upgrade")
+	}
+}
+
+type webView2TrackingPlatform struct {
+	fakePlatform
+	wv2Calls int
+}
+
+func (p *webView2TrackingPlatform) EnsureWebView2Runtime(_ context.Context, _ func(string)) error {
+	p.wv2Calls++
+	return nil
+}
+
+func TestFeatureSelectionPersistenceAndWebView2Gating(t *testing.T) {
+	tmp := t.TempDir()
+	stage := filepath.Join(tmp, "stage")
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, ExeName), []byte("exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload, meta, err := PackPayload(stage, Metadata{Version: "0.2.3", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(tmp, "stub.exe")
+	if err := os.WriteFile(stub, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setupPath := filepath.Join(tmp, "setup.exe")
+	if err := AppendBundle(stub, setupPath, payload, meta); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := OpenBundle(setupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	settingsPath := filepath.Join(tmp, "config", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-populate unrelated settings that must be preserved.
+	if err := os.WriteFile(settingsPath, []byte(`{"theme":"dark","volume":0.6,"mode":"douyin"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(tmp, AppName)
+	plat := &webView2TrackingPlatform{fakePlatform: fakePlatform{defaultDir: dest}}
+
+	// 1. Install only Bilibili + NetEase: must skip WebView2, write enabledModes,
+	//    update mode away from disabled Douyin, and keep theme/volume intact.
+	if _, err := Install(context.Background(), bundle, plat, InstallOptions{
+		InstallDir:   dest,
+		EnabledModes: []string{"netease", "bili"},
+		SettingsPath: settingsPath,
+	}, nil); err != nil {
+		t.Fatalf("Install without Douyin: %v", err)
+	}
+	if plat.wv2Calls != 0 {
+		t.Fatalf("EnsureWebView2Runtime called %d times without Douyin, want 0", plat.wv2Calls)
+	}
+	raw, err := os.ReadFile(settingsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if doc["theme"] != "dark" || doc["volume"] != 0.6 {
+		t.Fatalf("existing settings lost: %s", raw)
+	}
+	if doc["mode"] != FeatureBili {
+		t.Fatalf("mode = %v, want %q", doc["mode"], FeatureBili)
+	}
+	gotModes, ok := ReadEnabledModes(settingsPath)
+	if !ok || !slices.Equal(gotModes, []string{FeatureBili, FeatureNetease}) {
+		t.Fatalf("ReadEnabledModes = %v (ok=%v), want [bilibili netease]", gotModes, ok)
+	}
+
+	// 2. Silent upgrade (empty EnabledModes): must preserve saved enabledModes
+	//    and still skip WebView2 because Douyin is not enabled.
+	if _, err := Install(context.Background(), bundle, plat, InstallOptions{
+		InstallDir:   dest,
+		SettingsPath: settingsPath,
+	}, nil); err != nil {
+		t.Fatalf("Silent upgrade: %v", err)
+	}
+	if plat.wv2Calls != 0 {
+		t.Fatalf("silent upgrade without Douyin triggered WebView2 (%d calls)", plat.wv2Calls)
+	}
+	gotModes, ok = ReadEnabledModes(settingsPath)
+	if !ok || !slices.Equal(gotModes, []string{FeatureBili, FeatureNetease}) {
+		t.Fatalf("silent upgrade altered enabledModes: %v", gotModes)
+	}
+
+	// 3. Re-install adding Douyin: must invoke WebView2 ensurer and keep current mode (bilibili).
+	if _, err := Install(context.Background(), bundle, plat, InstallOptions{
+		InstallDir:   dest,
+		EnabledModes: []string{FeatureDouyin, FeatureBili},
+		SettingsPath: settingsPath,
+	}, nil); err != nil {
+		t.Fatalf("Install with Douyin: %v", err)
+	}
+	if plat.wv2Calls != 1 {
+		t.Fatalf("EnsureWebView2Runtime calls = %d, want 1", plat.wv2Calls)
+	}
+	raw, _ = os.ReadFile(settingsPath)
+	doc = map[string]any{}
+	_ = json.Unmarshal(raw, &doc)
+	if doc["mode"] != FeatureBili {
+		t.Fatalf("existing still-enabled mode should be kept, got %v", doc["mode"])
+	}
+}
+
+type mockResourcePlatform struct {
+	fakePlatform
+	installed map[string]bool
+	failErr   map[string]error
+	ensured   []string
+}
+
+func (p *mockResourcePlatform) CheckResource(id string) bool {
+	return p.installed[id]
+}
+
+func (p *mockResourcePlatform) EnsureResource(_ context.Context, id string, _ func(string)) (bool, error) {
+	p.ensured = append(p.ensured, id)
+	if p.installed[id] {
+		return true, nil
+	}
+	if err := p.failErr[id]; err != nil {
+		return false, err
+	}
+	if p.installed == nil {
+		p.installed = map[string]bool{}
+	}
+	p.installed[id] = true
+	return false, nil
+}
+
+func TestRequiredResourcesAndInstallerResourceManager(t *testing.T) {
+	if reqs := RequiredResources([]string{FeatureNetease}); len(reqs) != 0 {
+		t.Fatalf("NetEase alone should require 0 resources, got %+v", reqs)
+	}
+	hgReqs := RequiredResources([]string{FeatureHongguo})
+	if len(hgReqs) != 1 || hgReqs[0].ID != ResourceHEVC || !hgReqs[0].Required {
+		t.Fatalf("Hongguo resources = %+v, want required HEVC only", hgReqs)
+	}
+	dyReqs := RequiredResources([]string{FeatureDouyin})
+	if len(dyReqs) != 2 || dyReqs[0].ID != ResourceWebView2 || !dyReqs[0].Required || dyReqs[1].ID != ResourceHEVC || dyReqs[1].Required {
+		t.Fatalf("Douyin resources = %+v, want required WebView2 + recommended HEVC", dyReqs)
+	}
+
+	tmp := t.TempDir()
+	stage := filepath.Join(tmp, "stage")
+	if err := os.MkdirAll(stage, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, ExeName), []byte("exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload, meta, err := PackPayload(stage, Metadata{Version: "0.2.3", Arch: "amd64"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stub := filepath.Join(tmp, "stub.exe")
+	if err := os.WriteFile(stub, []byte("stub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	setupPath := filepath.Join(tmp, "setup.exe")
+	if err := AppendBundle(stub, setupPath, payload, meta); err != nil {
+		t.Fatal(err)
+	}
+	bundle, err := OpenBundle(setupPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dest := filepath.Join(tmp, AppName)
+	settingsPath := filepath.Join(tmp, "settings.json")
+
+	// 1. NetEase-only install must skip all resource installs.
+	plat := &mockResourcePlatform{fakePlatform: fakePlatform{defaultDir: dest}, installed: map[string]bool{}}
+	var outcomes []ResourceInstallOutcome
+	if _, err := Install(context.Background(), bundle, plat, InstallOptions{
+		InstallDir:       dest,
+		EnabledModes:     []string{FeatureNetease},
+		SettingsPath:     settingsPath,
+		OnResourceResult: func(o ResourceInstallOutcome) { outcomes = append(outcomes, o) },
+	}, nil); err != nil {
+		t.Fatalf("NetEase install: %v", err)
+	}
+	if len(plat.ensured) != 0 || len(outcomes) != 0 {
+		t.Fatalf("NetEase install ensured %v outcomes=%+v, want none", plat.ensured, outcomes)
+	}
+
+	// 2. Douyin + Hongguo with HEVC failure: main install succeeds, WebView2 installs, HEVC reports error cleanly.
+	plat2 := &mockResourcePlatform{
+		fakePlatform: fakePlatform{defaultDir: dest},
+		installed:    map[string]bool{},
+		failErr:      map[string]error{ResourceHEVC: errors.New("offline")},
+	}
+	outcomes = nil
+	if _, err := Install(context.Background(), bundle, plat2, InstallOptions{
+		InstallDir:       dest,
+		EnabledModes:     []string{FeatureDouyin, FeatureHongguo},
+		SettingsPath:     settingsPath,
+		OnResourceResult: func(o ResourceInstallOutcome) { outcomes = append(outcomes, o) },
+	}, nil); err != nil {
+		t.Fatalf("Douyin+Hongguo install should remain non-fatal on resource error: %v", err)
+	}
+	if !slices.Equal(plat2.ensured, []string{ResourceWebView2, ResourceHEVC}) {
+		t.Fatalf("ensured = %v, want [webview2 hevc]", plat2.ensured)
+	}
+	if len(outcomes) != 2 || !outcomes[0].Installed || outcomes[0].Err != "" || outcomes[1].Installed || outcomes[1].Err != "offline" {
+		t.Fatalf("unexpected outcomes: %+v", outcomes)
 	}
 }

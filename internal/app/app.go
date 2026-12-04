@@ -452,6 +452,7 @@ type app struct {
 	hubRev int        // counts what was recorded, so the panel reloads after one
 
 	mode          appMode
+	enabledModes  []appMode // empty means all four modes enabled (backward compatible default)
 	brandMenuOpen bool
 	hg            *hgApp
 	bili          *biliApp
@@ -481,9 +482,16 @@ type app struct {
 	hgSignerTokenFocused bool
 	settingsWasOpen      bool // as of the last frame, so the dialog knows it opened or closed
 	hgResetBusy          bool
-	hevc                 hevcFix                                        // the one-click HEVC Video Extension install, Windows only
-	installHEVCExt       func(context.Context, func(int)) (bool, error) // test hook; nil means media.InstallHEVC
+	hevc                 hevcFix                                             // the one-click HEVC Video Extension install, Windows only
+	installHEVCExt       func(context.Context, func(int)) (bool, error)      // test hook; nil means media.InstallHEVC
+	hasHEVCFn            func() bool                                         // test hook; nil means media.HasHEVCDecoder
+	hasWebView2Fn        func() bool                                         // test hook; nil means wv2.HasRuntime
+	installWebView2Mod   func(context.Context, func(string, float64)) error  // test hook; nil means installWebView2Fn
+	wv2ModInstalling     bool
+	wv2ModStatus         string
+	wv2ModErr            string
 	douyinStarted        bool
+	newDouyinClient      func() (*dy.Client, error) // lazy Douyin client constructor (dy.New in Run)
 	newHGService         func(hg.Config) (hg.Service, error) // test hook for lazy Hongguo service creation
 	newHGAccount         func(hg.Service) hgAccountAPI       // test hook for the Hongguo account service
 	openHGStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
@@ -3091,6 +3099,57 @@ func (a *app) selfCheck(dir string) {
 	os.Exit(0)
 }
 
+// ensureDouyin lazily creates the Douyin HTTP client, root pages, and write
+// hooks on first entry into Douyin mode or cross-platform search when Douyin is
+// enabled. When Douyin is disabled, Run skips dy.New entirely so no ByteDance
+// network requests happen at startup.
+func (a *app) ensureDouyin() error {
+	if a.c != nil || a.newDouyinClient == nil {
+		return nil
+	}
+	c, err := a.newDouyinClient()
+	if err != nil {
+		if len(a.pages) == 0 {
+			a.pages = []*page{{title: "推荐", done: true, msg: "抖音初始化失败：" + err.Error()}}
+		}
+		return err
+	}
+	a.attachDouyinClient(c)
+	return nil
+}
+
+func (a *app) attachDouyinClient(c *dy.Client) {
+	if c == nil {
+		return
+	}
+	a.c = c
+	if a.tabPages == nil {
+		a.tabPages = map[int]*page{}
+	}
+	a.feed = &page{title: "推荐", next: c.Feed}
+	a.picks = picksPage(c, "精选", 0)
+	a.tabPages[0] = a.picks
+	a.follow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
+	a.friends = &page{title: "朋友", next: c.FriendFeed(), grid: true, restart: c.FriendFeed}
+	a.live = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
+	a.drama = picksPage(c, "短剧", 300214) // 精选's 小剧场: Douyin's own 短剧 page comes rendered, with no list to read
+	a.setLiked, a.setSaved, a.likeComment = c.SetLiked, c.SetSaved, c.SetCommentLiked
+	a.setFollowed = c.SetFollowed
+	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
+	a.replies = c.Replies
+	a.sendShare = func(v dy.Video, name string) error { return c.ShareTo(v, name, false) }
+	a.setLater = c.SetWatchLater
+	a.sendWatched = c.Watched
+	a.sendDanmaku = func(id string, at time.Duration, text string) error {
+		if a.me.UID == "" {
+			return errors.New("账号还没载入")
+		}
+		return c.SendDanmaku(id, a.me.UID, at, text)
+	}
+	c.SetWeb(&a.web)
+	a.pages = []*page{a.initialPage()}
+}
+
 func (a *app) startDouyinServices() {
 	if a.douyinStarted || a.win == nil || a.c == nil {
 		return
@@ -3127,24 +3186,17 @@ func Run() error {
 			activeApp.showFromTray()
 		}
 	})
-	c, err := dy.New()
-	if err != nil {
-		return err
-	}
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return err
 	}
-	a := &app{c: c, dir: filepath.Join(cache, "Jvideo", "videos"), cacheDir: filepath.Join(cache, "Jvideo"),
-		feed: &page{title: "推荐", next: c.Feed}, tabPages: map[int]*page{}}
+	a := &app{
+		dir:             filepath.Join(cache, "Jvideo", "videos"),
+		cacheDir:        filepath.Join(cache, "Jvideo"),
+		tabPages:        map[int]*page{},
+		newDouyinClient: dy.New,
+	}
 	activeApp = a
-	a.picks = picksPage(c, "精选", 0)
-	a.tabPages[0] = a.picks
-	a.follow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
-	a.friends = &page{title: "朋友", next: c.FriendFeed(), grid: true, restart: c.FriendFeed}
-	a.live = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
-	a.drama = picksPage(c, "短剧", 300214) // 精选's 小剧场: Douyin's own 短剧 page comes rendered, with no list to read
-	a.pages = []*page{a.feed}
 	a.img = newImages(a.fetchImage, a.post)
 	a.img.cacheDir = a.coverCacheDir()
 	a.img.releasePixels = true
@@ -3152,24 +3204,14 @@ func Run() error {
 	a.photos.keep, a.photos.budget, a.photos.releasePixels = photoKeep, photoBudget, true
 	a.openMusic = openMusic
 	a.openLivePhoto = a.openLiveClip
-	a.setLiked, a.setSaved, a.likeComment = c.SetLiked, c.SetSaved, c.SetCommentLiked
-	a.setFollowed = c.SetFollowed
-	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
-	a.replies = c.Replies
-	a.sendShare = func(v dy.Video, name string) error { return c.ShareTo(v, name, false) }
-	a.setLater = c.SetWatchLater
-	a.sendWatched = c.Watched
-	a.sendDanmaku = func(id string, at time.Duration, text string) error {
-		if a.me.UID == "" {
-			return errors.New("账号还没载入")
-		}
-		return c.SendDanmaku(id, a.me.UID, at, text)
-	}
 	a.web.a = a
-	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	if a.mode == modeDouyin {
+		if err := a.ensureDouyin(); err != nil {
+			return err
+		}
+	}
 	a.muteAtStart()
-	a.pages = []*page{a.initialPage()}
 	a.openHubLog()
 	os.RemoveAll(a.dir) // leftovers of a crashed run
 	if os.Getenv("DY_LIVE_WRITE") != "" {

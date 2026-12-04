@@ -77,6 +77,9 @@ func (a *app) hubSearchRows(c *ui.Context, q string, pick func(string)) {
 		return
 	}
 	if q != "" {
+		if len(a.enabledModeList()) <= 1 {
+			return
+		}
 		row := ui.Row(c.Key("hub-everywhere")).Height(34).PaddingX(10).Gap(8).Radius(8).
 			AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("在所有来源中搜索")
 		if row.Hovered() {
@@ -238,13 +241,13 @@ func (a *app) hubEnsureWatched() {
 		}
 	}
 	for _, src := range hub.Sources() {
-		if seen[src] {
+		if seen[src] && a.isHubSourceEnabled(src) {
 			a.hubEnsure(src)
 		}
 	}
 }
 
-// openHubSearch searches every source at once for q, in the panel.
+// openHubSearch searches every enabled source at once for q, in the panel.
 func (a *app) openHubSearch(q string) {
 	q = strings.TrimSpace(q)
 	if q == "" {
@@ -255,7 +258,9 @@ func (a *app) openHubSearch(q string) {
 		a.hub.RecordSearch(q, a.currentHubSource())
 	}
 	for _, src := range hub.Sources() {
-		a.hubEnsure(src)
+		if a.isHubSourceEnabled(src) {
+			a.hubEnsure(src)
+		}
 	}
 	a.hubUI.searchGen++
 	a.hubUI.sections, a.hubUI.pending = nil, map[hub.Source]bool{}
@@ -349,7 +354,7 @@ func (a *app) hubCover(src hub.Source, url string, edge int) *ui.Bitmap {
 // it stopped. A Douyin or TikTok video is read again by id first: the timeline
 // keeps no play address, and one would have expired.
 func (a *app) hubOpenItem(it hub.Item) {
-	if it.ID == "" {
+	if it.ID == "" || !a.isHubSourceEnabled(it.Source) {
 		return
 	}
 	a.hubUI.open = false
@@ -391,6 +396,9 @@ func (a *app) hubOpenItem(it hub.Item) {
 // hubOpenNative runs q's search in src's own mode and page, which knows its
 // tabs, filters and pagination better than the panel's first six.
 func (a *app) hubOpenNative(src hub.Source, q string) {
+	if !a.isHubSourceEnabled(src) {
+		return
+	}
 	a.hubUI.open = false
 	switch src {
 	case hub.Hongguo:
@@ -524,6 +532,9 @@ func (a *app) hubFilters(c *ui.Context) {
 		}
 		chip("all", "全部", "", len(a.hubUI.items))
 		for _, src := range hub.Sources() {
+			if !a.isHubSourceEnabled(src) {
+				continue
+			}
 			if counts[src] > 0 || a.hubUI.filter == src {
 				chip(string(src), src.Label(), src, counts[src])
 			}

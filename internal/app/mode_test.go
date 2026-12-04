@@ -18,6 +18,8 @@ import (
 	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
+	"douyin/internal/hub"
+	"douyin/internal/netease"
 )
 
 type fakeHGService struct {
@@ -542,5 +544,213 @@ func TestStartupRemembersLastModeAndFallsBackToDouyin(t *testing.T) {
 		if got := parseAppMode(legacy); got != modeDouyin {
 			t.Fatalf("parseAppMode(%q) = %v, want modeDouyin", legacy, got)
 		}
+	}
+}
+
+func TestOptionalModulesBrandMenuSettingsAndAddLater(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "settings.json")
+	// Simulate an installer that only enabled Bilibili while legacy mode was Douyin.
+	if err := os.WriteFile(file, []byte(`{"mode":"douyin","enabledModes":["bilibili"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	hgCalls := 0
+	a := withRoots(&app{
+		pages: []*page{stub("推荐", 1)},
+		newHGService: func(hg.Config) (hg.Service, error) {
+			hgCalls++
+			return &fakeHGService{}, nil
+		},
+		newBiliService: func(bili.Config) bili.Service { return &stubBiliService{} },
+	})
+	a.loadSettings(file)
+	a.openHubLog()
+
+	// Startup must land on Bilibili instead of disabled Douyin.
+	if a.mode != modeBili || a.windowTitle() != "Jvideo · B站" {
+		t.Fatalf("startup mode=%v title=%q, want modeBili", a.mode, a.windowTitle())
+	}
+	// Disabled mode cannot be switched to directly, and Hongguo background tick is ignored.
+	a.switchMode(modeHongguo)
+	if a.mode != modeBili || hgCalls != 0 {
+		t.Fatalf("disabled Hongguo should not activate: mode=%v hgCalls=%d", a.mode, hgCalls)
+	}
+	a.hgReleaseTick()
+	if hgCalls != 0 {
+		t.Fatalf("hgReleaseTick should skip when Hongguo is disabled, calls=%d", hgCalls)
+	}
+
+	// Single enabled mode cannot be turned off.
+	if a.setModeEnabled(modeBili, false) {
+		t.Fatalf("expected disabling last remaining module to fail")
+	}
+
+	a.ensureBili()
+	tt := newTester(a)
+
+	// Open top-left brand switcher: only Bilibili + "添加更多功能" should appear.
+	if err := tt.Click("切换模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.brandMenuOpen || !tt.HasText("添加更多功能") || !tt.HasText("+3") {
+		t.Fatalf("brand menu missing add-more entry: open=%v texts=%q", a.brandMenuOpen, tt.Texts())
+	}
+	if tt.HasText("抖音") || tt.HasText("红果短剧") || tt.HasText("网易云音乐") {
+		t.Fatalf("brand menu leaked disabled modules: %q", tt.Texts())
+	}
+
+	// Click "添加更多功能" -> opens Settings on 功能模块 page; disabled platform tabs hidden in nav.
+	if err := tt.Click("添加更多功能"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.settingsOpen || a.settingsPage != settingsModules {
+		t.Fatalf("expected settingsModules open, open=%v page=%v", a.settingsOpen, a.settingsPage)
+	}
+	if a.isSettingsPageVisible(settingsDouyin) || a.isSettingsPageVisible(settingsHongguo) || !a.isSettingsPageVisible(settingsBili) {
+		t.Fatalf("unexpected settings tab visibility")
+	}
+
+	// Add Hongguo from the module manager.
+	if err := tt.Click("添加红果短剧"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.isModeEnabled(modeHongguo) || !a.isSettingsPageVisible(settingsHongguo) {
+		t.Fatalf("Hongguo was not enabled after clicking 添加红果短剧")
+	}
+
+	// Open Hongguo directly from the module manager.
+	if err := tt.Click("打开红果短剧"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.settingsOpen || a.mode != modeHongguo || hgCalls != 1 {
+		t.Fatalf("after clicking 打开红果短剧: settingsOpen=%v mode=%v hgCalls=%d", a.settingsOpen, a.mode, hgCalls)
+	}
+
+	// Hub providers should only include enabled modes (Hongguo + Bilibili), never disabled Douyin/NetEase.
+	ps := a.hubProviders()
+	for _, p := range ps {
+		if p.Source() == hub.Douyin || p.Source() == hub.Netease {
+			t.Fatalf("hubProviders included disabled source %v", p.Source())
+		}
+	}
+
+	// Disabling the currently active module (Hongguo) switches back to Bilibili and releases Hongguo state.
+	if !a.setModeEnabled(modeHongguo, false) {
+		t.Fatalf("expected disabling Hongguo to succeed")
+	}
+	if a.mode != modeBili || a.hg != nil {
+		t.Fatalf("after disabling active Hongguo: mode=%v hg=%v", a.mode, a.hg)
+	}
+
+	// Verify persistence across reload.
+	reloaded := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	reloaded.loadSettings(file)
+	if !slices.Equal(reloaded.enabledModeList(), []appMode{modeBili}) || reloaded.mode != modeBili {
+		t.Fatalf("reloaded enabled=%v mode=%v, want [bilibili] modeBili", reloaded.enabledModeList(), reloaded.mode)
+	}
+}
+
+func TestOptionalModuleAddAutoInstallsMissingResources(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "settings.json")
+	if err := os.WriteFile(file, []byte(`{"mode":"netease","enabledModes":["netease"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	hevcInstalled := false
+	wv2Installed := false
+	hevcCalls := 0
+	wv2Calls := 0
+
+	a := withRoots(&app{
+		pages:             []*page{stub("推荐", 1)},
+		posted:            make(chan func(), 32),
+		newNeteaseService: func(netease.Config) netease.Service { return &stubNeteaseService{} },
+		hasHEVCFn: func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return hevcInstalled
+		},
+		hasWebView2Fn: func() bool {
+			mu.Lock()
+			defer mu.Unlock()
+			return wv2Installed
+		},
+		installHEVCExt: func(_ context.Context, progress func(int)) (bool, error) {
+			progress(50)
+			mu.Lock()
+			hevcCalls++
+			hevcInstalled = true
+			mu.Unlock()
+			progress(100)
+			return false, nil
+		},
+		installWebView2Mod: func(_ context.Context, progress func(string, float64)) error {
+			progress("正在安装 WebView2…", 0.5)
+			mu.Lock()
+			wv2Calls++
+			wv2Installed = true
+			mu.Unlock()
+			return nil
+		},
+	})
+	a.loadSettings(file)
+	a.ensureNetease()
+	a.openSettings(settingsModules)
+
+	tt := newTester(a)
+	if !tt.HasText("缺少 WebView2 运行时（登录必需，添加后自动安装）") {
+		t.Fatalf("missing WebView2 pre-warning in module list: %q", tt.Texts())
+	}
+	if !tt.HasText("缺少 HEVC 视频扩展（播放必需，添加后自动安装）") {
+		t.Fatalf("missing HEVC pre-warning in module list: %q", tt.Texts())
+	}
+
+	// Add Hongguo -> must auto-start HEVC install and report readiness.
+	if err := tt.Click("添加红果短剧"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		drainPosted(t, a.posted)
+		tt.Frame()
+		mu.Lock()
+		done := hevcInstalled && hevcCalls == 1
+		mu.Unlock()
+		if done && tt.HasText("已安装 · 支持红果短剧播放与高清视频硬解") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !a.hasHEVCDecoder() || hevcCalls != 1 {
+		t.Fatalf("expected auto HEVC install on adding Hongguo, installed=%v calls=%d", a.hasHEVCDecoder(), hevcCalls)
+	}
+
+	// Add Douyin -> must auto-start WebView2 install and report readiness.
+	if err := tt.Click("添加抖音"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		drainPosted(t, a.posted)
+		tt.Frame()
+		mu.Lock()
+		done := wv2Installed && wv2Calls == 1
+		mu.Unlock()
+		if done && tt.HasText("已安装 · 抖音登录与互动已就绪") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !a.hasWebView2Runtime() || wv2Calls != 1 {
+		t.Fatalf("expected auto WebView2 install on adding Douyin, installed=%v calls=%d", a.hasWebView2Runtime(), wv2Calls)
 	}
 }

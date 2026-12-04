@@ -24,21 +24,36 @@ import (
 // SupportsHEVCHardware reports whether Media Foundation decodes HEVC on the
 // GPU: the HEVC Video Extension's decoder is installed and the default
 // adapter has an HEVC decode profile.
-func SupportsHEVCHardware() bool { return hevcHardware() }
+func SupportsHEVCHardware() bool {
+	if !hevcGPUProfile() {
+		return false
+	}
+	return HasHEVCDecoder()
+}
 
 // SupportsAV1Hardware is false on Windows whatever the GPU: DASH and SABR
 // reach Media Foundation through the MPEG-TS bridge (dash_ts.go), which has no
 // way to carry AV1.
 func SupportsAV1Hardware() bool { return false }
 
-var hevcHardware = sync.OnceValue(func() bool {
+var hevcGPUProfile = sync.OnceValue(func() bool {
 	var ok bool
 	runInMTA(func() {
-		ok = mfDecoderInstalled(mfVideoFormatHEVC) &&
-			(d3d11DecodeProfile(d3d11DecoderProfileHEVCMain) || d3d11DecodeProfile(d3d11DecoderProfileHEVCMain10))
+		ok = d3d11DecodeProfile(d3d11DecoderProfileHEVCMain) || d3d11DecodeProfile(d3d11DecoderProfileHEVCMain10)
 	})
 	return ok
 })
+
+// HasHEVCDecoder performs a fresh (non-cached) check for whether an HEVC
+// Media Foundation decoder MFT (such as Microsoft's HEVC Video Extension) is
+// currently registered on Windows.
+func HasHEVCDecoder() bool {
+	var ok bool
+	runInMTA(func() {
+		ok = mfDecoderInstalled(mfVideoFormatHEVC)
+	})
+	return ok
+}
 
 var (
 	dllD3D11              = syscall.NewLazyDLL("d3d11.dll")

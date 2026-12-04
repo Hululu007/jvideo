@@ -30,6 +30,14 @@ type InstallOptions struct {
 	StartMenuShortcut bool
 	LaunchAfter       bool
 	ForceCloseRunning bool
+	// EnabledModes records which platform modules to enable in settings.json.
+	// Empty leaves existing settings.json untouched (used by silent upgrades).
+	EnabledModes []string
+	// SettingsPath overrides the user settings.json location (defaults to UserSettingsPath).
+	SettingsPath string
+	// OnResourceResult receives the result of each required runtime/codec check
+	// and installation step (such as WebView2 Runtime and HEVC Video Extension).
+	OnResourceResult func(ResourceInstallOutcome)
 }
 
 // UninstallOptions controls an uninstallation run.
@@ -109,8 +117,88 @@ func FormatBytes(n uint64) string {
 	}
 }
 
+// ResourceManager is optionally implemented by Platform to probe and install
+// OS runtime/codec dependencies (such as Windows WebView2 Runtime and Microsoft
+// HEVC Video Extension).
+type ResourceManager interface {
+	CheckResource(id string) bool
+	EnsureResource(ctx context.Context, id string, report func(detail string)) (already bool, err error)
+}
+
 type webView2Ensurer interface {
 	EnsureWebView2Runtime(ctx context.Context, report func(detail string)) error
+}
+
+// CheckResources probes which required system components for selectedModes are
+// already installed on the host. Non-Windows platforms report all as installed.
+func CheckResources(plat Platform, selectedModes []string) map[string]bool {
+	reqs := RequiredResources(selectedModes)
+	status := make(map[string]bool, len(reqs))
+	rm, ok := plat.(ResourceManager)
+	for _, req := range reqs {
+		if ok {
+			status[req.ID] = rm.CheckResource(req.ID)
+		} else {
+			status[req.ID] = true
+		}
+	}
+	return status
+}
+
+// EnsureResources installs any missing system components required by
+// selectedModes and returns the per-component outcomes. Failures are recorded
+// in each outcome's Err field without aborting subsequent components.
+func EnsureResources(ctx context.Context, plat Platform, selectedModes []string, report func(Progress)) []ResourceInstallOutcome {
+	reqs := RequiredResources(selectedModes)
+	if len(reqs) == 0 {
+		return nil
+	}
+	rm, hasRM := plat.(ResourceManager)
+	wvEnsurer, hasLegacyWV2 := plat.(webView2Ensurer)
+
+	outcomes := make([]ResourceInstallOutcome, 0, len(reqs))
+	for i, req := range reqs {
+		baseFrac := float32(i) / float32(len(reqs))
+		stage := "正在配置 " + req.Name + "…"
+		if report != nil {
+			report(Progress{Fraction: baseFrac, Stage: stage, Detail: req.Reason})
+		}
+		out := ResourceInstallOutcome{
+			ID:       req.ID,
+			Name:     req.Name,
+			Required: req.Required,
+		}
+		switch {
+		case hasRM:
+			already, err := rm.EnsureResource(ctx, req.ID, func(detail string) {
+				if report != nil {
+					report(Progress{Fraction: baseFrac + 0.5/float32(len(reqs)), Stage: stage, Detail: detail})
+				}
+			})
+			if err != nil {
+				out.Err = err.Error()
+			} else {
+				out.Installed = true
+				out.Already = already
+			}
+		case req.ID == ResourceWebView2 && hasLegacyWV2:
+			err := wvEnsurer.EnsureWebView2Runtime(ctx, func(detail string) {
+				if report != nil {
+					report(Progress{Fraction: baseFrac + 0.5/float32(len(reqs)), Stage: stage, Detail: detail})
+				}
+			})
+			if err != nil {
+				out.Err = err.Error()
+			} else {
+				out.Installed = true
+			}
+		default:
+			out.Installed = true
+			out.Already = true
+		}
+		outcomes = append(outcomes, out)
+	}
+	return outcomes
 }
 
 // Install extracts bundle into opts.InstallDir, writes Uninstall.exe, creates
@@ -185,7 +273,7 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 			if ratio > 1 {
 				ratio = 1
 			}
-			frac = 0.12 + ratio*0.70
+			frac = 0.12 + ratio*0.58
 		}
 		emit(frac, "正在解压应用文件…", relPath)
 	}, recordFile)
@@ -196,7 +284,7 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 		return dir, err
 	}
 
-	emit(0.84, "正在写入卸载程序…", UninstallExeName)
+	emit(0.72, "正在写入卸载程序…", UninstallExeName)
 	uninstPath := filepath.Join(dir, UninstallExeName)
 	if err := bundle.CopyStubTo(uninstPath); err != nil {
 		return dir, fmt.Errorf("写入卸载程序失败：%w", err)
@@ -239,7 +327,7 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 		refreshPaths = append(refreshPaths, iconPath)
 	}
 
-	emit(0.90, "正在创建快捷方式…", "")
+	emit(0.76, "正在创建快捷方式…", "")
 	if opts.StartMenuShortcut {
 		if sm := plat.StartMenuShortcutPath(); sm != "" {
 			if err := plat.CreateShortcut(sm, targetExe, dir, iconLocation, "Jvideo 原生桌面视频客户端"); err != nil {
@@ -263,19 +351,39 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 		}
 	}
 
-	emit(0.96, "正在写入系统注册信息…", "")
+	emit(0.80, "正在写入系统注册信息…", "")
 	if err := plat.WriteUninstallRegistry(bundle.Meta, dir, iconLocation); err != nil {
 		return dir, fmt.Errorf("写入卸载信息失败：%w", err)
 	}
 	plat.RefreshShellIcons(refreshPaths...)
 
-	if ensurer, ok := plat.(webView2Ensurer); ok {
-		// Best-effort: install WebView2 Runtime if missing so Douyin login works
-		// out of the box. Non-fatal on offline machines; Jvideo also provides
-		// in-app recovery when logging in.
-		_ = ensurer.EnsureWebView2Runtime(ctx, func(detail string) {
-			emit(0.98, "正在配置 WebView2 运行时…", detail)
-		})
+	settingsPath := strings.TrimSpace(opts.SettingsPath)
+	if settingsPath == "" {
+		settingsPath = UserSettingsPath()
+	}
+	selectedModes := NormalizeFeatureIDs(opts.EnabledModes)
+	if len(selectedModes) > 0 {
+		emit(0.82, "正在保存功能模块配置…", FormatFeatureNames(selectedModes))
+		if err := WriteEnabledModes(settingsPath, selectedModes); err != nil {
+			return dir, fmt.Errorf("保存功能模块配置失败：%w", err)
+		}
+	}
+
+	effectiveModes := selectedModes
+	if len(effectiveModes) == 0 {
+		if saved, ok := ReadEnabledModes(settingsPath); ok {
+			effectiveModes = saved
+		} else {
+			effectiveModes = AllFeatureIDs()
+		}
+	}
+	outcomes := EnsureResources(ctx, plat, effectiveModes, func(p Progress) {
+		emit(0.84+p.Fraction*0.14, p.Stage, p.Detail)
+	})
+	if opts.OnResourceResult != nil {
+		for _, out := range outcomes {
+			opts.OnResourceResult(out)
+		}
 	}
 
 	emit(1.0, "安装完成", dir)
