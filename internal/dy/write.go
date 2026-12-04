@@ -2,6 +2,7 @@ package dy
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -547,27 +549,68 @@ func (c *Client) SendDanmaku(id, uid string, at time.Duration, text string) erro
 	return c.post("/aweme/v1/web/danmaku/post_v2/", q.Encode(), "", form)
 }
 
-// ShareFriends lists whom the web page's share panel offers, in its order
-// (im/spotlight/relation): some of the accounts the user follows, not all,
-// and no one else, for the panel shares to no one it does not list (#53).
+// ShareFriends lists the accounts the web page's share panel offers, in its
+// order, for the panel shares to no one it does not list (#53). The page
+// asks im/spotlight/relation as below and lists, leaving out whom
+// remove_share_panel_info names, those shared to lately, then sorted_info's,
+// then the followings, mutual ones first (its ShareContent chunk,
+// 2026-12-04). Without source=coldup and the time now the recent ones never
+// came, and the list was only whom the user follows (#134).
 func (c *Client) ShareFriends() ([]User, error) {
+	type entry struct {
+		SecUID  string `json:"sec_uid"`
+		ConvID  string `json:"conv_id"`
+		ShortID string `json:"conv_short_id_str"`
+	}
 	var r struct {
 		status
-		List []struct {
-			SecUID   string `json:"sec_uid"`
-			Nickname string
-			Avatar   addr `json:"avatar_thumb"`
-		} `json:"followings"`
+		Recent     []entry  `json:"mix_recent_share_users"`
+		Sorted     []entry  `json:"sorted_info"`
+		Removed    []entry  `json:"remove_share_panel_info"`
+		Followings []imUser `json:"followings"`
 	}
-	q := "count=50&with_fstatus=1&max_time=0&min_time=0&source_type=1&need_remove_share_panel=true&need_sorted_info=true"
+	q := fmt.Sprintf("count=50&source=coldup&max_time=%d&min_time=0&need_remove_share_panel=true&need_sorted_info=true&with_fstatus=1", time.Now().UnixMilli())
 	if err := c.getJSON("/aweme/v1/web/im/spotlight/relation/", q, &r); err != nil {
 		return nil, err
 	}
-	out := make([]User, len(r.List))
-	for i, u := range r.List {
-		out[i] = User{ID: u.SecUID, Name: u.Nickname, Avatar: u.Avatar.first()}
+	seen := map[string]bool{}
+	for _, e := range r.Removed {
+		seen[cmp.Or(e.ConvID, e.SecUID)] = true
 	}
-	return out, nil
+	var chatted []string
+	take := func(key, secUID string) {
+		if key != "" && !seen[key] {
+			seen[key] = true
+			if secUID != "" {
+				chatted = append(chatted, secUID)
+			}
+		}
+	}
+	for _, e := range r.Recent {
+		take(cmp.Or(e.SecUID, e.ConvID), e.SecUID)
+	}
+	for _, e := range r.Sorted {
+		take(cmp.Or(e.SecUID, e.ShortID, e.ConvID), e.SecUID)
+	}
+	var byStatus [3][]User
+	for _, u := range r.Followings {
+		if u.SecUID == "" || seen[u.SecUID] || u.Blocked || u.FollowStatus < 0 || u.FollowStatus > 2 {
+			continue
+		}
+		seen[u.SecUID] = true
+		byStatus[u.FollowStatus] = append(byStatus[u.FollowStatus], u.user())
+	}
+	users, err := c.imUsers(chatted)
+	if err != nil {
+		return nil, err
+	}
+	var out []User
+	for _, id := range chatted {
+		if u, ok := users[id]; ok && !u.Blocked {
+			out = append(out, u.user())
+		}
+	}
+	return slices.Concat(out, byStatus[2], byStatus[1], byStatus[0]), nil
 }
 
 // ShareTo sends the video with the given ID to one of ShareFriends in a

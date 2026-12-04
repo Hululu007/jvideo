@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -339,17 +340,20 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		}
 		var body struct {
 			Text, Tips string
-			Template   []struct{ Key, Name string } // fills the tips' {{key}}s
-			ItemID     string                       `json:"itemId"` // a shared work's
-			Title      string                       `json:"content_title"`
-			Cover      addr                         `json:"cover_url"`
-			Comment    string                       // a shared comment's, on the work
-			Commenter  string                       `json:"comment_user_name"`
-			AweType    int                          `json:"aweType"`
-			Name       string                       `json:"display_name"`
-			Width      int                          `json:"width"`
-			Height     int                          `json:"height"`
-			URL        struct {
+			Template   []struct {
+				Key  any
+				Name string
+			} // fills the tips' {{key}}s; a key is a number, as {"key":0}, or a string
+			ItemID    string `json:"itemId"` // a shared work's
+			Title     string `json:"content_title"`
+			Cover     addr   `json:"cover_url"`
+			Comment   string // a shared comment's, on the work
+			Commenter string `json:"comment_user_name"`
+			AweType   int    `json:"aweType"`
+			Name      string `json:"display_name"`
+			Width     int    `json:"width"`
+			Height    int    `json:"height"`
+			URL       struct {
 				addr
 				URI string `json:"uri"`
 			} `json:"url"`
@@ -359,7 +363,7 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		}
 		json.Unmarshal(content, &body)
 		for _, t := range body.Template {
-			body.Tips = strings.ReplaceAll(body.Tips, "{{"+t.Key+"}}", t.Name)
+			body.Tips = strings.ReplaceAll(body.Tips, "{{"+fmt.Sprint(t.Key)+"}}", t.Name)
 		}
 		switch {
 		case kind == 1 || body.Tips != "":
@@ -416,31 +420,45 @@ func (c *Client) names(chats []Chat) error {
 			ids = append(ids, ch.Peer.ID)
 		}
 	}
-	if len(ids) == 0 {
-		return nil
-	}
-	list, _ := json.Marshal(ids)
-	b, err := c.call("POST", "/aweme/v1/web/im/user/info/", "", "sec_user_ids="+url.QueryEscape(string(list)))
-	if err != nil {
-		return err
-	}
-	var r struct {
-		status
-		Data []struct {
-			SecUID   string `json:"sec_uid"`
-			Nickname string
-			Avatar   addr `json:"avatar_thumb"`
+	users, err := c.imUsers(ids)
+	for i := range chats {
+		if u, ok := users[chats[i].Peer.ID]; ok {
+			chats[i].Peer.Name, chats[i].Peer.Avatar = u.Nickname, u.Avatar.first()
 		}
 	}
-	if err := json.Unmarshal(b, &r); err != nil {
-		return fmt.Errorf("dy: im/user/info: %w", err)
-	}
-	for _, u := range r.Data {
-		for i := range chats {
-			if chats[i].Peer.ID == u.SecUID {
-				chats[i].Peer.Name, chats[i].Peer.Avatar = u.Nickname, u.Avatar.first()
-			}
+	return err
+}
+
+// imUser is an account as im/user/info and the share panel's list carry it.
+type imUser struct {
+	SecUID       string `json:"sec_uid"`
+	Nickname     string
+	Avatar       addr `json:"avatar_thumb"`
+	FollowStatus int  `json:"follow_status"`
+	Blocked      bool `json:"is_block"`
+}
+
+func (u imUser) user() User {
+	return User{ID: u.SecUID, Name: u.Nickname, Avatar: u.Avatar.first(), FollowStatus: u.FollowStatus}
+}
+
+// imUsers asks for the accounts with the given sec_uids, 40 at a time as the
+// web page does: Douyin answers more than 50 with 参数不合法 and no one, which
+// left every chat of a long inbox nameless (#134).
+func (c *Client) imUsers(ids []string) (map[string]imUser, error) {
+	out := make(map[string]imUser, len(ids))
+	for batch := range slices.Chunk(ids, 40) {
+		list, _ := json.Marshal(batch)
+		var r struct {
+			status
+			Data []imUser
+		}
+		if err := c.callJSON("POST", "/aweme/v1/web/im/user/info/", "", "sec_user_ids="+url.QueryEscape(string(list)), &r); err != nil {
+			return out, err
+		}
+		for _, u := range r.Data {
+			out[u.SecUID] = u
 		}
 	}
-	return nil
+	return out, nil
 }

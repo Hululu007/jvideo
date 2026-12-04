@@ -1,9 +1,17 @@
 package dy
 
 import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"douyin/internal/sign"
 )
 
 // A conversation as the inbox sends it decodes to its peer and its
@@ -17,6 +25,7 @@ func TestChatDecode(t *testing.T) {
 	}
 	conv := pb(nil).bytes(1, info).
 		bytes(2, msg(1, 1, `{"tips":"请遵守{{0}}","template":[{"key":"0","name":"《公约》"}]}`, 1000)).
+		bytes(2, msg(1, 1, `{"tips":"火花当天重燃 {{0}}","template":[{"key":0,"name":"去聊天"}]}`, 1500)).
 		bytes(2, msg(7, 2, `{"text":"你好"}`, 2000)).
 		bytes(2, msg(7, 1, `{"text":"在的"}`, 3000)).
 		bytes(2, msg(70, 2, `{"actions":{}}`, 4000)).
@@ -30,6 +39,7 @@ func TestChatDecode(t *testing.T) {
 	}
 	want := []Message{
 		{Mine: true, Tip: true, Text: "请遵守《公约》", Time: time.UnixMilli(1000)},
+		{Mine: true, Tip: true, Text: "火花当天重燃 去聊天", Time: time.UnixMilli(1500)},
 		{Text: "你好", Time: time.UnixMilli(2000)},
 		{Mine: true, Text: "在的", Time: time.UnixMilli(3000)},
 		{Text: "[分享或卡片，请在抖音里查看]", Time: time.UnixMilli(4000)},
@@ -154,5 +164,98 @@ func TestPlayURLSupports4KAnd2K(t *testing.T) {
 				t.Fatalf("hevc=%v: quality[%d] = %+v, want %+v", tc.hevc, i, qs[i], w)
 			}
 		}
+	}
+}
+
+// fakeIMClient answers as Douyin did on 2026-12-04: im/user/info with
+// 参数不合法 past 50 sec_uids, else the named ones it is asked of;
+// im/spotlight/relation with spotlight, its recent shares only when asked as
+// the web page asks.
+func fakeIMClient(t *testing.T, spotlight string, names map[string]string) *Client {
+	t.Helper()
+	c := &Client{http: &http.Client{Transport: funcRT(func(r *http.Request) (*http.Response, error) {
+		body := `{"status_code":0}`
+		switch r.URL.Path {
+		case "/aweme/v1/web/im/user/info/":
+			b, _ := io.ReadAll(r.Body)
+			form, _ := url.ParseQuery(string(b))
+			var ids []string
+			json.Unmarshal([]byte(form.Get("sec_user_ids")), &ids)
+			if len(ids) > 50 {
+				body = `{"status_code":5,"status_msg":"参数不合法","data":null}`
+				break
+			}
+			var data []map[string]any
+			for _, id := range ids {
+				if n, ok := names[id]; ok {
+					data = append(data, map[string]any{"sec_uid": id, "nickname": n, "avatar_thumb": map[string]any{"url_list": []string{"https://p/" + id}}})
+				}
+			}
+			out, _ := json.Marshal(map[string]any{"status_code": 0, "data": data})
+			body = string(out)
+		case "/aweme/v1/web/im/spotlight/relation/":
+			body = spotlight
+			if r.URL.Query().Get("source") != "coldup" {
+				var m map[string]any
+				json.Unmarshal([]byte(spotlight), &m)
+				m["mix_recent_share_users"] = nil
+				out, _ := json.Marshal(m)
+				body = string(out)
+			}
+		default:
+			t.Errorf("asked %s", r.URL.Path)
+		}
+		return &http.Response{StatusCode: 200, Status: "200 OK", Header: http.Header{}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	})}, signer: sign.New(ua)}
+	c.login.Store(&login{cookie: "sessionid=s"})
+	return c
+}
+
+// Every chat of an inbox longer than Douyin answers names for at once gets
+// its peer's name and picture (#134).
+func TestChatNamesLongInbox(t *testing.T) {
+	names := map[string]string{}
+	var chats []Chat
+	for i := range 90 {
+		id := fmt.Sprint("peer", i)
+		names[id] = fmt.Sprint("朋友", i)
+		chats = append(chats, Chat{Peer: User{ID: id}})
+	}
+	c := fakeIMClient(t, "", names)
+	if err := c.names(chats); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range chats {
+		if ch.Peer.Name != names[ch.Peer.ID] || ch.Peer.Avatar != "https://p/"+ch.Peer.ID {
+			t.Fatalf("chat with %s: %+v", ch.Peer.ID, ch.Peer)
+		}
+	}
+}
+
+// Whom 分享 offers comes as Douyin's own panel lists them: those shared to
+// lately and those it sorts first, then mutual follows, then the rest
+// followed, then others; not whom the panel hides, nor blocked ones (#134).
+func TestShareFriendsListsAsDouyinPanel(t *testing.T) {
+	spotlight := `{"status_code":0,
+		"remove_share_panel_info":[{"sec_uid":"hidden"}],
+		"mix_recent_share_users":[{"sec_uid":"recent","conv_id":"c1"},{"conv_id":"group"},{"sec_uid":"hidden"}],
+		"sorted_info":[{"sec_uid":"close"},{"sec_uid":"recent"}],
+		"followings":[
+			{"sec_uid":"shop","nickname":"店铺","follow_status":1},
+			{"sec_uid":"mutual","nickname":"互关","follow_status":2},
+			{"sec_uid":"recent","nickname":"最近分享","follow_status":2},
+			{"sec_uid":"blocked","nickname":"拉黑","follow_status":2,"is_block":true},
+			{"sec_uid":"fan","nickname":"粉丝","follow_status":0}]}`
+	c := fakeIMClient(t, spotlight, map[string]string{"recent": "最近分享", "close": "常聊", "hidden": "隐藏"})
+	us, err := c.ShareFriends()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, u := range us {
+		got = append(got, u.Name)
+	}
+	if want := []string{"最近分享", "常聊", "互关", "店铺", "粉丝"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("share list %q, want %q", got, want)
 	}
 }
