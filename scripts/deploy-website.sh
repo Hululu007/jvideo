@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# 手动兜底：正常情况下 pages.yml 会自动发布官网，见 docs/MAINTAINING.md。
 # 发布官网到 jvideo.imfourj.cn：上传到新的 releases/site-<时间戳>，切换 current，保留最近 5 版。
 # 只换静态文件，不动 nginx。请从已合并的 main 执行。
 # 退回上一版：ssh ali-vps 'ln -sfn releases/<旧版目录> /var/www/jvideo-site/current'
