@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"runtime"
@@ -972,6 +973,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	svc := h.svc
 	quality := hp.quality
 	native := a.win != nil && media.NativeAvailable
+	readerFirst := a.hgSourceReader
 	customOpen := a.openHGStream != nil
 	openFn := a.openHGStream
 	if openFn == nil {
@@ -982,6 +984,9 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 		defer warm.Close()
 		var nextRendition int
 		var readerRetry *int
+		// readerNeeded: Source Reader played an encode Media Engine rejected.
+		// engineBack: Media Engine played one Source Reader could not open.
+		var readerNeeded, engineBack bool
 		openFromPlayback := func(pb hg.Playback, start hgPlaybackStart) (players, error) {
 			var key []byte
 			if pb.Protected {
@@ -1006,51 +1011,66 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				if err := ctx.Err(); err != nil {
 					return players{}, err
 				}
-				attemptCtx := ctx
-				var attemptCancel context.CancelFunc
-				if i < len(candidates)-1 {
-					attemptCtx, attemptCancel = context.WithTimeout(ctx, 12*time.Second)
-				}
 				var (
-					pl  players
-					err error
+					pl                     players
+					err                    error
+					readerTried, viaReader bool
 				)
+				openReader := func() {
+					readerTried = true
+					ro := opts
+					ro.SourceReader = true
+					var readerErr error
+					pl, readerErr = openFn(ctx, u, ro, native)
+					if viaReader = readerErr == nil; !viaReader {
+						log.Printf("hongguo: Source Reader could not open stream %d: %v", i, readerErr)
+					}
+				}
 				if i == start.candidate {
-					err = start.mediaEngineErr
+					err = start.mediaEngineErr // Media Engine already rejected this encode
 				}
-				if err == nil && cand.dash == nil && warm != nil && !customOpen && warmURL == u {
-					w := warm
-					warm = nil
-					pl, err = a.openHGStreamFromWarm(attemptCtx, w, native)
-					if err != nil {
-						w.Close()
+				if readerFirst && err == nil {
+					openReader() // on failure, Media Engine may play it after all
+				}
+				if !viaReader && err == nil {
+					attemptCtx := ctx
+					var attemptCancel context.CancelFunc
+					if i < len(candidates)-1 {
+						attemptCtx, attemptCancel = context.WithTimeout(ctx, 12*time.Second)
 					}
-				}
-				if pl.vp == nil && !hgSourceReaderError(hg.ClassifyError(err).Code) {
-					pl, err = openFn(attemptCtx, u, opts, native)
-				}
-				if attemptCancel != nil {
-					attemptCancel()
-				}
-				if hgSourceReaderError(hg.ClassifyError(err).Code) {
-					opts.SourceReader = true
-					var fallbackErr error
-					pl, fallbackErr = openFn(ctx, u, opts, native)
-					if fallbackErr != nil {
-						media.VideoDiagf("hongguo: Source Reader fallback failed: %v", fallbackErr)
-						i = cand.nextRendition - 1 // mirrors share the same encoding
-					} else {
-						err = nil
+					if cand.dash == nil && warm != nil && !customOpen && warmURL == u {
+						w := warm
+						warm = nil
+						pl, err = a.openHGStreamFromWarm(attemptCtx, w, native)
+						if err != nil {
+							w.Close()
+						}
 					}
+					if pl.vp == nil && !hgSourceReaderError(hg.ClassifyError(err).Code) {
+						pl, err = openFn(attemptCtx, u, opts, native)
+					}
+					if attemptCancel != nil {
+						attemptCancel()
+					}
+					engineBack = engineBack || err == nil && readerTried
 				}
-				if err == nil {
+				rejected := !viaReader && hgSourceReaderError(hg.ClassifyError(err).Code)
+				if rejected && !readerTried {
+					log.Printf("hongguo: Media Engine rejected stream %d (%v), opening it with Source Reader", i, err)
+					openReader()
+					readerNeeded = readerNeeded || viaReader
+				}
+				if viaReader || err == nil {
 					if cand.nextRendition < len(candidates) {
 						nextRendition = cand.nextRendition
 					}
-					if runtime.GOOS == "windows" && !opts.SourceReader {
+					if runtime.GOOS == "windows" && !viaReader {
 						readerRetry = new(i)
 					}
 					return pl, nil
+				}
+				if rejected {
+					i = cand.nextRendition - 1 // neither decoder plays this encode; its mirrors share it
 				}
 				lastErr = err
 				if ctx.Err() != nil {
@@ -1091,6 +1111,15 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 		}
 
 		a.post(func() {
+			// Media Engine rejects the same HEVC every time on a computer: once
+			// Source Reader played what it rejected, skip it and its prewarm.
+			if readerNeeded && !a.hgSourceReader {
+				a.hgSourceReader = true
+				log.Printf("hongguo: Media Engine rejects HEVC here; episodes open with Source Reader from now on")
+			} else if engineBack && a.hgSourceReader {
+				a.hgSourceReader = false
+				log.Printf("hongguo: Media Engine played what Source Reader could not; episodes try Media Engine first again")
+			}
 			if a.hg != h || h.player != hp || hp.loadGen != gen || ctx.Err() != nil {
 				pl.close()
 				cancel()
@@ -1307,7 +1336,7 @@ func (a *app) hgPrefetchEpisode(hp *hgPlayer, ep hg.Episode) {
 	hp.prefetchBusy = true
 	hp.prefetchEpID = ep.ID
 	gen, epID, svc, quality := hp.prefetchGen, ep.ID, h.svc, hp.quality
-	prewarm := a.win != nil && a.openHGStream == nil
+	prewarm := a.win != nil && a.openHGStream == nil && !a.hgSourceReader
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
 		pb, err := svc.ResolvePlayback(ctx, epID)

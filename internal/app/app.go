@@ -492,6 +492,7 @@ type app struct {
 	hgDirect             bool
 	hgSignerURL          string
 	hgSignerToken        string
+	hgSourceReader       bool // Media Engine here rejected 红果's HEVC: open episodes with Source Reader (#52)
 	hgSignerURLBox       ui.Handle
 	hgSignerTokenBox     ui.Handle
 	hgSignerURLFocused   bool

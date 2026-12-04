@@ -65,6 +65,7 @@ type settings struct {
 	HGDirect         *bool  `json:"hgDirect,omitempty"`
 	HGSignerURL      string `json:"hgSignerURL,omitempty"`
 	HGSignerToken    string `json:"hgSignerToken,omitempty"`
+	HGSourceReader   bool   `json:"hgSourceReader,omitempty"` // Media Engine here rejected 红果's HEVC (#52)
 	SubtitleSize  float32 `json:"subtitleSize,omitempty"` // 字幕大小, a scale of subSizes; 0 for 标准
 	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
 	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
@@ -138,6 +139,7 @@ func (s settings) equal(other settings) bool {
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
+		s.HGSourceReader == other.HGSourceReader &&
 		s.SubtitleSize == other.SubtitleSize &&
 		s.SeeThrough == other.SeeThrough &&
 		s.CloseAction == other.CloseAction &&
@@ -217,6 +219,7 @@ func (a *app) loadSettings(file string) {
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
+	a.hgSourceReader = s.HGSourceReader
 	a.applyThemeSource()
 	a.loudnessNorm = s.LoudnessNorm
 	loudnessNormNow.Store(a.loudnessNorm)
@@ -303,6 +306,7 @@ func (a *app) current() settings {
 		HGDirect:         &hgDirect,
 		HGSignerURL:      strings.TrimSpace(a.hgSignerURL),
 		HGSignerToken:    strings.TrimSpace(a.hgSignerToken),
+		HGSourceReader:   a.hgSourceReader,
 		SubtitleSize:     a.subSize,
 		SeeThrough:       a.seeThrough,
 		CloseAction:      onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),

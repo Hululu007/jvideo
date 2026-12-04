@@ -1192,7 +1192,7 @@ func (a *app) hgPrefetchDetailTargetEpisode(p *hgPage) {
 	p.prefetchEpID = ep.ID
 	p.prefetchBusy = true
 	gen, epID, svc, quality := p.prefetchGen, ep.ID, h.svc, a.hgQuality
-	prewarm := a.win != nil && a.openHGStream == nil
+	prewarm := a.win != nil && a.openHGStream == nil && !a.hgSourceReader
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
 		pb, err := svc.ResolvePlayback(ctx, epID)

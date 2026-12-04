@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -32,17 +33,25 @@ func openSourceReaderStream(ctx context.Context, source string, opts StreamOptio
 	}
 	path := file.Name()
 	route := localProxy.routeOf(proxyURL)
+	kind := "MP4"
+	start := time.Now()
 	switch {
 	case route != nil && route.dash != nil:
+		kind = "DASH"
 		err = writeSourceReaderDASH(ctx, file, route.dash)
 	case strings.HasSuffix(proxyURL, ".mp4"):
 		err = copySourceReaderMP4(ctx, file, proxyURL)
 	default:
 		err = errors.New("media: Source Reader fallback requires MP4 or DASH")
 	}
+	var size int64
+	if info, statErr := file.Stat(); statErr == nil {
+		size = info.Size()
+	}
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
 	}
+	log.Printf("Source Reader: wrote %s %d bytes in %v (error=%v)", kind, size, time.Since(start).Round(time.Millisecond), err)
 	var live *Live
 	if err == nil {
 		err = ctx.Err()
@@ -58,7 +67,6 @@ func openSourceReaderStream(ctx context.Context, source string, opts StreamOptio
 		live.Close()
 		return nil, err
 	}
-	VideoDiagf("Source Reader fallback opened")
 	return live, nil
 }
 
@@ -125,10 +133,12 @@ func writeSourceReaderDASH(ctx context.Context, dst io.Writer, p *dashPlan) erro
 }
 
 func openSourceReaderFile(path string, opts StreamOptions) (*Live, error) {
+	start := time.Now()
 	f, err := Open(path)
 	if err != nil {
 		return nil, err
 	}
+	log.Printf("Source Reader: file %dx%d %.0f fps, %v, audio=%v", f.W, f.H, f.fps, f.Duration.Round(time.Millisecond), f.hasAudio)
 	dec, err := f.Video()
 	if err != nil {
 		return nil, err
@@ -149,7 +159,7 @@ func openSourceReaderFile(path string, opts StreamOptions) (*Live, error) {
 		}
 		sound = &mp4Sound{AudioDecoder: a, first: first[:n]}
 	}
-	vp, err := ui.NewVideoPlayer(dec)
+	vp, err := ui.NewVideoPlayer(dec) // decodes the first picture
 	if err != nil {
 		dec.Close()
 		if sound != nil {
@@ -157,6 +167,8 @@ func openSourceReaderFile(path string, opts StreamOptions) (*Live, error) {
 		}
 		return nil, err
 	}
+	w, h := vp.Size()
+	log.Printf("Source Reader: first picture %dx%d after %v", w, h, time.Since(start).Round(time.Millisecond))
 	vp.Pause()
 	vp.SetMuted(true)
 	live := newLive(vp, func() {
