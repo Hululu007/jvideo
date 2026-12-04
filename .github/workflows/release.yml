@@ -228,6 +228,13 @@ jobs:
           )
           go run ./cmd/sign-update -in artifacts/SHA256SUMS.txt -out artifacts/SHA256SUMS.txt.sig
           test -s artifacts/SHA256SUMS.txt.sig
+          # 用客户端内置公钥回验：Secret 与 defaultUpdatePublicKey 不配对时，发出去的版本会被所有新客户端拒绝更新。
+          pub=$(sed -n 's/^[[:space:]]*defaultUpdatePublicKey[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' internal/app/update_release.go)
+          if [ -z "$pub" ] || [ "${pub#PLACEHOLDER_}" != "$pub" ]; then
+            echo "::error::internal/app/update_release.go 的 defaultUpdatePublicKey 仍是占位值，拒绝发版。"
+            exit 1
+          fi
+          go run ./cmd/sign-update -in artifacts/SHA256SUMS.txt -verify artifacts/SHA256SUMS.txt.sig -pub "$pub"
 
       - name: 创建或更新 GitHub 正式 Release
         id: publish
