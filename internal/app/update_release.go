@@ -23,8 +23,8 @@ import (
 
 const (
 	defaultMirrorFeedURL   = "https://download.imfourj.cn/jvideo/latest.json"
-	defaultGitHubFeedURL   = "https://api.github.com/repos/deepfry666/myvideo/releases/latest"
-	defaultReleasesPageURL = "https://github.com/deepfry666/myvideo/releases"
+	defaultGitHubFeedURL   = "https://api.github.com/repos/deepfry666/jvideo/releases/latest"
+	defaultReleasesPageURL = "https://github.com/deepfry666/jvideo/releases"
 
 	checksumAssetName  = "SHA256SUMS.txt"
 	updateTempPrefix   = "jvideo-update-"

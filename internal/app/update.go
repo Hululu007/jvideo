@@ -12,7 +12,7 @@ import (
 
 // Jvideo checks its own releases from the domestic direct mirror first
 // (download.imfourj.cn/jvideo/latest.json) and falls back to the
-// deepfry666/myvideo GitHub Release API. Packaged builds check shortly after
+// deepfry666/jvideo GitHub Release API. Packaged builds check shortly after
 // launch and every few hours unless disabled in settings, and users can also
 // check manually in settings. A newer version shows as a compact pill in the
 // top-right bar; clicking it opens the release notes and install dialog.
