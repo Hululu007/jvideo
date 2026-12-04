@@ -1101,7 +1101,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			at = s.at()
 			if s.v.Live == nil {
 				if a.watch(s, at) { // after this frame, which is building the stage
-					a.post(func() { a.lastNav = time.Time{}; a.step(1) })
+					a.advanceAfterFrame(p, s)
 				}
 				a.loadDanmaku(s, at)
 			}

@@ -2555,7 +2555,8 @@ func (a *app) prepare(s *slot) {
 			cancel()
 			s.players, s.err = pl, err
 			if err == nil {
-				s.lastAt, s.resume = resume, 0
+				s.lastAt, s.resume = 0, 0
+				s.seekTarget, s.seeking = resume, resume > 0 && s.live != nil
 			}
 			if s.live != nil && s.v.Live == nil {
 				s.live.SetSpeed(a.rate())
@@ -3025,6 +3026,17 @@ func (a *app) step(d int) {
 		}
 	}
 	a.fill()
+}
+
+// advanceAfterFrame lets a manual selection made after this frame take precedence.
+func (a *app) advanceAfterFrame(p *page, s *slot) {
+	a.post(func() {
+		if !a.autoNext || a.paused || !a.isShortVideo() || a.cur() != p || !p.plays() || p.idx >= len(p.list) || p.list[p.idx] != s {
+			return
+		}
+		a.lastNav = time.Time{}
+		a.step(1)
+	})
 }
 
 // watch follows where s plays, at, and reports whether it has looped back

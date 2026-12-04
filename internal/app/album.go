@@ -285,7 +285,7 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 		s.clock.show(i+1, now)
 	case a.autoNext && p.idx+1 < len(p.list) && p.list[p.idx] == s:
 		s.clock.stop(now) // once: the step comes after this frame
-		a.post(func() { a.lastNav = time.Time{}; a.step(1) })
+		a.advanceAfterFrame(p, s)
 		return 0
 	case n > 1:
 		s.clock.show(0, now)
