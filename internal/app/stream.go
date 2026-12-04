@@ -139,7 +139,7 @@ func (p *streamPlayer) update() {
 		return
 	}
 	if p.engine != nil {
-		p.live.Sync()
+		p.syncEngine()
 		return
 	}
 	now := time.Now()
@@ -251,10 +251,19 @@ func pictureWait(p videoPlayer) time.Duration {
 	return 0
 }
 
+func (p *streamPlayer) syncEngine() {
+	p.live.Sync()
+	if vp := p.live.Player(); vp != nil && vp != p.engine {
+		p.engine = vp
+		p.lastUpdate, p.waitFrom = time.Time{}, time.Now()
+		p.hasPos = false
+	}
+}
+
 func video(c *ui.Context, p videoPlayer) ui.Element {
 	if s, ok := p.(*streamPlayer); ok {
 		if s.engine != nil {
-			s.live.Sync()
+			s.syncEngine()
 			s.watch(time.Now(), c.Preferences().ReduceMotion)
 			return ui.Video(c, s.engine)
 		}
