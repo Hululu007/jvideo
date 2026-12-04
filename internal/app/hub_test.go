@@ -11,6 +11,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
+	"douyin/internal/netease"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -27,6 +28,9 @@ func newHubApp(t *testing.T) *app {
 	a.posted = make(chan func(), 64)
 	a.newHGService = func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil }
 	a.newBiliService = func(bili.Config) bili.Service { return &stubBiliService{} }
+	// Keep the hub off the network: an unstubbed 网易云 searches the real API,
+	// which overseas CI runners can take longer than drainPost waits to answer.
+	a.newNeteaseService = func(netease.Config) netease.Service { return &stubNeteaseService{} }
 	return a
 }
 
