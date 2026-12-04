@@ -97,7 +97,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          want=$(grep -oE 'releases/v[0-9]+\.[0-9]+\.[0-9]+/' _site/index.html | head -1)
-          curl -fsSL --retry 3 --retry-delay 3 --max-time 20 https://jvideo.imfourj.cn/ | grep -qF "$want" \
+          want=$(grep -oEm1 'releases/v[0-9]+\.[0-9]+\.[0-9]+/' _site/index.html)
+          live=$(curl -fsSL --retry 3 --retry-delay 3 --max-time 20 https://jvideo.imfourj.cn/)
+          grep -qF "$want" <<< "$live" \
             || { echo "::error::jvideo.imfourj.cn 没有显示 ${want}"; exit 1; }
           echo "jvideo.imfourj.cn 已更新到 ${want}"
