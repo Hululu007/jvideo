@@ -1744,6 +1744,10 @@ func (a *app) escape() {
 		a.upd.dialogOpen = false
 		return
 	}
+	if a.upd.whatsNewOpen {
+		a.upd.whatsNewOpen = false
+		return
+	}
 	if a.settingsOpen {
 		a.settingsOpen = false
 		return

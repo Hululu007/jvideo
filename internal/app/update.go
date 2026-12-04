@@ -31,17 +31,88 @@ type release struct {
 
 // updates is where updating is at, on the main thread like the rest of app.
 type updates struct {
-	check      func(context.Context) (*release, error) // nil while the build cannot update; a nil release when up to date
-	auto       bool                                    // checking by itself (the settings)
-	checking   bool
-	latest     bool   // the last check found nothing newer
-	checkErr   string // why the last check asked for in the settings failed
-	found      *release
-	dialogOpen bool // the release notes & install dialog is open
-	dismissed  bool // user clicked 稍后再说 for the current found version
-	busy       bool // downloading and installing found
-	progress   float64
-	err        string // why installing failed
+	check           func(context.Context) (*release, error) // nil while the build cannot update; a nil release when up to date
+	appVersion      func() string                           // nil defaults to mygo.App.Version; overridable in tests
+	changelog       []changelogRelease                      // optional override in tests; nil uses embedded CHANGELOG.md
+	changelogOpen   map[string]bool                         // expanded versions in 设置 → 更新
+	auto            bool                                    // checking by itself (the settings)
+	checking        bool
+	latest          bool   // the last check found nothing newer
+	checkErr        string // why the last check asked for in the settings failed
+	found           *release
+	dialogOpen      bool // the release notes & install dialog is open
+	dismissed       bool // user clicked 稍后再说 for the current found version
+	busy            bool // downloading and installing found
+	progress        float64
+	err             string            // why installing failed
+	lastSeenVersion string            // persisted in settings.json to detect upgrades once
+	whatsNewOpen    bool              // post-upgrade release notes dialog is open
+	whatsNewRelease *changelogRelease // version notes shown in whatsNewDialog
+}
+
+func (u *updates) modalOpen() bool {
+	return u.dialogOpen || u.whatsNewOpen
+}
+
+func (a *app) currentAppVersion() string {
+	if a.upd.appVersion != nil {
+		return strings.TrimSpace(a.upd.appVersion())
+	}
+	return strings.TrimSpace(mygo.App.Version())
+}
+
+func (a *app) changelogReleases() []changelogRelease {
+	if len(a.upd.changelog) > 0 {
+		return a.upd.changelog
+	}
+	return getEmbeddedChangelog()
+}
+
+func (a *app) changelogForVersion(version string) (changelogRelease, bool) {
+	want, ok := parseSemver(version)
+	if !ok {
+		return changelogRelease{}, false
+	}
+	for _, rel := range a.changelogReleases() {
+		if v, ok := parseSemver(rel.Version); ok && v.compare(want) == 0 {
+			return rel, true
+		}
+	}
+	return changelogRelease{}, false
+}
+
+// maybeOpenWhatsNew detects when an existing user just upgraded to a newer
+// packaged Jvideo version and shows that version's release notes once.
+func (a *app) maybeOpenWhatsNew(settingsExisted bool) {
+	curRaw := a.currentAppVersion()
+	if curRaw == "" {
+		return
+	}
+	curVer, ok := parseSemver(curRaw)
+	if !ok {
+		return
+	}
+	cur := curVer.String()
+	prevRaw := strings.TrimSpace(a.upd.lastSeenVersion)
+	if !settingsExisted {
+		a.upd.lastSeenVersion = cur
+		return
+	}
+	upgraded := false
+	if prevRaw == "" {
+		upgraded = true
+	} else if prevVer, ok := parseSemver(prevRaw); ok && prevVer.compare(curVer) < 0 {
+		upgraded = true
+	}
+	a.upd.lastSeenVersion = cur
+	if !upgraded {
+		return
+	}
+	if rel, ok := a.changelogForVersion(cur); ok && (len(rel.Items) > 0 || rel.Intro != "") {
+		cp := rel
+		a.upd.whatsNewRelease = &cp
+		a.upd.whatsNewOpen = true
+	}
 }
 
 // watchUpdates wires Jvideo's release checker and, for packaged builds, checks
@@ -198,6 +269,9 @@ func (a *app) updatePill(c *ui.Context) {
 	})
 	if b.Clicked() {
 		u.dialogOpen = !u.dialogOpen
+		if u.dialogOpen {
+			u.whatsNewOpen = false
+		}
 	}
 }
 
@@ -212,7 +286,7 @@ func (a *app) updateDialog(c *ui.Context) {
 	r := u.found
 	ui.DialogBase(c.Key("update-dialog"), &u.dialogOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(400).Padding(18, 20, 20, 20).Gap(12).Radius(14).Background(pal.popover).
+		panel.Width(440).Padding(18, 20, 20, 20).Gap(12).Radius(14).Background(pal.popover).
 			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label("发现新版本")
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -224,7 +298,7 @@ func (a *app) updateDialog(c *ui.Context) {
 				title = "正在安装 v" + r.Version
 			}
 			ui.Text(c, title).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
-			if cur := mygo.App.Version(); cur != "" {
+			if cur := a.currentAppVersion(); cur != "" {
 				ui.Text(c, "当前 v"+cur).FontSize(11.5).TextColor(pal.faint)
 			}
 			if iconButton(c.Key("close-update"), iconClose, 16, pal.muted, "关闭更新窗口").Clicked() {
@@ -232,17 +306,12 @@ func (a *app) updateDialog(c *ui.Context) {
 			}
 		})
 
-		lines := parseReleaseNotes(r.Notes)
-		if len(lines) > 0 {
-			ui.Column(c).Gap(6).Padding(10, 12).Radius(10).Background(pal.hover).Children(func() {
+		items := parseReleaseNoteItems(r.Notes)
+		if len(items) > 0 {
+			ui.Column(c).Gap(8).Padding(12, 14).Radius(10).Background(pal.hover).Children(func() {
 				ui.Text(c, "更新内容").FontSize(12).FontWeight(600).TextColor(pal.muted)
-				ui.Scroll(c.Key("update-notes")).MaxHeight(180).Gap(6).Children(func() {
-					for i, line := range lines {
-						ui.Row(c.Key(i)).Gap(8).AlignItems(ui.Start).Children(func() {
-							ui.Box(c).Size(5, 5).Radius(3).Background(pal.accent).Margin(6, 0, 0, 0)
-							ui.Text(c, line).FontSize(12.5).TextColor(pal.text).Grow(1).Shrink(1).MinWidth(0)
-						})
-					}
+				ui.Scroll(c.Key("update-notes")).MaxHeight(220).Gap(8).Children(func() {
+					renderReleaseNoteItems(c, items)
 				})
 			})
 		} else {
@@ -267,7 +336,7 @@ func (a *app) updateDialog(c *ui.Context) {
 						ui.Text(c, right).FontSize(12).FontWeight(600).TextColor(pal.strong)
 					}
 				})
-				const trackW = float32(360)
+				const trackW = float32(400)
 				fillW := max(float32(0), min(trackW, trackW*float32(u.progress)))
 				ui.Box(c).Width(trackW).Height(6).Radius(3).Clip().Background(pal.hover).Children(func() {
 					if fillW > 0 {
@@ -314,18 +383,53 @@ func (a *app) updateDialog(c *ui.Context) {
 	})
 }
 
-func parseReleaseNotes(raw string) []string {
-	var out []string
-	for _, line := range strings.Split(raw, "\n") {
-		s := strings.TrimSpace(line)
-		if s == "" || strings.HasPrefix(s, "#") {
-			continue
-		}
-		s = strings.TrimLeft(s, "-*• ")
-		s = strings.TrimSpace(s)
-		if s != "" {
-			out = append(out, s)
-		}
+// whatsNewDialog shows the current version's release notes once after upgrading.
+func (a *app) whatsNewDialog(c *ui.Context) {
+	u := &a.upd
+	if !u.whatsNewOpen || u.whatsNewRelease == nil {
+		u.whatsNewOpen = false
+		return
 	}
-	return out
+	rel := u.whatsNewRelease
+	ui.DialogBase(c.Key("whats-new-dialog"), &u.whatsNewOpen, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.45))
+		panel.Width(440).Padding(18, 20, 20, 20).Gap(12).Radius(14).Background(pal.popover).
+			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label("已更新至新版本")
+
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Box(c).Size(9, 9).Radius(5).Background(pal.accent)
+			ui.Text(c, "已更新至 v"+rel.Version).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			if iconButton(c.Key("close-whats-new"), iconClose, 16, pal.muted, "关闭更新说明").Clicked() {
+				u.whatsNewOpen = false
+			}
+		})
+
+		ui.Column(c).Gap(8).Padding(12, 14).Radius(10).Background(pal.hover).Children(func() {
+			ui.Text(c, "本次更新内容").FontSize(12).FontWeight(600).TextColor(pal.muted)
+			ui.Scroll(c.Key("whats-new-notes")).MaxHeight(240).Gap(8).Children(func() {
+				if rel.Intro != "" {
+					ui.Text(c, rel.Intro).FontSize(12.5).TextColor(pal.muted)
+				}
+				renderReleaseNoteItems(c, rel.Items)
+			})
+		})
+
+		ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
+			all := ui.ButtonBase(c.Key("whats-new-history")).Height(32).PaddingX(14).Radius(8).Center().FocusRing(false).Label("查看历史更新")
+			all.Background(onOff(all.Hovered(), pal.hover, ui.Color{})).Children(func() {
+				ui.Text(c, "查看历史更新").FontSize(13).TextColor(pal.muted)
+			})
+			if all.Clicked() {
+				u.whatsNewOpen = false
+				a.openSettings(settingsUpdate)
+			}
+			ok := ui.ButtonBase(c.Key("whats-new-ok")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).Label("知道了")
+			ok.Background(onOff(ok.Hovered(), pal.accent.Alpha(0.9), pal.accent)).Children(func() {
+				ui.Text(c, "知道了").FontSize(13).FontWeight(600).TextColor(white)
+			})
+			if ok.Clicked() {
+				u.whatsNewOpen = false
+			}
+		})
+	})
 }

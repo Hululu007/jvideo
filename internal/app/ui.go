@@ -89,13 +89,13 @@ func (a *app) view(c *ui.Context) {
 	defer a.mainVideo.end()
 	switch a.mode {
 	case modeHongguo:
-		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.brandMenuOpen || a.hgModalOpen() || a.picViewer.open
+		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.brandMenuOpen || a.hgModalOpen() || a.picViewer.open
 	case modeBili:
-		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.pipOn || a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.brandMenuOpen || a.biliModalOpen() || a.picViewer.open
+		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.pipOn || a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.brandMenuOpen || a.biliModalOpen() || a.picViewer.open
 	case modeNetease:
 		a.mainVideo.off = true
 	default:
-		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.dialogOpen || a.closePromptOpen || a.loginOpen && a.login.verify && a.web.v != nil
+		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.modalOpen() || a.closePromptOpen || a.loginOpen && a.login.verify && a.web.v != nil
 	}
 	a.syncClip() // as the slideshow moved on, or the mode changed
 	a.syncAwake()
@@ -123,9 +123,9 @@ func (a *app) view(c *ui.Context) {
 		((a.bili.player != nil && (c.Focused(a.bili.player.dmInputBox) || c.Focused(a.bili.player.cmInputBox))) ||
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
 	neteaseSearchFocused := a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox)
-	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.dialogOpen || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open
+	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
-	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.dialogOpen && !liveInputFocused && !commentInputFocused {
+	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.modalOpen() && !liveInputFocused && !commentInputFocused {
 		letters := !modalOpen && !textFocused
 		onArrow(c, ui.KeyDown, letters, func() { a.step(1) })
 		onArrow(c, ui.KeyUp, letters, func() { a.step(-1) })
@@ -158,7 +158,7 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
 	ui.Themed(c, &mt).Background(ui.Transparent).Fill().Children(func() {
 		root := ui.Box(c).Fill()
-		shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.dialogOpen || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+		shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.modalOpen() || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
 		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 			// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
 			// around everything it comes before a button the pointer focused,
@@ -258,6 +258,7 @@ func (a *app) view(c *ui.Context) {
 	a.downloadConfirmDialog(c)
 	a.closePromptDialog(c)
 	a.updateDialog(c)
+	a.whatsNewDialog(c)
 	a.picViewerDialog(c) // comment pictures, of whichever mode
 	if a.isShortVideo() {
 		a.commentGroupDialog(c)

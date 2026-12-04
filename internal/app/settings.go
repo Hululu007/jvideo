@@ -43,6 +43,7 @@ type settings struct {
 	Muted           bool     `json:"muted"`
 	StartMute       *bool    `json:"startMute,omitempty"` // 启动时静音: nil or true starts Douyin silent
 	AutoCheckUpdate *bool    `json:"autoCheckUpdate,omitempty"` // nil or true enables automatic update checks
+	LastSeenVersion string   `json:"lastSeenVersion,omitempty"` // last app version whose release notes were seen
 	Theme          string   `json:"theme,omitempty"`     // "", "light", or "dark"
 	StartPage        string `json:"startPage,omitempty"`        // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
 	DownloadDir      string `json:"downloadDir,omitempty"`      // Douyin download directory; "" for ~/Downloads
@@ -113,6 +114,7 @@ func (s settings) equal(other settings) bool {
 		s.Muted == other.Muted &&
 		eqBoolPtr(s.StartMute, other.StartMute, true) &&
 		eqBoolPtr(s.AutoCheckUpdate, other.AutoCheckUpdate, true) &&
+		s.LastSeenVersion == other.LastSeenVersion &&
 		s.Theme == other.Theme &&
 		s.StartPage == other.StartPage &&
 		s.DownloadDir == other.DownloadDir &&
@@ -159,7 +161,9 @@ func settingsFile() string {
 // puts them in place.
 func (a *app) loadSettings(file string) {
 	s := defaultSettings
+	settingsExisted := false
 	if b, err := os.ReadFile(file); err == nil {
+		settingsExisted = true
 		json.Unmarshal(b, &s) // a damaged file leaves the defaults
 	} else if !errors.Is(err, os.ErrNotExist) {
 		a.toast = "设置没读出来：" + err.Error()
@@ -173,6 +177,7 @@ func (a *app) loadSettings(file string) {
 		autoCheckUpdate = *s.AutoCheckUpdate
 	}
 	a.autoNext, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
+	a.upd.lastSeenVersion = strings.TrimSpace(s.LastSeenVersion)
 	a.setSkipLive(s.SkipLive)
 	a.setDanmakuStyle(danmakuStyle{
 		Speed:   s.DanmakuSpeed,
@@ -226,6 +231,7 @@ func (a *app) loadSettings(file string) {
 		a.uiScale = s.UIScale
 	}
 	a.settingsFile, a.saved = file, a.current()
+	a.maybeOpenWhatsNew(settingsExisted)
 }
 
 // current is the settings as they are now.
@@ -266,6 +272,7 @@ func (a *app) current() settings {
 		Muted:            a.muted && !a.startMuted,
 		StartMute:        boolFalse(a.startMuteOff),
 		AutoCheckUpdate:  autoCheckUpdate,
+		LastSeenVersion:  strings.TrimSpace(a.upd.lastSeenVersion),
 		Theme:            a.theme,
 		StartPage:        a.startPage,
 		DownloadDir:      strings.TrimSpace(a.downloadDir),
@@ -1301,7 +1308,7 @@ func (a *app) settingsBody(c *ui.Context) {
 			douyinAccountRow()
 		})
 	case settingsUpdate:
-		cur := strings.TrimSpace(mygo.App.Version())
+		cur := a.currentAppVersion()
 		verTitle := "当前版本（开发版）"
 		if cur != "" {
 			verTitle = "当前版本 v" + cur
@@ -1333,6 +1340,7 @@ func (a *app) settingsBody(c *ui.Context) {
 						}
 						if ui.Button(c.Key("update-open-dialog"), actionLabel).Clicked() {
 							a.settingsOpen = false
+							a.upd.whatsNewOpen = false
 							a.upd.dialogOpen = true
 						}
 					}
@@ -1359,5 +1367,80 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 		})
+
+		if a.upd.found != nil {
+			foundItems := parseReleaseNoteItems(a.upd.found.Notes)
+			group("新版本 v"+a.upd.found.Version+" 更新内容", func() {
+				ui.Column(c).Gap(8).Padding(12, 16, 14, 16).Children(func() {
+					if len(foundItems) > 0 {
+						renderReleaseNoteItems(c, foundItems)
+					} else {
+						ui.Text(c, "包含最新功能改进与问题修复，点击上方「查看更新」了解详情并安装。").FontSize(12.5).TextColor(pal.muted)
+					}
+				})
+			})
+		}
+
+		if releases := a.changelogReleases(); len(releases) > 0 {
+			defaultOpenVer := releases[0].Version
+			if cur != "" {
+				for _, rel := range releases {
+					if rel.Version == cur {
+						defaultOpenVer = rel.Version
+						break
+					}
+				}
+			}
+			group("更新内容", func() {
+				for idx, rel := range releases {
+					if idx > 0 {
+						ui.Box(c).Height(1).Background(pal.hairline)
+					}
+					expanded, hasState := a.upd.changelogOpen[rel.Version]
+					if !hasState {
+						expanded = rel.Version == defaultOpenVer
+					}
+					hdr := ui.ButtonBase(c.Key("changelog-ver-"+rel.Version)).MinHeight(46).Padding(10, 12, 10, 12).Margin(2, 4).
+						Radius(10).AlignItems(ui.Center).FocusRing(false).Label("版本 v" + rel.Version + " 更新内容")
+					if hdr.Hovered() {
+						hdr.Background(pal.press)
+					}
+					hdr.Children(func() {
+						ui.Row(c).Gap(8).Grow(1).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, "v"+rel.Version).FontSize(14).FontWeight(600).TextColor(pal.strong)
+							tag := ""
+							switch {
+							case cur != "" && rel.Version == cur:
+								tag = "当前版本"
+							case idx == 0 && cur == "":
+								tag = "最新"
+							}
+							if tag != "" {
+								ui.Box(c).Height(20).PaddingX(7).Radius(6).AlignItems(ui.Center).
+									Background(pal.accent.Alpha(0.14)).Children(func() {
+									ui.Text(c, tag).FontSize(11).FontWeight(600).TextColor(pal.accent).SingleLine()
+								})
+							}
+							ui.Box(c).Grow(1)
+							ui.Icon(c, onOff(expanded, iconChevronDown, iconNext)).Size(14, 14).TextColor(pal.faint)
+						})
+					})
+					if hdr.Clicked() {
+						if a.upd.changelogOpen == nil {
+							a.upd.changelogOpen = map[string]bool{}
+						}
+						a.upd.changelogOpen[rel.Version] = !expanded
+					}
+					if expanded {
+						ui.Column(c).Gap(8).Padding(2, 16, 14, 16).Children(func() {
+							if rel.Intro != "" {
+								ui.Text(c, rel.Intro).FontSize(12.5).TextColor(pal.muted)
+							}
+							renderReleaseNoteItems(c, rel.Items)
+						})
+					}
+				}
+			})
+		}
 	}
 }
