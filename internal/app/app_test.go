@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -219,6 +220,25 @@ func TestLiveSearchEnter(t *testing.T) {
 	tt.Frame()
 	if len(a.pages) != 2 || a.cur().title != "搜索：猫" || !tt.HasText("搜索：猫") {
 		t.Fatalf("after Enter: %d pages", len(a.pages))
+	}
+}
+
+// On the 直播 tab the search box searches the rooms on air, in a page that is
+// itself a 直播 page, so searching there again searches rooms too. The
+// client is offline: every request fails at once.
+func TestSearchFromLiveTab(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dt := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = dt })
+	http.DefaultTransport = &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return nil, errors.New("offline") }}
+	c, _ := dy.New() // no ttwid offline; the client works on without one
+	live := stub("直播", 1)
+	live.grid, live.liveOnly = true, true
+	a := withRoots(&app{c: c, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64)})
+	a.pages = append(a.pages, live)
+	a.search("王者荣耀")
+	if p := a.cur(); p.title != "直播搜索：王者荣耀" || !p.isLiveOnly() || p.verifyPath != dy.SearchLiveVerifyPath("王者荣耀") {
+		t.Fatalf("opened %q liveOnly=%v", p.title, p.isLiveOnly())
 	}
 }
 
@@ -1411,24 +1431,33 @@ func waitFor(t *testing.T, a *app, tt *ui.Tester, ok func() bool) {
 	t.Fatal("timed out")
 }
 
-// 分享 opens a panel of the accounts followed, which its search narrows,
-// typing a space without pausing; a 分享 sends the video to one, showing
-// 发送中… then 已分享; one that fails goes back to 分享 and says why.
+// 分享 opens a panel of whom Douyin's share panel offers, not everyone
+// followed (#53), which its search narrows, typing a space without pausing;
+// a 分享 sends the video to one, showing 发送中… then 已分享; one that fails
+// goes back to 分享 and says why.
 func TestSharePanel(t *testing.T) {
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
 	ready(t, p.list[0])
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
-		follows: []dy.User{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}}})
+		follows: []dy.User{{ID: "z", Name: "只关注没聊过"}}})
+	a.friendsToShare = func() ([]dy.User, error) {
+		return []dy.User{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}}, nil
+	}
 	answer := make(chan error)
 	var sent []string
-	a.sendShare = func(v dy.Video, name string) error { sent = append(sent, v.ID+" "+name); return <-answer }
+	a.sendShare = func(v dy.Video, u dy.User) error { sent = append(sent, v.ID+" "+u.Name); return <-answer }
 	tt := newTester(a)
 	if err := tt.Click("分享"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") {
+	if !tt.HasText("载入中…") {
+		t.Fatalf("before the friends come: %q", tt.Texts())
+	}
+	waitFor(t, a, tt, func() bool { return len(a.shareFriends) == 2 })
+	tt.Frame()
+	if tt.HasText("只关注没聊过") || !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") {
 		t.Fatalf("panel shows %q", tt.Texts())
 	}
 	tt.Click("搜索朋友")
@@ -2092,6 +2121,64 @@ func TestHistoryLoadsAnew(t *testing.T) {
 	settle()
 	if fmt.Sprint(did) != fmt.Sprintf("[told v1 load %d]", loads) || first() == shown {
 		t.Fatalf("shown again: %q, %s first (was %s)", did, first(), shown)
+	}
+}
+
+// 观看历史's search field finds, on Enter, the videos whose caption or author
+// has every word typed, through all of the history: pages with none are gone
+// through, and 观看历史 itself stays as it was (#61).
+func TestFindInHistory(t *testing.T) {
+	pages := [][]dy.Video{
+		{{ID: "a", Desc: "橘猫 跳舞", Author: "甲"}, {ID: "b", Desc: "做饭", Author: "乙"}},
+		{{ID: "c", Desc: "旅行", Author: "丙"}},
+		{{ID: "d", Desc: "日常", Author: "跳舞的橘猫"}, {ID: "e", Desc: "橘猫睡觉", Author: "丁"}},
+	}
+	from := func() dy.Pager[dy.Video] {
+		i := 0
+		return func() ([]dy.Video, error) {
+			if i == len(pages) {
+				return nil, nil
+			}
+			i++
+			return pages[i-1], nil
+		}
+	}
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, me: dy.User{ID: "me"}, signedIn: true, posted: make(chan func(), 64)})
+	h := &page{title: "观看历史", grid: true, next: from(), restart: from}
+	a.mine = map[string]*page{"观看历史": h}
+	tt := newTester(a)
+	run := func(p *page) {
+		t.Helper()
+		for tt.Frame(); p.fetching || !p.done; tt.Frame() {
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s never finished loading", p.title)
+			}
+		}
+	}
+	a.showMine("观看历史")
+	run(h)
+	if err := tt.Click("搜索观看历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("橘猫 跳舞")
+	tt.Key(0, ui.KeyEnter)
+	q := a.cur()
+	if q == h {
+		t.Fatal("Enter opened no results")
+	}
+	run(q)
+	var found, kept []string
+	for _, s := range q.list {
+		found = append(found, s.v.ID)
+	}
+	for _, s := range h.list {
+		kept = append(kept, s.v.ID)
+	}
+	if fmt.Sprint(found) != "[a d]" || fmt.Sprint(kept) != "[a b c d e]" || !tt.HasText("观看历史里的「橘猫 跳舞」") {
+		t.Fatalf("found %v (history %v), texts %q", found, kept, tt.Texts())
 	}
 }
 

@@ -9,8 +9,8 @@
 
 <p align="center">
   <a href="https://jvideo.imfourj.cn/"><b>官网</b></a> ·
-  <a href="https://download.imfourj.cn/jvideo/releases/v0.3.1/jvideo-setup-0.3.1-amd64.exe"><b>下载 Windows 版</b></a> ·
-  <a href="https://download.imfourj.cn/jvideo/releases/v0.3.1/jvideo-0.3.1-arm64.dmg"><b>下载 macOS 版</b></a> ·
+  <a href="https://download.imfourj.cn/jvideo/releases/v0.3.2/jvideo-setup-0.3.2-amd64.exe"><b>下载 Windows 版</b></a> ·
+  <a href="https://download.imfourj.cn/jvideo/releases/v0.3.2/jvideo-0.3.2-arm64.dmg"><b>下载 macOS 版</b></a> ·
   <a href="CHANGELOG.md">更新说明</a> ·
   <a href="https://github.com/deepfry666/jvideo/issues">反馈问题</a>
 </p>
@@ -61,17 +61,17 @@
 
 | 平台 | 国内直连镜像（不用代理） | GitHub Release |
 | --- | --- | --- |
-| **Windows (x64 安装包)** | [jvideo-setup-0.3.1-amd64.exe](https://download.imfourj.cn/jvideo/releases/v0.3.1/jvideo-setup-0.3.1-amd64.exe) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.3.1/jvideo-setup-0.3.1-amd64.exe) |
-| **macOS (Apple Silicon / M 系列)** | [jvideo-0.3.1-arm64.dmg](https://download.imfourj.cn/jvideo/releases/v0.3.1/jvideo-0.3.1-arm64.dmg) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.3.1/jvideo-0.3.1-arm64.dmg) |
-| **macOS (Intel)** | [jvideo-0.3.1-amd64.dmg](https://download.imfourj.cn/jvideo/releases/v0.3.1/jvideo-0.3.1-amd64.dmg) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.3.1/jvideo-0.3.1-amd64.dmg) |
-| **校验文件 / 版本清单** | [SHA256SUMS.txt](https://download.imfourj.cn/jvideo/releases/v0.3.1/SHA256SUMS.txt) · [latest.json](https://download.imfourj.cn/jvideo/latest.json) | [全部版本](https://github.com/deepfry666/jvideo/releases/latest) |
+| **Windows (x64 安装包)** | [jvideo-setup-0.3.2-amd64.exe](https://download.imfourj.cn/jvideo/releases/v0.3.2/jvideo-setup-0.3.2-amd64.exe) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.3.2/jvideo-setup-0.3.2-amd64.exe) |
+| **macOS (Apple Silicon / M 系列)** | [jvideo-0.3.2-arm64.dmg](https://download.imfourj.cn/jvideo/releases/v0.3.2/jvideo-0.3.2-arm64.dmg) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.3.2/jvideo-0.3.2-arm64.dmg) |
+| **macOS (Intel)** | [jvideo-0.3.2-amd64.dmg](https://download.imfourj.cn/jvideo/releases/v0.3.2/jvideo-0.3.2-amd64.dmg) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.3.2/jvideo-0.3.2-amd64.dmg) |
+| **校验文件 / 版本清单** | [SHA256SUMS.txt](https://download.imfourj.cn/jvideo/releases/v0.3.2/SHA256SUMS.txt) · [latest.json](https://download.imfourj.cn/jvideo/latest.json) | [全部版本](https://github.com/deepfry666/jvideo/releases/latest) |
 
 - **macOS 首次打开提示「无法验证开发者」或「已损坏」**：安装包目前为 ad-hoc 签名，打开 DMG 拖入「应用程序」后，如遇系统拦截可在终端执行 `xattr -dr com.apple.quarantine /Applications/Jvideo.app` 或在「系统设置 → 隐私与安全性」中点击「仍要打开」。
 - **Windows SmartScreen 提示**：安装包暂无商业代码签名，若提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。
 - **从 0.2.0 升级**：退出 Jvideo 后运行新版安装器，保留原安装目录即可覆盖安装。从 0.2.1 起可在「设置 → 更新」检查后续版本。
 - **SHA-256 校验**：
-  - macOS：`shasum -a 256 jvideo-0.3.1-arm64.dmg`
-  - Windows PowerShell：`Get-FileHash .\jvideo-setup-0.3.1-amd64.exe -Algorithm SHA256`
+  - macOS：`shasum -a 256 jvideo-0.3.2-arm64.dmg`
+  - Windows PowerShell：`Get-FileHash .\jvideo-setup-0.3.2-amd64.exe -Algorithm SHA256`
 
 ## 内置模式
 
@@ -92,6 +92,35 @@
 - **独立配置与启动记忆**：自动记住上次退出/切换时的模式（首次启动默认进入抖音），配置文件与缓存位于 `%APPDATA%\Jvideo`（Windows）或 `~/Library/Application Support/Jvideo`（macOS）。
 - **全局老板键与托盘驻留**：可在「设置 → 播放 / 快捷键」中按需自定义全局老板键，按下立即暂停播放并隐藏到系统托盘，再按恢复窗口；支持自定义关窗行为。
 - **应用内更新**：在「设置 → 更新」检查新版本与历史更新说明，Windows 校验安装包后可在应用内直接升级，macOS 一键直达发布页下载。
+
+## 常见问题
+
+### Windows 视频诊断：装好 HEVC 扩展后仍报 `0xc00d36b4`
+
+红果和抖音的诊断步骤一样。完全退出 Jvideo，在 `Jvideo.exe` 所在目录打开 PowerShell，运行：
+
+```powershell
+$env:MYDOUYIN_VIDEO_DIAG = '1'
+.\Jvideo.exe
+```
+
+播放到报错后，再运行下面的命令。确认时间对得上刚才那次失败，把这一行、应用版本和显卡型号发到 [Issue](https://github.com/deepfry666/jvideo/issues)：
+
+```powershell
+Select-String -Path "$env:TEMP\mydouyin-video-diag.log" -Pattern 'MF playback failure:' | Select-Object -Last 1 -ExpandProperty Line
+```
+
+`size` 是 MP4 视频条目里的宽高。`general_level_idc=186->153 rewrite=true` 表示代理把声明的 Level 从 6.2 降到了 5.1，`rewrite=false` 表示检查过但没改，`unobserved` 表示这条播放路径没有这个观测值。
+
+装了 Windows SDK 的话，还可以看解码器协商的是 `MFVideoFormat_HEVC` 还是 `MFVideoFormat_HEVC_ES`。先打开 Jvideo，不要点播，在另一个 PowerShell 窗口运行下面的命令，复现一次后退出 Jvideo：
+
+```powershell
+$mftrace = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mftrace.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+& $mftrace.FullName -a Jvideo.exe -o "$env:TEMP\jvideo-mftrace.txt"
+Select-String -Path "$env:TEMP\jvideo-mftrace.txt" -Pattern 'SetInputType|c00d36b4' -Context 1,1
+```
+
+在视频解码器的 `SetInputType` 调用里看 `MF_MT_SUBTYPE` 和返回码：HEVC 的 GUID 以 `43564548` 开头，HEVC_ES 以 `53564548` 开头。反馈时只摘录 subtype、返回码和调用顺序，完整跟踪里可能有播放地址。参见[微软 MFTrace 使用说明](https://learn.microsoft.com/windows/win32/medfound/using-mftrace)。
 
 ## 开发与构建
 

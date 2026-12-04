@@ -319,7 +319,7 @@ func (a *app) ensureModuleResources(m appMode) string {
 			a.installWebView2ForModule()
 		}
 		if needHEVC {
-			a.startHEVCInstall(false, func() {
+			a.startHEVCInstall(false, false, func() {
 				a.toast = "HEVC 视频扩展安装完成，高清硬解已就绪"
 			})
 		}
@@ -333,14 +333,14 @@ func (a *app) ensureModuleResources(m appMode) string {
 		}
 	case modeHongguo:
 		if !a.hasHEVCDecoder() {
-			a.startHEVCInstall(false, func() {
+			a.startHEVCInstall(false, false, func() {
 				a.toast = "HEVC 视频扩展安装完成，红果短剧已就绪"
 			})
 			return "已添加 红果短剧，正在自动安装必需的 HEVC 视频扩展…"
 		}
 	case modeBili:
 		if !a.hasHEVCDecoder() {
-			a.startHEVCInstall(false, func() {
+			a.startHEVCInstall(false, false, func() {
 				a.toast = "HEVC 视频扩展安装完成，B站高清硬解已就绪"
 			})
 			return "已添加 哔哩哔哩，正在安装推荐的 HEVC 视频扩展…"
@@ -590,6 +590,7 @@ func (a *app) hgSuspend() {
 			hp.releasePlayer()
 			hp.closePrefetch()
 		}
+		a.hg.img.clear()
 	}
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
@@ -656,6 +657,7 @@ func (a *app) biliSuspend() {
 		if a.bili.live != nil {
 			a.bili.live.closeAll()
 		}
+		a.bili.img.clear()
 	}
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
@@ -758,6 +760,7 @@ func (a *app) switchMode(next appMode) {
 		}
 		a.setPip(false)
 		a.preload.close()
+		a.clipPreload.close()
 		a.closeLiveRoom()
 		if a.held != nil {
 			a.release(a.held)
@@ -767,6 +770,8 @@ func (a *app) switchMode(next appMode) {
 				a.release(s)
 			}
 		}
+		a.img.clear()
+		a.photos.clear()
 		a.mainVideo.hide()
 		a.mainVideo.player = nil
 	case modeHongguo:
@@ -777,6 +782,7 @@ func (a *app) switchMode(next appMode) {
 	case modeNetease:
 		a.neteaseSuspend()
 	}
+	a.clearDanmakuCanvases()
 
 	a.mode = next
 	a.muteAtStart()

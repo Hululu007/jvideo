@@ -1201,7 +1201,7 @@ func (a *app) settingsBody(c *ui.Context) {
 								}
 								btnLabel := onOff(a.hevc.state == hevcFixFailed, "重试安装", "一键安装")
 								if ui.Button(c.Key("mod-hevc-install"), btnLabel).Label("安装 HEVC 视频扩展").Clicked() {
-									a.startHEVCInstall(false, func() {
+									a.startHEVCInstall(false, false, func() {
 										a.toast = "HEVC 视频扩展安装完成"
 									})
 								}

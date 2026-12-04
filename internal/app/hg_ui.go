@@ -416,7 +416,7 @@ func (a *app) hgErrorBanner(c *ui.Context, key string, info hg.ErrorInfo, onRetr
 	}
 	msg := info.Message
 	if info.CanInstallCodec {
-		msg = a.hevcFixMessage(info.Message)
+		msg = a.hevcFixMessage(info.Message, info.Code)
 	}
 	ui.Row(c.Key("hg-err:"+key)).Padding(14, 16).Gap(12).Radius(12).AlignItems(ui.Center).
 		Background(pal.raised).Border(1, pal.accent.Alpha(0.32)).Children(func() {
@@ -425,7 +425,7 @@ func (a *app) hgErrorBanner(c *ui.Context, key string, info hg.ErrorInfo, onRetr
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			if info.CanInstallCodec {
-				a.hevcFixButtons(c, key, onRetry)
+				a.hevcFixButtons(c, key, info, onRetry)
 			}
 			if ui.Button(c.Key("retry:"+key), "重试").Clicked() && onRetry != nil {
 				onRetry()
@@ -618,9 +618,7 @@ func (a *app) hgFilterView(c *ui.Context, h *hgApp) {
 				}
 				selectedVal := h.filterSelected[row.Key]
 				ui.Row(c.Key("frow:" + row.Key)).Gap(10).AlignItems(ui.Center).Children(func() {
-					if row.Name != "" {
-						ui.Text(c, row.Name).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Width(46).SingleLine()
-					}
+					// No name before the row: its first pill, 全部主题, names it (#55).
 					ui.ScrollHorizontal(c.Key("fopts:"+row.Key)).Grow(1).Height(30+barGutter).Padding(0, 0, barGutter, 0).Gap(6).AlignItems(ui.Center).Children(func() {
 						for _, opt := range row.Options {
 							on := opt.Value == selectedVal

@@ -33,7 +33,7 @@ type fakeHGService struct {
 func (f *fakeHGService) Discover(context.Context, string, string) (hg.Page[hg.Series], error) {
 	return hg.Page[hg.Series]{}, nil
 }
-func (f *fakeHGService) Search(context.Context, string, string, []string) (hg.Page[hg.Series], error) {
+func (f *fakeHGService) Search(context.Context, string, string, hg.SearchFilter) (hg.Page[hg.Series], error) {
 	return hg.Page[hg.Series]{}, nil
 }
 func (f *fakeHGService) Suggest(context.Context, string) ([]string, error) { return nil, nil }
@@ -684,7 +684,7 @@ func TestOptionalModuleAddAutoInstallsMissingResources(t *testing.T) {
 			defer mu.Unlock()
 			return wv2Installed
 		},
-		installHEVCExt: func(_ context.Context, progress func(int)) (bool, error) {
+		installHEVCExt: func(_ context.Context, _ bool, progress func(int)) (bool, error) {
 			progress(50)
 			mu.Lock()
 			hevcCalls++

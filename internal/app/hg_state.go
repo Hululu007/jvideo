@@ -566,7 +566,7 @@ func (a *app) hgSelectDiscoverChannel(ch string) {
 }
 
 func (a *app) hgPrefetchDiscoverCovers(h *hgApp, channel string) {
-	if h == nil || h.img == nil {
+	if a.mode != modeHongguo || h == nil || h.img == nil {
 		return
 	}
 	l := h.discoverList(channel)
@@ -755,14 +755,11 @@ func (a *app) hgLoadSearch(p *hgPage, reset bool) {
 	}
 	l.loading = true
 	l.err = hg.ErrorInfo{}
-	var filters []string
-	if p.searchFilter != "" {
-		filters = []string{p.searchFilter}
-	}
+	filter := hg.SearchFilter(p.searchFilter)
 	gen, q, cursor, svc := l.gen, p.query, l.cursor, h.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
-		page, err := svc.Search(ctx, q, cursor, filters)
+		page, err := svc.Search(ctx, q, cursor, filter)
 		cancel()
 		a.post(func() {
 			if l.gen != gen {
@@ -1586,7 +1583,7 @@ func (a *app) hgLoadPersonWorks(p *hgPage, reset bool) {
 		if uid != "" {
 			page, err = svc.PersonWorks(ctx, uid, cursor)
 		} else {
-			page, err = svc.Search(ctx, name, cursor, nil)
+			page, err = svc.Search(ctx, name, cursor, hg.SearchAll)
 		}
 		cancel()
 		a.post(func() {

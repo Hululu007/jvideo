@@ -127,10 +127,9 @@ func (a *app) view(c *ui.Context) {
 	neteaseSearchFocused := a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox)
 	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
-	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.modalOpen() && !liveInputFocused && !commentInputFocused {
-		letters := !modalOpen && !textFocused
-		onArrow(c, ui.KeyDown, letters, func() { a.step(1) })
-		onArrow(c, ui.KeyUp, letters, func() { a.step(-1) })
+	if a.isShortVideo() && !modalOpen && !textFocused {
+		onArrow(c, ui.KeyDown, true, func() { a.step(1) })
+		onArrow(c, ui.KeyUp, true, func() { a.step(-1) })
 	}
 	if a.hgPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.hgStepEpisode(1) })
@@ -161,7 +160,7 @@ func (a *app) view(c *ui.Context) {
 	themed := ui.Themed(c.Key("app-themed"), &mt).Background(ui.Transparent).Fill()
 	themed.Children(func() {
 		root := ui.Box(c).Fill()
-		shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.modalOpen() || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+		shortVideoBlocked := modalOpen || textFocused
 		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 			// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
 			// around everything it comes before a button the pointer focused,
@@ -450,7 +449,13 @@ func (a *app) followsRow(c *ui.Context) {
 		ui.Text(c, a.followMsg).FontSize(12).TextColor(pal.faint).Margin(4, 24, 8, 24)
 		return
 	}
-	a.usersRow(c.Key("follows"), a.follows)
+	var us []dy.User
+	for _, u := range a.follows {
+		if st, changed := a.followState[u.ID]; !changed || st > 0 || a.followBusy[u.ID] {
+			us = append(us, u)
+		}
+	}
+	a.usersRow(c.Key("follows"), us)
 }
 
 // usersRow is accounts in a row, each a picture over its name, which opens
@@ -501,6 +506,26 @@ func (a *app) mineHeader(c *ui.Context) {
 			if b.Clicked() { // the tab shown: refreshed
 				a.showMine(name)
 			}
+		}
+		if a.mineTab == "观看历史" && a.mine["观看历史"] != nil {
+			ui.Box(c).Grow(1)
+			a.historyFindField(c)
+		}
+	})
+}
+
+// historyFindField finds in 观看历史 what is typed, on Enter (#61).
+func (a *app) historyFindField(c *ui.Context) {
+	ui.Row(c.Key("history-find")).Width(260).Height(32).Radius(8).Padding(0, 4, 0, 10).Gap(6).
+		AlignItems(ui.Center).Background(pal.searchTint).Border(1, pal.searchBorder).Children(func() {
+		ui.Icon(c, iconSearch).Size(13, 13).TextColor(pal.faint)
+		in := ui.TextInputBase(c.Key("history-find-in"), &a.historyFind).Grow(1).MinWidth(0).
+			Placeholder("搜看过的视频：标题、作者").FontSize(13).Label("搜索观看历史")
+		if in.Submitted() && !in.Composing() {
+			a.findInHistory(a.historyFind)
+		}
+		if a.historyFind != "" && iconButton(c.Key("history-find-clear"), iconClose, 11, pal.muted, "清空").Clicked() {
+			a.historyFind = ""
 		}
 	})
 }
@@ -637,8 +662,12 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			field.Border(1, pal.searchBorder)
 		}
 		field.Children(func() {
+			hint := "搜索你感兴趣的内容"
+			if p.isLiveOnly() {
+				hint = "搜索直播间"
+			}
 			in := ui.TextInputBase(c.Key("search"), &a.query).Bind(&a.searchBox).Grow(1).
-				Placeholder("搜索你感兴趣的内容").FontSize(13.5).Label("搜索")
+				Placeholder(hint).FontSize(13.5).Label("搜索")
 			if in.Submitted() {
 				a.search(a.query)
 			} else if in.Changed() {
@@ -1081,7 +1110,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			at = s.at()
 			if s.v.Live == nil {
 				if a.watch(s, at) { // after this frame, which is building the stage
-					a.post(func() { a.lastNav = time.Time{}; a.step(1) })
+					a.advanceAfterFrame(p, s)
 				}
 				a.loadDanmaku(s, at)
 			}
@@ -1137,6 +1166,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 			}
 			if a.rail(c, p, s, bounds.H, alpha, wantControls) {
 				overlayHovered = true
+			}
+			if s.v.Live != nil && a.liveChat != nil {
+				a.liveLotteryBadge(c, a.liveChat.lottery)
 			}
 		}
 		a.stageHUD.overlayHovered = overlayHovered
@@ -1686,6 +1718,7 @@ func (a *app) pipView(c *ui.Context) {
 			a.albumPicture(c, s, &a.pipVideo, 0)
 		} else {
 			a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			a.switchStream(s)
 		}
 		if box.Hovered() || a.paused {
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Height(40).PaddingX(8).Gap(4).AlignItems(ui.Center).
@@ -2453,6 +2486,9 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 			share := action("share", iconShare, "分享", shares, onOff(a.shareOpen, vid.accent, white))
 			if share.Clicked() {
 				a.shareOpen, a.shareQuery = !a.shareOpen, ""
+				if a.shareOpen {
+					a.loadShareFriends()
+				}
 			}
 			a.sharePanel(c, share, s)
 		}
@@ -2491,7 +2527,7 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 			ui.Scroll(c.Key("share-list")).Grow(1).Children(func() {
 				q := strings.ToLower(strings.TrimSpace(a.shareQuery))
 				shown := 0
-				for _, u := range a.follows {
+				for _, u := range a.shareFriends {
 					if q != "" && !strings.Contains(strings.ToLower(u.Name), q) {
 						continue
 					}
@@ -2521,8 +2557,14 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 				}
 				if shown == 0 {
 					text := "没有搜索到朋友"
-					if len(a.follows) == 0 {
-						text = "还没有关注的人"
+					switch {
+					case len(a.shareFriends) > 0:
+					case a.shareLoading:
+						text = "载入中…"
+					case a.shareMsg != "":
+						text = a.shareMsg
+					default:
+						text = "抖音的分享列表里还没有人"
 					}
 					ui.Text(c, text).FontSize(12.5).TextColor(vid.faint).Margin(16, 16)
 				}
@@ -3322,10 +3364,14 @@ func (a *app) worksHead(c *ui.Context, sh *sheet, u *dy.User) {
 		if v.AuthorID == "" || v.AuthorID == a.me.ID {
 			return
 		}
-		followed := a.followStatus(v.AuthorID, v.AuthorFollow) > 0
-		if followPill(c, "works-follow", onOff(followed, "已关注", "关注"), followed, a.followBusy[v.AuthorID]) {
-			a.toggleFollow(v.AuthorID, v.AuthorUID, v.Author, v.AuthorFollow)
+		uid, status := v.AuthorUID, v.AuthorFollow
+		if u != nil && u.ID == v.AuthorID {
+			if uid == "" {
+				uid = u.UID
+			}
+			status = max(status, u.FollowStatus)
 		}
+		a.followPill(c, v.AuthorID, uid, v.Author, status)
 	})
 }
 
@@ -3550,7 +3596,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 									ui.Text(c, ch.Peer.Name).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).Grow(1)
 									ui.Text(c, ago(m.Time, time.Now())).FontSize(11).TextColor(pal.faint)
 								})
-								ui.Text(c, m.Text).FontSize(12.5).TextColor(pal.muted).SingleLine()
+								a.chatText(c, m.Text, 12.5, pal.muted).SingleLine()
 							})
 						})
 						if b.Clicked() {
@@ -3590,13 +3636,55 @@ func (a *app) chatView(c *ui.Context, ch *dy.Chat) {
 				bg, ink, when = pal.accent, white, ui.RGBA(255, 255, 255, 0.55)
 			}
 			row.Children(func() {
+				if m.Sticker != nil {
+					a.chatSticker(c, m.Sticker, m.Text, pal.muted)
+					return
+				}
 				ui.Column(c).MaxWidth(250).Padding(8, 12).Radius(12).Background(bg).Gap(3).Children(func() {
-					ui.Text(c, m.Text).FontSize(13.5).TextColor(ink).Selectable()
+					a.chatText(c, m.Text, 13.5, ink).Selectable()
 					ui.Text(c, ago(m.Time, time.Now())).FontSize(10).TextColor(when)
 				})
 			})
 		}
 	})
+}
+
+func (a *app) chatText(c *ui.Context, text string, size float32, color ui.Color) ui.Element {
+	if strings.Contains(text, "[") {
+		spans, pics := a.emojiSpans(text, size, 0)
+		if len(pics) > 0 {
+			return ui.RichText(c, spans...).FontSize(size).TextColor(color).Label(text).DrawObjects(pics.draw)
+		}
+	}
+	return ui.Text(c, text).FontSize(size).TextColor(color)
+}
+
+func (a *app) chatSticker(c *ui.Context, sticker *dy.Sticker, label string, color ui.Color) {
+	const edge = 120
+	for _, url := range sticker.URLs {
+		bmp := a.img.getSized(url, commentPicEdge)
+		if a.img.failedAt(url) {
+			continue
+		}
+		w, h := sticker.Width, sticker.Height
+		if bmp != nil {
+			w, h = bmp.Size()
+		}
+		width, height := float32(edge), float32(edge)
+		if w > 0 && h > 0 {
+			scale := float32(edge) / float32(max(w, h))
+			width, height = float32(w)*scale, float32(h)*scale
+		}
+		if bmp != nil {
+			ui.Image(c, bmp).Size(width, height).Fit(ui.Contain).Label(label)
+		} else {
+			ui.Box(c).Size(width, height).Center().Children(func() {
+				ui.Text(c, label).FontSize(12).TextColor(color).MaxLines(2)
+			})
+		}
+		return
+	}
+	ui.Text(c, label).FontSize(13.5).TextColor(color).Padding(8, 12)
 }
 
 // iconButton is a borderless round button showing an icon, which a soft

@@ -35,4 +35,4 @@ tool github.com/egoist/mygo/cmd/mygo
 // 更新方式：scripts/sync-dep.sh <openhongguo|mygo>。
 replace github.com/beilunyang/openhongguo => github.com/deepfry666/openhongguo v0.4.2-0.20261203031615-37a904767800
 
-replace github.com/egoist/mygo => github.com/deepfry666/mygo v0.11.2-0.20261202180651-3fb9ee1416fc
+replace github.com/egoist/mygo => github.com/deepfry666/mygo v0.11.2-0.20261204065321-4c87bfa606d8

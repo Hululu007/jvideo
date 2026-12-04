@@ -58,6 +58,32 @@ func TestLiveRoomCommentsGiftsAndControls(t *testing.T) {
 	}
 }
 
+func TestLiveLotteryShowsOnStageUntilDraw(t *testing.T) {
+	p := stub("直播", 1)
+	s := p.list[0]
+	s.v.Live = &dy.Live{WebRID: "123"}
+	now := time.Now()
+	a := withRoots(&app{pages: []*page{p}, theater: true, now: func() time.Time { return now }})
+	chat := &liveRoomView{room: s.v.Live, started: now}
+	a.liveChat = chat
+	lottery := dy.LiveLottery{ID: 42, DrawAt: now.Add(35 * time.Second), Prize: "小礼物"}
+	a.addLiveMessages(chat, s, []dy.LiveMessage{{Lottery: lottery}}, now)
+	tt := newTester(a)
+	if !tt.HasText("福袋 · 00:35") || !tt.HasText("小礼物") || len(s.danmaku) != 0 {
+		t.Fatalf("stage: %q, danmaku %v", tt.Texts(), s.danmaku)
+	}
+	now = now.Add(10 * time.Second)
+	tt.Frame()
+	if !tt.HasText("福袋 · 00:25") {
+		t.Fatalf("countdown: %q", tt.Texts())
+	}
+	a.addLiveMessages(chat, s, []dy.LiveMessage{{Lottery: dy.LiveLottery{ID: lottery.ID}}}, now)
+	tt.Frame()
+	if tt.HasText("福袋 · 00:25") || tt.HasText("小礼物") {
+		t.Fatalf("after draw: %q", tt.Texts())
+	}
+}
+
 func TestLiveCommentSendRetainsDraftAndDeduplicatesEcho(t *testing.T) {
 	p := stub("直播", 2)
 	s := p.list[0]
@@ -403,6 +429,38 @@ func TestLiveRoomRefreshFailoverEndedAndRetry(t *testing.T) {
 		t.Fatalf("after retry: fetchCalls=%d err=%v vp=%v", fetchCalls, s.err, s.vp)
 	}
 	s.vp.Close()
+}
+
+func TestLiveRoomReopensFrozenPictureAtLiveEdge(t *testing.T) {
+	p := stub("直播", 1)
+	s := p.list[0]
+	old := &fakeHGVideoPlayer{err: errors.New("frozen picture")}
+	s.loading, s.vp, s.stream, s.liveFreshAt = false, old, 2, time.Now()
+	s.v.Live = &dy.Live{WebRID: "123", HLS: "https://old.test/live.m3u8"}
+	const fresh = "https://fresh.test/live.m3u8"
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
+		fetchLiveRoom: func(context.Context, string) (dy.Video, error) {
+			return dy.Video{Live: &dy.Live{HLS: fresh}}, nil
+		},
+		openLive: func(_ context.Context, url string, _ bool) (players, error) {
+			return players{vp: &fakeHGVideoPlayer{url: url}}, nil
+		},
+	})
+	if !a.switchStream(s) {
+		t.Fatal("a previously ready live picture did not reconnect")
+	}
+	for s.vp == nil || s.vp == old {
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(time.Second):
+			t.Fatal("live session did not reopen")
+		}
+	}
+	defer a.release(s)
+	if !old.closed || s.vp.(*fakeHGVideoPlayer).url != fresh || s.stream != 0 {
+		t.Fatalf("old closed=%v, reopened stream %d at %s", old.closed, s.stream, s.vp.(*fakeHGVideoPlayer).url)
+	}
 }
 
 func TestLiveQualitySettingsPersistence(t *testing.T) {

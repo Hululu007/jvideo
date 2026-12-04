@@ -31,11 +31,26 @@ func SupportsHEVCHardware() bool {
 	return HasHEVCDecoder()
 }
 
-// SupportsAV1Hardware is false on Windows whatever the GPU: DASH and SABR
-// reach Media Foundation through the MPEG-TS bridge (dash_ts.go), which has no
-// way to carry AV1.
+// SupportsAV1Hardware is false on Windows whatever the GPU: DASH reaches
+// Media Foundation through bridges that carry H.264 and HEVC only.
 func SupportsAV1Hardware() bool { return false }
 
+// SABRSupportsAV1 reports whether a YouTube SABR stream in AV1 plays: the
+// AV1 Video Extension's decoder is installed and the default adapter has an
+// AV1 decode profile. AV1 goes through the muxed fMP4 bridge (sabrPlan).
+func SABRSupportsAV1() bool { return av1Hardware() }
+
+var av1Hardware = sync.OnceValue(func() bool {
+	var ok bool
+	runInMTA(func() {
+		ok = mfDecoderInstalled(mfVideoFormatAV1) && d3d11DecodeProfile(d3d11DecoderProfileAV1Profile0)
+	})
+	return ok
+})
+
+// hevcGPUProfile caches whether the default adapter decodes HEVC; whether the
+// decoder MFT is installed is checked fresh by HasHEVCDecoder, so installing
+// the HEVC Video Extension takes effect without a restart.
 var hevcGPUProfile = sync.OnceValue(func() bool {
 	var ok bool
 	runInMTA(func() {
@@ -62,11 +77,13 @@ var (
 	procCoTaskMemFree     = dllOle32.NewProc("CoTaskMemFree")
 
 	// mfapi.h and d3d11.h.
-	mftCategoryVideoDecoder       = mfGUID{0xd6c02d4b, 0x6833, 0x45b4, [8]byte{0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x91}}
-	mfVideoFormatHEVC             = mfGUID{0x43564548, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}} // 'HEVC'
-	iidD3D11VideoDevice           = mfGUID{0x10ec4d5b, 0x975a, 0x4689, [8]byte{0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33}}
-	d3d11DecoderProfileHEVCMain   = mfGUID{0x5b11d51b, 0x2f4c, 0x4452, [8]byte{0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}}
-	d3d11DecoderProfileHEVCMain10 = mfGUID{0x107af0e0, 0xef1a, 0x4d19, [8]byte{0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13}}
+	mftCategoryVideoDecoder        = mfGUID{0xd6c02d4b, 0x6833, 0x45b4, [8]byte{0x97, 0x1a, 0x05, 0xa4, 0xb0, 0x4b, 0xab, 0x91}}
+	mfVideoFormatHEVC              = mfGUID{0x43564548, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}} // 'HEVC'
+	iidD3D11VideoDevice            = mfGUID{0x10ec4d5b, 0x975a, 0x4689, [8]byte{0xb9, 0xe4, 0xd0, 0xaa, 0xc3, 0x0f, 0xe3, 0x33}}
+	d3d11DecoderProfileHEVCMain    = mfGUID{0x5b11d51b, 0x2f4c, 0x4452, [8]byte{0xbc, 0xc3, 0x09, 0xf2, 0xa1, 0x16, 0x0c, 0xc0}}
+	mfVideoFormatAV1               = mfGUID{0x31305641, 0x0000, 0x0010, [8]byte{0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}} // 'AV01'
+	d3d11DecoderProfileAV1Profile0 = mfGUID{0xb8be4ccb, 0xcf53, 0x46ba, [8]byte{0x8d, 0x59, 0xd6, 0xb8, 0xa6, 0xda, 0x5d, 0x2a}}
+	d3d11DecoderProfileHEVCMain10  = mfGUID{0x107af0e0, 0xef1a, 0x4d19, [8]byte{0xab, 0xa8, 0x67, 0xa1, 0x63, 0x07, 0x3d, 0x13}}
 )
 
 // mfDecoderInstalled reports whether a video decoder MFT takes subtype. It
@@ -127,7 +144,17 @@ func d3d11DecodeProfile(profile mfGUID) bool {
 // Store listing of Microsoft's HEVC decoder.
 const hevcProductID = "9N4WGH0Z6VHQ"
 
-const hevcInstalledScript = `if (Get-AppxPackage -Name 'Microsoft.HEVCVideoExtension*') { 'installed' } else { 'missing' }`
+// hevcInstalledScript looks for the free package by its exact name: the paid
+// listing's is Microsoft.HEVCVideoExtensions, which a wildcard took for the
+// free one even when it failed its license check (#84).
+const hevcInstalledScript = `if (Get-AppxPackage -Name 'Microsoft.HEVCVideoExtension') { 'installed' } else { 'missing' }`
+
+// hevcRemoveScript removes this user's HEVC extensions, the paid and the free
+// one, for an install to replace one Windows refused. No admin rights needed.
+const hevcRemoveScript = `$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+try { Get-AppxPackage -Name 'Microsoft.HEVCVideoExtension*' | Remove-AppxPackage; 'done' } catch { 'error 0x{0:X8}' -f $_.Exception.HResult }
+`
 
 // hevcAddScript deploys a downloaded package. AppX deployment needs neither
 // the Store nor the Windows Update service.
@@ -178,17 +205,26 @@ try {
 
 // InstallHEVC installs Microsoft's free HEVC Video Extension and reports its
 // progress (0-100). already is true when it was installed before, in which
-// case a decode failure has some other cause.
+// case a decode failure has some other cause. replace first removes the HEVC
+// extensions there, for one Windows refused as unlicensed or corrupt.
 //
 // It downloads the package the Store would fetch straight from Microsoft's
 // CDN and deploys it, so it works where the Store does not (Windows Update
 // disabled, LTSC, Store blocked by policy); the Store install is the
 // fallback.
-func InstallHEVC(ctx context.Context, progress func(int)) (already bool, err error) {
+func InstallHEVC(ctx context.Context, replace bool, progress func(int)) (already bool, err error) {
 	if progress == nil {
 		progress = func(int) {}
 	}
-	if res, _ := runPowerShell(ctx, hevcInstalledScript, nil); res == "installed" {
+	if replace {
+		res, err := runPowerShell(ctx, hevcRemoveScript, nil)
+		if err != nil {
+			return false, err
+		}
+		if res != "done" {
+			return false, fmt.Errorf("media: remove HEVC extension: %s", strings.TrimPrefix(res, "error "))
+		}
+	} else if res, _ := runPowerShell(ctx, hevcInstalledScript, nil); res == "installed" {
 		return true, nil
 	}
 	downloadErr := sideloadHEVC(ctx, progress)

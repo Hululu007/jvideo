@@ -10,53 +10,52 @@ type stubRoundTripper struct{}
 
 func (stubRoundTripper) RoundTrip(*http.Request) (*http.Response, error) { return nil, nil }
 
-func TestAccountServiceRoundTripperReusesAndSwapsOnDirectChange(t *testing.T) {
+func TestAccountServiceHTTPClientReusesAndSwapsOnDirectChange(t *testing.T) {
 	s := &AccountService{cfg: Config{Direct: false}}
 
-	rt1 := s.roundTripper()
-	rt2 := s.roundTripper()
-	if rt1 != rt2 {
-		t.Fatalf("roundTripper created new transport on same config: %p != %p", rt1, rt2)
+	c1 := s.httpClient()
+	if c2 := s.httpClient(); c1 != c2 {
+		t.Fatalf("httpClient created a new client on same config: %p != %p", c1, c2)
 	}
-	tr1, ok := rt1.(*http.Transport)
+	tr1, ok := c1.Transport.(*http.Transport)
 	if !ok || tr1.Proxy == nil {
-		t.Fatalf("expected *http.Transport with Proxy when Direct=false, got %T (Proxy=%v)", rt1, tr1 != nil && tr1.Proxy != nil)
+		t.Fatalf("expected *http.Transport with Proxy when Direct=false, got %T", c1.Transport)
 	}
 
-	// Reconfigure with same Direct must keep reusing the same transport.
+	// Reconfigure with same Direct must keep reusing the same client.
 	s.Reconfigure(Config{Direct: false, SignerURL: "https://example.test"})
-	if rt3 := s.roundTripper(); rt3 != rt1 {
-		t.Fatalf("Reconfigure with unchanged Direct replaced transport: %p != %p", rt3, rt1)
+	if c3 := s.httpClient(); c3 != c1 {
+		t.Fatalf("Reconfigure with unchanged Direct replaced client: %p != %p", c3, c1)
 	}
 
-	// Reconfigure with changed Direct must swap to a new transport with Proxy == nil.
+	// Reconfigure with changed Direct must swap to a new client with Proxy == nil.
 	s.Reconfigure(Config{Direct: true})
-	rt4 := s.roundTripper()
-	if rt4 == rt1 {
-		t.Fatal("Reconfigure with changed Direct did not replace transport")
+	c4 := s.httpClient()
+	if c4 == c1 {
+		t.Fatal("Reconfigure with changed Direct did not replace client")
 	}
-	tr4, ok := rt4.(*http.Transport)
+	tr4, ok := c4.Transport.(*http.Transport)
 	if !ok || tr4.Proxy != nil {
-		t.Fatalf("expected *http.Transport with nil Proxy when Direct=true, got %T", rt4)
+		t.Fatalf("expected *http.Transport with nil Proxy when Direct=true, got %T", c4.Transport)
 	}
-	if rt5 := s.roundTripper(); rt5 != rt4 {
-		t.Fatalf("second call after Direct=true created another transport: %p != %p", rt5, rt4)
+	if c5 := s.httpClient(); c5 != c4 {
+		t.Fatalf("second call after Direct=true created another client: %p != %p", c5, c4)
 	}
 }
 
-func TestAccountServiceRoundTripperPrefersInjectedTransport(t *testing.T) {
+func TestAccountServiceHTTPClientPrefersInjectedTransport(t *testing.T) {
 	injected := stubRoundTripper{}
 	s := &AccountService{transport: injected}
-	if got := s.roundTripper(); got != injected {
+	if got := s.httpClient().Transport; got != injected {
 		t.Fatalf("injected transport not preferred: got %T", got)
 	}
 	s.Reconfigure(Config{Direct: true})
-	if got := s.roundTripper(); got != injected {
+	if got := s.httpClient().Transport; got != injected {
 		t.Fatalf("injected transport lost after Reconfigure: got %T", got)
 	}
 }
 
-func TestAccountServiceRoundTripperConcurrentReconfigure(t *testing.T) {
+func TestAccountServiceHTTPClientConcurrentReconfigure(t *testing.T) {
 	s := &AccountService{cfg: Config{Direct: false}}
 	var wg sync.WaitGroup
 	for g := range 6 {
@@ -66,12 +65,9 @@ func TestAccountServiceRoundTripperConcurrentReconfigure(t *testing.T) {
 			for i := range 50 {
 				if id%2 == 0 {
 					s.Reconfigure(Config{Direct: i%2 == 0})
-				} else {
-					rt := s.roundTripper()
-					if rt == nil {
-						t.Error("roundTripper returned nil")
-						return
-					}
+				} else if s.httpClient() == nil {
+					t.Error("httpClient returned nil")
+					return
 				}
 			}
 		}(g)

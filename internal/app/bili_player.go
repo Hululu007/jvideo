@@ -248,6 +248,11 @@ type biliPlayer struct {
 	relatedGen     int
 	relatedList    ui.ListState
 
+	// Local hub timeline reporting (throttled independently of cloud sign-in)
+	lastHubWall time.Time
+	lastHubKey  string
+	lastHubSec  int64
+
 	// Cloud watch history reporting
 	lastReportWall time.Time
 	lastReportSec  int64
@@ -807,6 +812,9 @@ func (a *app) biliPlayPart(idx int) {
 	bp.dragging = false
 	bp.resume = 0
 	bp.lastAt = 0
+	bp.lastHubWall = time.Time{}
+	bp.lastHubKey = ""
+	bp.lastHubSec = 0
 	bp.lastReportSec = 0
 	bp.danmaku = nil
 	bp.dm = dmField{}
@@ -1117,6 +1125,7 @@ func (a *app) biliStopPlayer() {
 	if a.bili != nil && !a.biliPlaying() {
 		a.biliDropStackKind(biliPagePlayer)
 	}
+	a.clearDanmakuCanvases()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
 	a.pipVideo.hide()
@@ -1136,7 +1145,7 @@ func (a *app) biliTogglePlay() {
 	}
 	if bp.finished {
 		bp.finished = false
-		bp.jump(0)
+		a.biliSeek(bp, 0)
 		bp.paused = false
 		bp.playMedia(a.loudness(), a.muted)
 		return
@@ -1364,6 +1373,13 @@ func (a *app) biliTick(bp *biliPlayer, at, dur time.Duration) {
 	}
 	if bp.ended(at, dur) {
 		bp.finished = true
+		donePos := dur
+		if donePos <= 0 {
+			donePos = at
+		}
+		bp.lastAt = donePos
+		bp.resume = donePos
+		a.biliReportProgress(bp, donePos, true)
 		if !a.biliAutoNextOff && bp.pgc != nil && bp.pgcEpIdx+1 < len(bp.pgc.Episodes) {
 			nextIdx := bp.pgcEpIdx + 1
 			a.post(func() {
@@ -1396,7 +1412,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 	}
 	nextPB := bp.pb
 	var (
-		cand *bili.DASHStream
+		cand    *bili.DASHStream
 		useDurl bool
 	)
 	if len(nextPB.FallbackDASH) > 0 {
@@ -1813,6 +1829,9 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			top, height := biliPictureBand(bp.pl.vp, bounds)
 			ui.Box(c.Key("bili-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, "bili-danmaku-layer", !bp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+					if bp.seeking && bp.isSeeking() {
+						return nil, seekPollEvery
+					}
 					if overBar || bp.hud.overlayHovered {
 						pt = dmPointer{}
 					}

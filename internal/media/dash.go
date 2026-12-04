@@ -78,6 +78,7 @@ type dashTrackState struct {
 	cacheStart int64
 	cacheData  []byte
 	initBytes  []byte
+	hevcDiag   string
 
 	videoRange    string // "PQ", "HLG", or ""
 	audioChannels int    // detected channel count (e.g. 2)
@@ -210,7 +211,7 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 			aInit = aState.initBytes
 			aMeta = aState.meta
 		}
-		initMP4, err := buildDASHMuxedInit(vState.initBytes, vState.meta, aInit, aMeta, vState.track.Width, vState.track.Height)
+		initMP4, err := buildDASHMuxedInit(vState.initBytes, vState.meta, aInit, aMeta, vState.track.Width, vState.track.Height, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -325,6 +326,11 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		// initBytes is a slice of cacheData: one pass turns encv/enca back
 		// into the clear sample entry and sinf/pssh into free, in place.
 		plan.transformChunk(ts.cacheData, uint64(ts.cacheStart))
+	}
+	ts.hevcDiag = lowerInitHEVCLevel(initBytes)
+	if ts.cenc != nil && ts.cenc.hevcDiag.Len() != 0 {
+		// Decryption already patched hvcC before the clear init was scanned.
+		ts.hevcDiag = ts.cenc.hevcDiag.String()
 	}
 	ts.initBytes = initBytes
 
@@ -791,6 +797,8 @@ func (p *dashPlan) fetchSubsegment(ctx context.Context, ts *dashTrackState, star
 		return nil, err
 	}
 	ts.cenc.transformChunk(buf, uint64(start))
+	cursor := ts.cenc.hevcCursor(uint64(start), uint64(start)+uint64(len(buf)))
+	cursor.lower(buf, uint64(start))
 	return buf, nil
 }
 

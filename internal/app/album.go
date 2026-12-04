@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -215,6 +216,27 @@ func (a *app) prefetchPhotos(s *slot) {
 	}
 }
 
+// syncPhotos releases the full-resolution photo cache once the current short
+// video is no longer a 图文 post (nor is the next item about to preload one,
+// nor is the photo lightbox viewing from it).
+func (a *app) syncPhotos(p *page) {
+	if a.photos == nil || len(a.photos.m) == 0 {
+		return
+	}
+	if a.picViewer.open && a.picViewer.img == a.photos {
+		return
+	}
+	if p != nil && p.plays() {
+		if p.idx >= 0 && p.idx < len(p.list) && p.list[p.idx].v.IsAlbum() {
+			return
+		}
+		if p.idx+1 >= 0 && p.idx+1 < len(p.list) && p.list[p.idx+1].v.IsAlbum() {
+			return
+		}
+	}
+	a.photos.clear()
+}
+
 // refreshPhotos reads s's post again once its picture shown failed.
 func (a *app) refreshPhotos(s *slot) {
 	if ph, _ := s.photoAt(); a.photoFailed(ph) {
@@ -276,13 +298,16 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	if left := photoDwell(ph) - s.clock.elapsed(now); left > 0 {
 		return left
 	}
+	if left := a.clipLeft(s, i, ph, s.clock.elapsed(now)); left > 0 {
+		return left
+	}
 	p := a.cur()
 	switch {
 	case i < n-1:
 		s.clock.show(i+1, now)
 	case a.autoNext && p.idx+1 < len(p.list) && p.list[p.idx] == s:
 		s.clock.stop(now) // once: the step comes after this frame
-		a.post(func() { a.lastNav = time.Time{}; a.step(1) })
+		a.advanceAfterFrame(p, s)
 		return 0
 	case n > 1:
 		s.clock.show(0, now)
@@ -293,8 +318,29 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	return photoDwell(next)
 }
 
-// photoDwell is how long ph shows: albumDwell, or a 实况 picture's clip
-// through, up to maxLiveDwell; a shorter clip loops meanwhile.
+// clipLeft is how much longer picture i of s, ph, shown for shown, waits
+// for its clip: the clip's length from its first picture, up to
+// maxLiveDwell, not from the picture's, as a clip slow to open was cut off
+// (a 3 s one that took 2 s showed 1.5 s, #69); while it opens, till
+// maxLiveDwell, then the picture goes on still; a replay, to its end.
+func (a *app) clipLeft(s *slot, i int, ph dy.Photo, shown time.Duration) time.Duration {
+	c := a.clip
+	if c == nil || c.s != s || c.idx != i || c.done || c.failed {
+		return 0
+	}
+	const poll = 100 * time.Millisecond
+	switch {
+	case c.replay:
+		return poll
+	case c.from < 0:
+		return onOff(shown < maxLiveDwell, poll, 0)
+	}
+	return c.from + min(ph.LiveDuration, maxLiveDwell) - shown
+}
+
+// photoDwell is how long ph shows at least: albumDwell, or a 实况
+// picture's clip through, up to maxLiveDwell, which clipLeft holds it for
+// past this when the clip was slow to start.
 func photoDwell(ph dy.Photo) time.Duration {
 	if ph.IsLive() {
 		return max(albumDwell, min(ph.LiveDuration, maxLiveDwell))
@@ -311,16 +357,94 @@ type liveClip struct {
 	pl     players
 	cancel context.CancelFunc
 	failed bool
+	// from is how long the picture had shown when the clip showed its
+	// first picture, -1 before; done is the clip played through once.
+	from time.Duration
+	done bool
+	// replay is a play the 实况 badge asked for: it plays through once
+	// whether the slideshow plays or not, timed from started, its first
+	// picture, and the slideshow waits for it.
+	replay  bool
+	started time.Time
+}
+
+// clipEndMargin is how early a clip that played through gives way to its
+// picture: Media Foundation's loop shows the clip's start again within
+// it (a 1.578 s clip went from 1.569 s to 0.056 s, MSI, 2026-12-03).
+const clipEndMargin = 100 * time.Millisecond
+
+// clipDone reports whether c, the clip of picture ph, has played through
+// once, by the slideshow's clock, which pauses with it. The picture then
+// shows still, as a Live Photo does: the clip is Douyin's only 720p one
+// and framed apart from the picture, so a loop showed a softer picture
+// jumping back to its start, cut off wherever the dwell ended it (#59).
+func (a *app) clipDone(c *liveClip, ph dy.Photo) bool {
+	if c.done {
+		return true
+	}
+	now := a.clockNow()
+	shown := c.s.clock.elapsed(now)
+	if c.from < 0 {
+		if videoPictureReady(c.pl.vp) && c.pl.vp.Playing() {
+			c.from, c.started = shown, now
+		}
+		return false
+	}
+	played := shown - c.from
+	if c.replay {
+		played = now.Sub(c.started)
+	}
+	c.done = ph.LiveDuration > 0 && played >= ph.LiveDuration-clipEndMargin
+	return c.done
+}
+
+// replayClip plays the clip of the 实况 picture shown again from its start,
+// as Douyin's press on a Live Photo does: the clip is only 2–3 s, and once
+// played the picture stays still (#69). The clip opens anew, which starts it
+// at 0 on every player, and plays even while the slideshow is paused.
+func (a *app) replayClip() {
+	c := a.clip
+	if c == nil || c.pl.vp == nil {
+		return
+	}
+	s, i, url := c.s, c.idx, c.url
+	a.closeClip()
+	a.openClip(s, i, url)
+	a.clip.replay = true
+}
+
+// clipPreload warms at most one upcoming 实况 clip without opening a decoder.
+type clipPreload struct {
+	slot  *slot
+	idx   int
+	url   string
+	asset *media.WarmVideo
+}
+
+func (p *clipPreload) close() {
+	if p.asset != nil {
+		p.asset.Close()
+	}
+	*p = clipPreload{}
 }
 
 // openLiveClip opens a 实况 clip as a video plays, looping. Its sound
 // stays off (play(false)): Douyin's clips carry a silent track, and the
 // post's music, played on under it, is its sound.
-func (a *app) openLiveClip(ctx context.Context, url string, opts media.StreamOptions) (players, error) {
+func (a *app) openLiveClip(ctx context.Context, url string, opts media.StreamOptions, preload *media.WarmVideo) (players, error) {
+	if preload != nil {
+		defer preload.Close()
+	}
 	native := a.win != nil && media.NativeAvailable
-	stream, err := openVOD(ctx, url, opts, native)
-	if err != nil {
-		return players{}, err
+	var stream *media.Live
+	if preload != nil {
+		stream, _ = preload.OpenContext(ctx, native)
+	}
+	if stream == nil {
+		var err error
+		if stream, err = openVOD(ctx, url, opts, native); err != nil {
+			return players{}, err
+		}
 	}
 	return vodPlayers(ctx, stream, native, 0)
 }
@@ -359,29 +483,95 @@ func (a *app) syncClip() {
 	case c.pl.vp == nil: // opening, or failed
 	case c.pl.vp.Err() != nil:
 		a.clipFailed(c, c.pl.vp.Err())
-	case a.albumPlaying(s) != c.pl.vp.Playing():
-		if a.albumPlaying(s) {
+	case a.clipDone(c, ph):
+		if c.pl.vp.Playing() {
+			c.pl.pause()
+		}
+	case (a.albumPlaying(s) || c.replay) != c.pl.vp.Playing():
+		if a.albumPlaying(s) || c.replay {
 			c.pl.play(s.v.Album.MusicURL == "")
 		} else {
 			c.pl.pause()
 		}
+	}
+	a.syncClipPreload()
+}
+
+// syncClipPreload keeps at most one next 实况 clip warmed without opening a
+// second hardware decoder.
+func (a *app) syncClipPreload() {
+	if !a.isShortVideo() || a.listen || a.paused || len(a.pages) == 0 {
+		a.clipPreload.close()
+		return
+	}
+	p := a.cur()
+	if !p.plays() || p.idx >= len(p.list) || !p.list[p.idx].albumOpen() {
+		a.clipPreload.close()
+		return
+	}
+	s := p.list[p.idx]
+	ps := s.photos()
+	if len(ps) <= 1 {
+		a.clipPreload.close()
+		return
+	}
+	_, i := s.photoAt()
+	ni := i + 1
+	if ni >= len(ps) {
+		if a.autoNext && p.idx+1 < len(p.list) {
+			a.clipPreload.close()
+			return
+		}
+		ni = 0
+	}
+	next := ps[ni]
+	url := next.LiveVideoURL
+	if !next.IsLive() || url == "" {
+		a.clipPreload.close()
+		return
+	}
+	preload := a.preloadLivePhoto
+	if preload == nil {
+		if a.win == nil {
+			a.clipPreload.close()
+			return
+		}
+		preload = media.PreloadStream
+	}
+	if a.clipPreload.slot == s && a.clipPreload.idx == ni && a.clipPreload.url == url {
+		return
+	}
+	a.clipPreload.close()
+	if strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://") {
+		a.clipPreload = clipPreload{slot: s, idx: ni, url: url, asset: preload(context.Background(), url, a.vodOptions(s.v))}
 	}
 }
 
 // openClip opens picture i's clip of s, url; syncClip plays it once open.
 func (a *app) openClip(s *slot, i int, url string) {
 	ctx, cancel := context.WithCancel(context.Background())
-	c := &liveClip{s: s, idx: i, url: url, cancel: cancel}
+	c := &liveClip{s: s, idx: i, url: url, cancel: cancel, from: -1}
 	a.clip = c
+	var preload *media.WarmVideo
+	if a.clipPreload.url == url && a.clipPreload.asset != nil {
+		preload = a.clipPreload.asset
+		a.clipPreload = clipPreload{}
+	}
 	open := a.openLivePhoto
 	if open == nil {
+		if preload != nil {
+			preload.Close()
+		}
 		c.failed, c.cancel = true, nil
 		cancel()
 		return
 	}
 	opts := a.vodOptions(s.v)
 	go func() {
-		pl, err := open(ctx, url, opts)
+		if preload != nil {
+			defer preload.Close()
+		}
+		pl, err := open(ctx, url, opts, preload)
 		a.post(func() {
 			cancel()
 			if a.clip != c {
@@ -422,10 +612,10 @@ func (a *app) closeClip() {
 }
 
 // clipPlayer is what plays the clip of s's picture shown, nil while none
-// does.
+// does or once it played through.
 func (a *app) clipPlayer(s *slot) videoPlayer {
 	c := a.clip
-	if c == nil || c.s != s {
+	if c == nil || c.s != s || c.done {
 		return nil
 	}
 	if _, i := s.photoAt(); c.idx != i {
@@ -471,11 +661,17 @@ func (a *app) livePhotoBadge(c *ui.Context, s *slot) {
 	if a.theater && !a.fullScreen() {
 		top += theaterDragH
 	}
-	ui.Row(c.Key("live-photo")).Absolute().Top(top).Left(14).Height(24).PaddingX(9).Gap(4).Radius(12).AlignItems(ui.Center).
-		Background(ui.RGBA(0, 0, 0, 0.45)).PassThrough().Children(func() {
+	done := a.clip != nil && a.clip.s == s && a.clip.done
+	b := ui.ButtonBase(c.Key("live-photo")).Absolute().Top(top).Left(14).Height(24).PaddingX(9).Gap(4).Radius(12).Row().AlignItems(ui.Center).
+		FocusRing(false).Label("再播一遍实况")
+	b.Background(ui.RGBA(0, 0, 0, onOff[float32](b.Hovered(), 0.65, 0.45)))
+	b.Children(func() {
 		ui.Icon(c, iconLivePhoto).Size(14, 14).TextColor(white)
-		ui.Text(c, "实况").FontSize(12).FontWeight(600).TextColor(white)
+		ui.Text(c, onOff(done || b.Hovered(), "实况 · 再播一遍", "实况")).FontSize(12).FontWeight(600).TextColor(white)
 	})
+	if b.Clicked() {
+		a.replayClip()
+	}
 }
 
 // albumNav is the presses to s's picture before and after, beside the

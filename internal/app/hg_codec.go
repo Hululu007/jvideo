@@ -47,13 +47,14 @@ type hevcFix struct {
 	percent int
 }
 
-// installHEVC installs Microsoft's free HEVC Video Extension and calls
-// onInstalled, the player's retry, once it is in place.
-func (a *app) installHEVC(onInstalled func()) {
-	a.startHEVCInstall(true, onInstalled)
+// installHEVC installs Microsoft's free HEVC Video Extension, replacing the
+// one there when Windows refused it, and calls onInstalled, the player's
+// retry, once it is in place.
+func (a *app) installHEVC(replace bool, onInstalled func()) {
+	a.startHEVCInstall(replace, true, onInstalled)
 }
 
-func (a *app) startHEVCInstall(openStoreOnFail bool, onInstalled func()) {
+func (a *app) startHEVCInstall(replace, openStoreOnFail bool, onInstalled func()) {
 	if a.hevc.state == hevcFixInstalling {
 		return
 	}
@@ -65,7 +66,7 @@ func (a *app) startHEVCInstall(openStoreOnFail bool, onInstalled func()) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 11*time.Minute)
 		defer cancel()
-		_, err := install(ctx, func(pct int) {
+		_, err := install(ctx, replace, func(pct int) {
 			a.post(func() {
 				if a.hevc.state == hevcFixInstalling {
 					a.hevc.percent = pct
@@ -93,34 +94,40 @@ func (a *app) startHEVCInstall(openStoreOnFail bool, onInstalled func()) {
 	}()
 }
 
-// codecMissing reports a Media Foundation failure for want of a decoder,
-// which the HEVC extension may cure: a red果 episode's always, a MyTV
-// stream's when it is HEVC.
-func codecMissing(err error) bool { return err != nil && hg.ClassifyError(err).CanInstallCodec }
-
 // hevcFixMessage words a missing-decoder error, msg before an install, for
-// where the install stands.
-func (a *app) hevcFixMessage(msg string) string {
+// where the install stands; code is Media Foundation's HRESULT, 0 if unknown.
+func (a *app) hevcFixMessage(msg string, code uint32) string {
 	switch a.hevc.state {
 	case hevcFixInstalling:
 		return fmt.Sprintf("正在从微软服务器下载并安装免费的 HEVC 视频扩展… %d%%", a.hevc.percent)
 	case hevcFixInstalled:
-		return "HEVC 视频扩展已经装好，但这集还是解不了。先重启 Jvideo 再试；还不行的话，可能是显卡不支持 HEVC 硬件解码"
+		reason := ""
+		if code != 0 {
+			reason = fmt.Sprintf("（错误码 %#x）", code)
+		}
+		return "HEVC 视频扩展已经装好，但 Windows 还是解不了这集" + reason + "。重启后仍报错，请按项目 README 的 Windows 视频诊断步骤收集日志，并附上显卡型号"
 	case hevcFixFailed:
 		return "自动安装没成功（多半是连不上微软的下载服务器），已打开微软商店。可以在商店点「获取」，或检查网络后再点「一键安装」"
 	}
 	return msg
 }
 
-// hevcFixButtons offers the install, and the Store where it failed;
-// onInstalled plays again once it is in.
-func (a *app) hevcFixButtons(c *ui.Context, key string, onInstalled func()) {
-	switch a.hevc.state {
-	case hevcFixInstalling:
+// hevcFixButtons offers the install, a replacing one for an extension Windows
+// refused, and the Store where it failed; onInstalled plays again once it is
+// in.
+func (a *app) hevcFixButtons(c *ui.Context, key string, info hg.ErrorInfo, onInstalled func()) {
+	switch {
+	case a.hevc.state == hevcFixInstalling:
 		ui.Button(c.Key("hevc:"+key), "安装中…").Disabled(true)
-	case hevcFixIdle, hevcFixFailed:
+	case info.CodecUnlicensed:
+		// An unlicensed extension fails the same way after any install,
+		// so the offer stays: the replace removes it first.
+		if ui.Button(c.Key("hevc:"+key), "一键修复").Clicked() {
+			a.installHEVC(true, onInstalled)
+		}
+	case a.hevc.state == hevcFixIdle, a.hevc.state == hevcFixFailed:
 		if ui.Button(c.Key("hevc:"+key), "一键安装").Clicked() {
-			a.installHEVC(onInstalled)
+			a.installHEVC(false, onInstalled)
 		}
 	}
 	if a.hevc.state == hevcFixFailed && ui.Button(c.Key("store:"+key), "打开微软商店").Clicked() {

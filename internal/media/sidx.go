@@ -37,16 +37,18 @@ type InitTrackMeta struct {
 	DefaultSampleSize     uint32
 	DefaultSampleFlags    uint32
 
-	Codec         string // "avc", "hevc", "aac"
+	Codec         string // "avc", "hevc", "av1", "aac", "mp3"
 	NALLengthSize int    // 1..4 for AVC/HEVC
 	VPS           [][]byte
 	SPS           [][]byte
 	PPS           [][]byte
 
-	// AAC AudioSpecificConfig fields for 7-byte ADTS headers.
+	// AAC AudioSpecificConfig fields for 7-byte ADTS headers, or MP3 parameters.
 	AudioObjectType uint8
 	SampleRateIndex uint8
 	ChannelConfig   uint8
+	SampleRate      uint32
+	SamplesPerFrame uint32
 }
 
 // fMP4Sample is one elementary video or audio access unit parsed from a
@@ -522,6 +524,11 @@ func parseInitStsd(payload []byte, meta *InitTrackMeta) error {
 					return parseHVCC(kb.payload(ep[78:], 0), meta)
 				}
 			}
+		case fourCC("av01"):
+			// Only the fMP4 muxes carry AV1 (sabrPlan's muxed mode, DownloadSABR):
+			// they copy its av1C as it is and need nothing out of it.
+			meta.Codec = "av1"
+			return nil
 		case fourCC("mp4a"):
 			if len(ep) < 28 {
 				return errors.New("media: truncated mp4a sample entry")
@@ -549,14 +556,14 @@ func parseInitStsd(payload []byte, meta *InitTrackMeta) error {
 			}
 		}
 	}
-	return errors.New("media: no supported avc/hevc/mp4a entry in stsd")
+	return errors.New("media: no supported avc/hevc/av01/mp4a entry in stsd")
 }
 
 // tsUncarriedCodecs are the sample entries DASH and SABR sources offer that
 // the MPEG-TS bridge has no stream type or framing for.
 var tsUncarriedCodecs = map[[4]byte]string{
 	fourCC("dvh1"): "Dolby Vision", fourCC("dvhe"): "Dolby Vision",
-	fourCC("av01"): "AV1", fourCC("vp09"): "VP9",
+	fourCC("vp09"): "VP9",
 	fourCC("ec-3"): "E-AC-3 (Dolby Digital Plus)", fourCC("ac-3"): "AC-3",
 	fourCC("fLaC"): "FLAC", fourCC("Opus"): "Opus",
 }

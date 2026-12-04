@@ -63,6 +63,7 @@ func (a *app) preloadNextVideo(p *page) {
 // vodOptions is videoOptions with the loudness v was measured at and 音量均衡.
 func (a *app) vodOptions(v dy.Video) media.StreamOptions {
 	opts := a.videoOptions(v)
+	opts.SplitMP4Audio = a.mode == modeDouyin && v.Live == nil && !v.IsAlbum()
 	opts.Loudness, opts.LoudnessNorm = v.Loudness, loudnessNormNow.Load()
 	return opts
 }

@@ -170,8 +170,8 @@ type page struct {
 	next         dy.Pager[dy.Video]
 	list         []*slot
 	grid         bool
-	playing      bool // a grid page playing its idx
-	liveOnly     bool // dedicated 直播 page: never filtered by skipLive
+	playing      bool   // a grid page playing its idx
+	liveOnly     bool   // dedicated 直播 page: never filtered by skipLive
 	sheetAway    *sheet // the panel the live room at idx put away: the next video opens it again (#29)
 	gridList     ui.ListState
 	idx          int
@@ -267,12 +267,12 @@ type app struct {
 	dySync    accountSync    // when Douyin's account and follows were last fetched (platform.go)
 	relations relationDialog // the 关注 / 粉丝 lists, opened from the counts (chrome.go)
 
-	picks, feed *page          // the roots: 精选's covers, 推荐's videos one by one
-	theme       string         // "", "light", or "dark"; "" follows system appearance
-	themeFx     themeTransition // radial circular reveal when toggling light/dark theme
-	startPage   string // Douyin startup page key ("" = 推荐)
-	winBg       string // the window's background color, as last set (view)
-	img         *images    // covers and avatars
+	picks, feed  *page                    // the roots: 精选's covers, 推荐's videos one by one
+	theme        string                   // "", "light", or "dark"; "" follows system appearance
+	themeFx      themeTransition          // radial circular reveal when toggling light/dark theme
+	startPage    string                   // Douyin startup page key ("" = 推荐)
+	winBg        string                   // the window's background color, as last set (view)
+	img          *images                  // covers and avatars
 	emoji        map[string]string        // Douyin's emoji by name, as [微笑], once a text asked for them (emojiSpans)
 	emojiList    []dy.Emoji               // Douyin's emojis in official order for the picker
 	emojiLoading bool                     // emoji list request in flight
@@ -286,8 +286,11 @@ type app struct {
 	openMusic func(ctx context.Context, url string, opts media.StreamOptions, start, end time.Duration) (musicPlayer, error)
 	// clip is the 实况 clip of the picture shown, at most one open, and
 	// openLivePhoto how it opens (nil without a window, a test's own).
-	clip          *liveClip
-	openLivePhoto func(ctx context.Context, url string, opts media.StreamOptions) (players, error)
+	// clipPreload warms at most one next 实况 clip without opening a decoder.
+	clip             *liveClip
+	clipPreload      clipPreload
+	openLivePhoto    func(ctx context.Context, url string, opts media.StreamOptions, preload *media.WarmVideo) (players, error)
+	preloadLivePhoto func(ctx context.Context, url string, opts media.StreamOptions) *media.WarmVideo
 
 	// The dock's other roots, each a grid; nil where there is no client.
 	follow, friends, live, drama *page
@@ -305,8 +308,8 @@ type app struct {
 	sugSeq int  // the search box's changes, the last of which a suggestion waits for
 	dms    *dms // the direct messages open beside the page, or nil
 
-	speed          float64     // 1 as recorded
-	speedStep      float64     // 调速步进, one of speedSteps; 0 for the default
+	speed               float64     // 1 as recorded
+	speedStep           float64     // 调速步进, one of speedSteps; 0 for the default
 	keys                keyBindings // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides        map[string]string
 	keyRec              *keyRecording     // 快捷键 waiting for a key, nil otherwise
@@ -316,31 +319,31 @@ type app struct {
 	bossKeyRec          *bossKeyRecording // Settings waiting for a new boss key, nil otherwise
 	registerGlobalKey   func(acc string, fn func()) error
 	unregisterGlobalKey func(acc string)
-	speedBits      atomic.Uint64 // speed for the decoders
-	speedDue       time.Time     // when the speed the keys set reaches the players; zero once it has
-	fwd            forward       // → held down (shortcuts.go)
-	autoNext       bool          // 连播: the next video once one ends, rather than again
-	skipLive       bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
-	loudnessNorm   bool          // 音量均衡: level every stream's loudness
-	dmOff          bool          // bullet comments hidden
-	dmStyle        danmakuStyle  // bullet-comment speed, font size, stroke, opacity
-	dmMergeOff     bool          // repeats each shown, rather than folded into one as 来了×12
-	dmHoverHold    bool          // hovering a bullet comment holds it still with a highlight pill
-	dmBlock        []string      // words whose bullet comments are not shown, kept on this computer
-	dmBlockText    string        // the blocked word being written in the settings
-	dmBlockBox     ui.Handle
-	dmBadges       map[dmBadgeKey]*dmBadge // merged comments' count pills, by count and size
-	dmSprites      dmSpriteCache           // cached GPU canvases for flying bullet comments
-	dmSettingsOpen bool                    // the bar's danmaku style popover
+	speedBits           atomic.Uint64 // speed for the decoders
+	speedDue            time.Time     // when the speed the keys set reaches the players; zero once it has
+	fwd                 forward       // → held down (shortcuts.go)
+	autoNext            bool          // 连播: the next video once one ends, rather than again
+	skipLive            bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
+	loudnessNorm        bool          // 音量均衡: level every stream's loudness
+	dmOff               bool          // bullet comments hidden
+	dmStyle             danmakuStyle  // bullet-comment speed, font size, stroke, opacity
+	dmMergeOff          bool          // repeats each shown, rather than folded into one as 来了×12
+	dmHoverHold         bool          // hovering a bullet comment holds it still with a highlight pill
+	dmBlock             []string      // words whose bullet comments are not shown, kept on this computer
+	dmBlockText         string        // the blocked word being written in the settings
+	dmBlockBox          ui.Handle
+	dmBadges            map[dmBadgeKey]*dmBadge // merged comments' count pills, by count and size
+	dmSprites           dmSpriteCache           // cached GPU canvases for flying bullet comments
+	dmSettingsOpen      bool                    // the bar's danmaku style popover
 
-	quality     string  // the definition chosen, "" or "智能" for Douyin's pick
-	liveQuality string  // the live room definition chosen, "" or "智能" for live default
-	volume      float64 // 0 to 1
-	muted       bool
-	startMuteOff bool // 启动时静音 turned off
-	startMuted   bool // muted by 启动时静音, not by the user: never saved
-	soundChosen  bool // the user set the sound since launch
-	clear       bool    // 清屏: the video alone, without its text, rail or bullet comments
+	quality             string  // the definition chosen, "" or "智能" for Douyin's pick
+	liveQuality         string  // the live room definition chosen, "" or "智能" for live default
+	volume              float64 // 0 to 1
+	muted               bool
+	startMuteOff        bool           // 启动时静音 turned off
+	startMuted          bool           // muted by 启动时静音, not by the user: never saved
+	soundChosen         bool           // the user set the sound since launch
+	clear               bool           // 清屏: the video alone, without its text, rail or bullet comments
 	theater             bool           // 网页全屏: the video fills the window, the dock and bars away
 	theaterPrev         bool           // theater as it was when full screen came on, which leaving it by toggle restores (#24)
 	portrait            bool           // 小竖屏模式: compact 9:16 companion player docked on the side
@@ -351,22 +354,22 @@ type app struct {
 	portraitBounds      mygo.Rectangle // last user-positioned portrait bounds in this session
 	portraitSavedWork   mygo.Rectangle // display work area when portraitBounds was saved
 	portraitRestoring   bool           // waiting for restored bounds after leaving portrait
-	topLeftEnd  float32 // the top bar's left group's right edge, as laid out last (searchField)
-	topRightX   float32 // the top-right buttons' left edge, as laid out last
-	accountRect ui.Rect // the account card's box as laid out last, which the pointer may cross into from the picture (chrome.go)
-	accountMute bool    // a press put the account card away until the pointer leaves the picture
-	autoTheater bool    // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
-	wasSmall    bool    // the window was smaller than the regular layout needs, as last laid out
-	regularSize [2]int  // the window's size as the regular layout last had it
-	minSize     [2]int  // the least size last given the window
-	qualityOpen bool    // the bar's menus
-	speedOpen   bool
-	volumeOpen  bool
-	pip               *mygo.Window // 小窗, which shows the current video over other windows
-	pipOn             bool
-	biliAutoPipActive bool // true when the active 小窗 was opened automatically by Bilibili navigation
-	alwaysOnTop bool    // 窗口置顶: session-only, resets to false on restart
-	seeThrough  float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
+	topLeftEnd          float32        // the top bar's left group's right edge, as laid out last (searchField)
+	topRightX           float32        // the top-right buttons' left edge, as laid out last
+	accountRect         ui.Rect        // the account card's box as laid out last, which the pointer may cross into from the picture (chrome.go)
+	accountMute         bool           // a press put the account card away until the pointer leaves the picture
+	autoTheater         bool           // 网页全屏 came on as the window shrank, and goes as it grows (syncMinSize)
+	wasSmall            bool           // the window was smaller than the regular layout needs, as last laid out
+	regularSize         [2]int         // the window's size as the regular layout last had it
+	minSize             [2]int         // the least size last given the window
+	qualityOpen         bool           // the bar's menus
+	speedOpen           bool
+	volumeOpen          bool
+	pip                 *mygo.Window // 小窗, which shows the current video over other windows
+	pipOn               bool
+	biliAutoPipActive   bool    // true when the active 小窗 was opened automatically by Bilibili navigation
+	alwaysOnTop         bool    // 窗口置顶: session-only, resets to false on restart
+	seeThrough          float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
 	// closeAction controls what closing the main window does (ask / tray / quit);
 	// closeToTray is kept in sync as a legacy alias for closeActionTray.
 	// quitting is set once a quit is under way, which closes it all the same.
@@ -383,10 +386,10 @@ type app struct {
 	quitFn              func()
 	uiScale             float32 // 界面大小, one of uiScales; 0 for 100% (#37)
 	tray                *mygo.Tray
-	dmText      string // the bullet comment being written
-	dmBox       ui.Handle
-	later       map[string]bool // the videos in 稍后再看, by ID, as far as known
-	laterBusy   map[string]bool // those with a change on its way
+	dmText              string // the bullet comment being written
+	dmBox               ui.Handle
+	later               map[string]bool // the videos in 稍后再看, by ID, as far as known
+	laterBusy           map[string]bool // those with a change on its way
 	// sendDanmaku and setLater write to Douyin; a test puts its own.
 	sendDanmaku func(id string, at time.Duration, text string) error
 	setLater    func(id string, on bool) error
@@ -399,12 +402,17 @@ type app struct {
 
 	// The rail's share panel: open, its search, and how sending a video to an
 	// account went, by video and account ID: "sending", "done".
-	shareOpen  bool
-	shareQuery string
-	shareBox   ui.Handle
-	shared     map[string]string
-	// sendShare sends a video to an account by name; a test puts its own.
-	sendShare func(v dy.Video, name string) error
+	shareOpen    bool
+	shareQuery   string
+	shareBox     ui.Handle
+	shareFriends []dy.User
+	shareLoading bool
+	shareMsg     string
+	shared       map[string]string
+	// friendsToShare and sendShare are dy's ShareFriends and ShareTo; a test
+	// puts its own.
+	friendsToShare func() ([]dy.User, error)
+	sendShare      func(v dy.Video, u dy.User) error
 
 	// setLiked, setSaved, and setFollowed write to Douyin; a test puts its own.
 	// setSaved takes the item's dy.Video.AwemeType, 68 for a 图文 post.
@@ -441,7 +449,8 @@ type app struct {
 	watched     []dy.Video // watched, not yet told
 	telling     []dy.Video // the batch being told, nil when none
 	watchTimer  *time.Timer
-	historyWait int // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
+	historyWait int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
+	historyFind string // what is typed in 观看历史's search field (#61)
 
 	settingsOpen bool         // the settings dialog (settings.go)
 	settingsPage settingsPage // the page of it shown
@@ -465,7 +474,7 @@ type app struct {
 	bili          *biliApp
 	netease       *neteaseApp
 
-	neteaseStartPage    string          // "", "playlists", "toplists", "mine"
+	neteaseStartPage    string // "", "playlists", "toplists", "mine"
 	neteaseQuality      netease.Quality
 	neteasePlayMode     neteasePlayMode
 	neteaseShowTransOff bool
@@ -489,16 +498,16 @@ type app struct {
 	hgSignerTokenFocused bool
 	settingsWasOpen      bool // as of the last frame, so the dialog knows it opened or closed
 	hgResetBusy          bool
-	hevc                 hevcFix                                             // the one-click HEVC Video Extension install, Windows only
-	installHEVCExt       func(context.Context, func(int)) (bool, error)      // test hook; nil means media.InstallHEVC
-	hasHEVCFn            func() bool                                         // test hook; nil means media.HasHEVCDecoder
-	hasWebView2Fn        func() bool                                         // test hook; nil means wv2.HasRuntime
-	installWebView2Mod   func(context.Context, func(string, float64)) error  // test hook; nil means installWebView2Fn
+	hevc                 hevcFix                                              // the one-click HEVC Video Extension install, Windows only
+	installHEVCExt       func(context.Context, bool, func(int)) (bool, error) // test hook; nil means media.InstallHEVC
+	hasHEVCFn            func() bool                                          // test hook; nil means media.HasHEVCDecoder
+	hasWebView2Fn        func() bool                                          // test hook; nil means wv2.HasRuntime
+	installWebView2Mod   func(context.Context, func(string, float64)) error   // test hook; nil means installWebView2Fn
 	wv2ModInstalling     bool
 	wv2ModStatus         string
 	wv2ModErr            string
 	douyinStarted        bool
-	newDouyinClient      func() (*dy.Client, error) // lazy Douyin client constructor (dy.New in Run)
+	newDouyinClient      func() (*dy.Client, error)          // lazy Douyin client constructor (dy.New in Run)
 	newHGService         func(hg.Config) (hg.Service, error) // test hook for lazy Hongguo service creation
 	newHGAccount         func(hg.Service) hgAccountAPI       // test hook for the Hongguo account service
 	openHGStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
@@ -508,14 +517,14 @@ type app struct {
 	openNeteaseTrack     func(ctx context.Context, rawURL string, opts media.StreamOptions) (neteaseAudioPlayer, error)
 	openExternalURL      func(rawURL string) error // test hook for external browser launches
 
-	downloadDir          string // custom Douyin download folder; "" for system Downloads
-	downloadConfirmOff   bool   // false (default): ask for confirmation before starting a download
-	pickingDownloadDir   bool
-	dlConfirm            *downloadConfirm // confirmation modal before starting a Douyin download
-	downloads            []*downloadTask  // active and recently finished Douyin download tasks
-	nextDownloadID       int
-	pickDownloadDirFn    func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
-	openDownloadPathFn   func(path string, reveal bool) error            // test hook; nil uses mygo.Shell
+	downloadDir        string // custom Douyin download folder; "" for system Downloads
+	downloadConfirmOff bool   // false (default): ask for confirmation before starting a download
+	pickingDownloadDir bool
+	dlConfirm          *downloadConfirm // confirmation modal before starting a Douyin download
+	downloads          []*downloadTask  // active and recently finished Douyin download tasks
+	nextDownloadID     int
+	pickDownloadDirFn  func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
+	openDownloadPathFn func(path string, reveal bool) error            // test hook; nil uses mygo.Shell
 
 	web        web    // the app's Douyin page, which logs in and writes (web.go)
 	signedIn   bool   // WebKit holds a login
@@ -611,6 +620,54 @@ func (a *app) showMine(name string) {
 	}
 }
 
+// findInHistory opens the videos of 观看历史 whose caption or author holds
+// every word of query, paging through it from the top on a pager of its
+// own, so that 观看历史 itself stays as it was scrolled (#61).
+func (a *app) findInHistory(query string) {
+	h := a.mine["观看历史"]
+	words := strings.Fields(strings.ToLower(query))
+	if h == nil || h.restart == nil || len(words) == 0 {
+		return
+	}
+	q := &page{title: "观看历史里的「" + strings.Join(strings.Fields(query), " ") + "」", grid: true, covers: h.covers}
+	q.next = historyMatches(h.restart(), words, func(n int) {
+		a.post(func() {
+			if q.fetching {
+				q.msg = fmt.Sprintf("已找过 %d 条观看记录…", n)
+			}
+		})
+	})
+	a.open(q)
+}
+
+// historyMatches pages through src giving only the videos whose caption or
+// author holds every one of words (lower-cased). A page of src with none goes
+// on to the next, since an empty page ends a list; scanned is told how many
+// videos it has looked at so far.
+func historyMatches(src dy.Pager[dy.Video], words []string, scanned func(int)) dy.Pager[dy.Video] {
+	n := 0
+	return func() ([]dy.Video, error) {
+		for {
+			vs, err := src()
+			if err != nil || len(vs) == 0 {
+				return nil, err
+			}
+			n += len(vs)
+			var out []dy.Video
+			for _, v := range vs {
+				text := strings.ToLower(v.Desc + "\n" + v.Author)
+				if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+					out = append(out, v)
+				}
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+			scanned(n)
+		}
+	}
+}
+
 // showTab shows 精选's tab id, as it was left if it was open before.
 func (a *app) showTab(id int) {
 	p := a.tabPages[id]
@@ -638,11 +695,25 @@ func (a *app) collect(s *slot) {
 	a.write(s, &s.saving, &s.v.Saved, &s.v.Collects, func(id string, on bool) error { return save(id, kind, on) }, "收藏")
 }
 
-// followStatus returns the latest known follow status (0, 1, or 2) for secUID.
-func (a *app) followStatus(secUID string, fallback int) int {
+func (a *app) douyinFollowingUser(secUID string) dy.User {
 	if secUID != "" {
-		if st, ok := a.followState[secUID]; ok {
-			return st
+		for _, u := range a.follows {
+			if u.ID == secUID {
+				return u
+			}
+		}
+	}
+	return dy.User{}
+}
+
+// followStatus also uses membership in 关注 when an entry carries no positive relation.
+func (a *app) followStatus(secUID string, fallback int) int {
+	if st, ok := a.followState[secUID]; ok {
+		return st
+	}
+	if fallback == 0 {
+		if u := a.douyinFollowingUser(secUID); u.ID != "" {
+			return max(1, u.FollowStatus)
 		}
 	}
 	return fallback
@@ -665,8 +736,11 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 	if send == nil {
 		return
 	}
-	prev := a.followStatus(secUID, fallback)
-	want := prev == 0
+	prev, hadOverride := a.followState[secUID]
+	want := a.followStatus(secUID, fallback) == 0
+	if uid == "" {
+		uid = a.douyinFollowingUser(secUID).UID
+	}
 	optimistic := 0
 	step := -1
 	if want {
@@ -694,7 +768,11 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 		a.post(func() {
 			delete(a.followBusy, secUID)
 			if err != nil {
-				a.followState[secUID] = prev
+				if hadOverride {
+					a.followState[secUID] = prev
+				} else {
+					delete(a.followState, secUID)
+				}
 				a.adjustProfileFollowers(secUID, -step)
 				a.toast = onOff(want, "关注", "取消关注") + "没成功：" + err.Error()
 				if errors.Is(err, dy.ErrNeedLogin) {
@@ -836,6 +914,26 @@ func (a *app) applyLoginRecheck(what string, st loginCheck) {
 	a.openLogin()
 }
 
+// loadShareFriends asks again whom Douyin's share panel offers, as the
+// panel opens: they change as the user messages people (#53).
+func (a *app) loadShareFriends() {
+	if a.friendsToShare == nil || a.shareLoading {
+		return
+	}
+	a.shareLoading = true
+	go func() {
+		us, err := a.friendsToShare()
+		a.post(func() {
+			a.shareLoading = false
+			if err != nil {
+				a.shareMsg = "朋友列表没载入：" + err.Error()
+				return
+			}
+			a.shareFriends, a.shareMsg = us, ""
+		})
+	}()
+}
+
 // shareTo sends v to u in a direct message, the panel's button showing how
 // it goes; one that fails can be tried again, and says why.
 func (a *app) shareTo(v dy.Video, u dy.User) {
@@ -848,7 +946,7 @@ func (a *app) shareTo(v dy.Video, u dy.User) {
 	key := v.ID + "|" + u.ID
 	a.shared[key] = "sending"
 	go func() {
-		err := a.sendShare(v, u.Name)
+		err := a.sendShare(v, u)
 		a.post(func() {
 			if err != nil {
 				delete(a.shared, key)
@@ -2481,7 +2579,8 @@ func (a *app) prepare(s *slot) {
 			cancel()
 			s.players, s.err = pl, err
 			if err == nil {
-				s.lastAt, s.resume = resume, 0
+				s.lastAt, s.resume = 0, 0
+				s.seekTarget, s.seeking = resume, resume > 0 && s.live != nil
 			}
 			if s.live != nil && s.v.Live == nil {
 				s.live.SetSpeed(a.rate())
@@ -2660,6 +2759,7 @@ func (a *app) openLiveCandidate(ctx context.Context, url string, native bool) (p
 		pl.close()
 		return players{}, err
 	}
+	vp.room = true
 	pl.vp.Pause()
 	if !native {
 		stream.Pause()
@@ -2764,19 +2864,28 @@ func vodPlayers(ctx context.Context, stream *media.Live, native bool, resume tim
 	return pl, nil
 }
 
-// switchStream has a live room that shows no picture play the next of its
-// streams, once this frame is built: one whose player failed before its
-// first picture, or took over 8 s for it while others are left. It
-// reports whether it switches, so the failure does not show meanwhile.
+// A room that never produced a picture tries the next candidate. Once it
+// has played, reopen at the live edge with the room's current stream URLs.
 func (a *app) switchStream(s *slot) bool {
-	if s.v.Live == nil || s.vp == nil || videoPictureReady(s.vp) ||
-		s.vp.Err() == nil && !(s.more && pictureWait(s.vp) > 8*time.Second) {
+	if s.v.Live == nil || s.vp == nil || a.paused {
 		return false
 	}
 	vp := s.vp
+	ready, cause := videoPictureReady(vp), vp.Err()
+	if cause == nil && (ready || !s.more || pictureWait(vp) <= 8*time.Second) {
+		return false
+	}
 	a.post(func() {
-		if s.vp == vp {
-			s.liveFrom = s.stream + 1
+		if s.vp == vp && !a.paused {
+			if ready {
+				if vp.Err() == nil {
+					return
+				}
+				log.Printf("douyin: reconnect live room %s: %v", s.v.Live.WebRID, cause)
+				s.liveFreshAt, s.liveFrom = time.Time{}, 0
+			} else {
+				s.liveFrom = s.stream + 1
+			}
 			a.release(s)
 			a.prepare(s)
 		}
@@ -2806,6 +2915,9 @@ func (a *app) release(s *slot) {
 	s.clock.stop(a.clockNow())
 	if a.clip != nil && a.clip.s == s {
 		a.closeClip()
+	}
+	if a.clipPreload.slot == s {
+		a.clipPreload.close()
 	}
 	s.err = nil
 	s.clearDanmaku()
@@ -2839,6 +2951,7 @@ func (a *app) sync() {
 		}
 	}
 	a.syncClip()
+	a.syncPhotos(p)
 }
 
 // syncAwake keeps the computer from sleeping while the video shown plays,
@@ -2953,6 +3066,17 @@ func (a *app) step(d int) {
 	a.fill()
 }
 
+// advanceAfterFrame lets a manual selection made after this frame take precedence.
+func (a *app) advanceAfterFrame(p *page, s *slot) {
+	a.post(func() {
+		if !a.autoNext || a.paused || !a.isShortVideo() || a.cur() != p || !p.plays() || p.idx >= len(p.list) || p.list[p.idx] != s {
+			return
+		}
+		a.lastNav = time.Time{}
+		a.step(1)
+	})
+}
+
 // watch follows where s plays, at, and reports whether it has looped back
 // to its start with 连播 on: the next video is to play instead.
 func (a *app) watch(s *slot, at time.Duration) bool {
@@ -2991,12 +3115,17 @@ func (a *app) toggle() {
 	a.preloadNextVideo(a.cur())
 }
 
-// search opens the videos found for q, and the accounts above them.
+// search opens the videos found for q, and the accounts above them; from
+// Douyin's 直播 tab or a search of it, the rooms on air found for q.
 func (a *app) search(q string) {
 	if q = strings.TrimSpace(q); q != "" {
 		a.query = q
 		if a.hub != nil {
 			a.hub.RecordSearch(q, a.shortVideoSource())
+		}
+		if len(a.pages) > 0 && a.cur().isLiveOnly() {
+			a.open(&page{title: "直播搜索：" + q, next: a.c.SearchLive(q), grid: true, liveOnly: true, covers: liveCovers, verifyPath: dy.SearchLiveVerifyPath(q)})
+			return
 		}
 		p := &page{title: "搜索：" + q, next: a.c.Search(q), grid: true, verifyPath: dy.SearchVerifyPath(q)}
 		a.open(p)
@@ -3169,7 +3298,8 @@ func (a *app) attachDouyinClient(c *dy.Client) {
 	a.setFollowed = c.SetFollowed
 	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
 	a.replies = c.Replies
-	a.sendShare = func(v dy.Video, name string) error { return c.ShareTo(v, name, false) }
+	a.friendsToShare = c.ShareFriends
+	a.sendShare = func(v dy.Video, u dy.User) error { return c.ShareTo(v, u, false) }
 	a.setLater = c.SetWatchLater
 	a.sendWatched = c.Watched
 	a.sendDanmaku = func(id string, at time.Duration, text string) error {
@@ -3283,6 +3413,10 @@ func Run() error {
 			BackgroundColor:      onOff(a.theme == "dark" || a.theme == "" && mygo.Theme.IsDark(), darkPal.bgHex, lightPal.bgHex),
 			Content:              ui.View(a.view),
 		})
+		// loadSettings ran before the window, when applyThemeSource could not
+		// reach the native parts: without this, Windows' caption buttons are
+		// drawn for the system's appearance, black on a dark page (#57, #59).
+		a.applyThemeSource()
 		stopReleases := a.hgWatchReleases()
 		if os.Getenv("DY_LIVE_WRITE") == "" {
 			_ = a.syncBossKey()
@@ -3323,6 +3457,7 @@ func Run() error {
 				_ = a.hub.Flush()
 			}
 			a.preload.close()
+			a.clipPreload.close()
 			a.closeLiveRoom()
 			if a.watchTimer != nil {
 				a.watchTimer.Stop()
