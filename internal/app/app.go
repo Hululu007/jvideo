@@ -1302,7 +1302,7 @@ const speedSettle = 120 * time.Millisecond
 // presses stop.
 func (a *app) keySpeed(s float64) {
 	a.speed = clampSpeed(s)
-	a.speedDue = time.Now().Add(speedSettle)
+	a.speedDue = a.clockNow().Add(speedSettle)
 }
 
 // settleSpeed plays the speed the keys chose once speedSettle has passed
@@ -1311,7 +1311,7 @@ func (a *app) settleSpeed(c *ui.Context) {
 	if a.speedDue.IsZero() {
 		return
 	}
-	if wait := time.Until(a.speedDue); wait > 0 {
+	if wait := a.speedDue.Sub(a.clockNow()); wait > 0 {
 		c.After(wait)
 		return
 	}

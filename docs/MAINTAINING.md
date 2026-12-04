@@ -92,7 +92,18 @@ fork 和原作者、margbug01 的仓库在同一个 GitHub fork 网络里，提�
 
 国内镜像依赖仓库 Secrets `JVIDEO_MIRROR_HOST`、`JVIDEO_MIRROR_SSH_KEY`、`JVIDEO_MIRROR_SSH_KNOWN_HOSTS`，
 以及服务器上的受限部署闸门 `/usr/local/libexec/jvideo-download-gate`（提供 `publish-stable` 推安装包、`publish-site` 推官网静态文件；
-**不在本仓库**，换服务器时需要另外备份和迁移）。
+**不在本仓库**，换服务器时需要另外备份和迁移；注意 `publish-stable` 需放行 `SHA256SUMS.txt.sig`）。
+
+### 应用内更新 Ed25519 签名
+
+为了防止镜像站或传输链路被攻破后下发篡改安装包，应用内更新会对 `SHA256SUMS.txt` 的原始字节做 Ed25519 验签：
+
+- **生成密钥对**：运行 `go run ./cmd/sign-update -genkey`，会输出：
+  - `UPDATE_SIGNING_KEY`：32 字节 Ed25519 私钥 seed 的标准 Base64（`cmd/sign-update` 同时兼容 64 字节完整私钥的 Base64）。将其配置到仓库 Actions Secret `UPDATE_SIGNING_KEY`，**切勿提交进仓库**。
+  - `PUBLIC_KEY`：32 字节 Ed25519 公钥的标准 Base64。将其写入 `internal/app/update_release.go` 的 `defaultUpdatePublicKey` 常量。
+- **签名产物**：`release.yml` 在生成 `SHA256SUMS.txt` 后调用 `go run ./cmd/sign-update -in artifacts/SHA256SUMS.txt -out artifacts/SHA256SUMS.txt.sig`，产出 64 字节 Ed25519 签名的标准 Base64（末尾带换行），随安装包一并上传到 GitHub Release 并同步到国内镜像 `latest.json` 与 `payload.tar.gz`。
+- **发版回验**：签名后 `release.yml` 会用 `defaultUpdatePublicKey` 回验签名；公钥仍为占位值或与 Secret 不配对时直接中止发版。
+- **客户端验签**：`releaseUpdater` 在下载安装包前必须同时获取 `SHA256SUMS.txt` 与 `SHA256SUMS.txt.sig`，用内置公钥校验 `SHA256SUMS.txt` 原始字节，签名缺失或验签失败时拒绝安装。
 
 ## 许可证
 

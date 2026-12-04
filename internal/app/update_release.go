@@ -3,7 +3,9 @@ package app
 import (
 	"bufio"
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -27,9 +29,16 @@ const (
 	defaultReleasesPageURL = "https://github.com/deepfry666/jvideo/releases"
 
 	checksumAssetName  = "SHA256SUMS.txt"
+	signatureAssetName = "SHA256SUMS.txt.sig"
+	// defaultUpdatePublicKey 是用于验证应用内更新 SHA256SUMS.txt.sig 的内置 Ed25519 公钥
+	// （32 字节公钥的标准 Base64 编码）。
+	// 对应私钥存于仓库 Secret `UPDATE_SIGNING_KEY`，备份在 1Password「Jvideo 更新签名密钥」。
+	defaultUpdatePublicKey = "QE57ocltt+c941iv6SYHp0HSxdBaNF07kP9M6nfzFyE="
+
 	updateTempPrefix   = "jvideo-update-"
 	maxUpdateFeedBytes = 1 << 20   // 1 MiB
 	maxChecksumBytes   = 64 << 10  // 64 KiB
+	maxSignatureBytes  = 4 << 10   // 4 KiB
 	maxInstallerBytes  = 512 << 20 // 512 MiB
 	feedRequestTimeout = 10 * time.Second
 )
@@ -160,9 +169,39 @@ func parseSHA256Sum(content, filename string) (string, bool) {
 	return "", false
 }
 
+func parseUpdatePublicKey(b64 string) (ed25519.PublicKey, error) {
+	trimmed := strings.TrimSpace(b64)
+	if trimmed == "" || strings.HasPrefix(trimmed, "PLACEHOLDER_") {
+		return nil, errors.New("更新验签公钥未配置")
+	}
+	raw, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("更新验签公钥格式无效：%w", err)
+	}
+	if len(raw) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("更新验签公钥长度无效（%d 字节）", len(raw))
+	}
+	return ed25519.PublicKey(raw), nil
+}
+
+func parseUpdateSignature(raw []byte) ([]byte, error) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" {
+		return nil, errors.New("校验签名文件为空，已取消安装")
+	}
+	sig, err := base64.StdEncoding.DecodeString(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("校验签名格式无效：%w", err)
+	}
+	if len(sig) != ed25519.SignatureSize {
+		return nil, fmt.Errorf("校验签名长度无效（%d 字节）", len(sig))
+	}
+	return sig, nil
+}
+
 // releaseUpdater checks Jvideo's own domestic mirror (with GitHub Release
-// fallback), verifies SHA-256 checksums, and invokes the silent Windows
-// installer for in-app upgrades.
+// fallback), verifies Ed25519 signatures over SHA256SUMS.txt and SHA-256
+// checksums, and invokes the silent Windows installer for in-app upgrades.
 type releaseUpdater struct {
 	feeds          []string
 	currentVersion func() string
@@ -171,6 +210,7 @@ type releaseUpdater struct {
 	packaged       func() bool
 	httpClient     *http.Client
 	allowAnyHost   bool
+	publicKey      string // base64-encoded 32-byte Ed25519 public key; defaults to defaultUpdatePublicKey
 	launchSetup    func(installerPath string) error
 	openURL        func(rawURL string) error
 	tempDir        string
@@ -183,9 +223,18 @@ func defaultReleaseUpdater() *releaseUpdater {
 		goos:           runtime.GOOS,
 		goarch:         runtime.GOARCH,
 		packaged:       mygo.App.IsPackaged,
+		publicKey:      defaultUpdatePublicKey,
 		launchSetup:    launchWindowsInstaller,
 		openURL:        mygo.Shell.OpenExternal,
 	}
+}
+
+func (u *releaseUpdater) resolvedPublicKey() (ed25519.PublicKey, error) {
+	b64 := strings.TrimSpace(u.publicKey)
+	if b64 == "" {
+		b64 = defaultUpdatePublicKey
+	}
+	return parseUpdatePublicKey(b64)
 }
 
 func (u *releaseUpdater) validateURL(raw string) error {
@@ -278,6 +327,7 @@ func (u *releaseUpdater) fetchFeed(ctx context.Context, feedURL string) (*releas
 type releaseCandidate struct {
 	installer releaseAsset
 	checksum  releaseAsset
+	signature releaseAsset
 }
 
 type installerLaunchError struct {
@@ -374,8 +424,19 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 		wantInstaller := fmt.Sprintf("jvideo-setup-%s-%s.exe", remoteVer.String(), arch)
 		installerAsset, okInst := findAsset(feed.Assets, wantInstaller)
 		checksumAsset, okSum := findAsset(feed.Assets, checksumAssetName)
-		if !okInst || !okSum {
-			assetErr = fmt.Errorf("发布清单缺少 %s 或 %s", wantInstaller, checksumAssetName)
+		signatureAsset, okSig := findAsset(feed.Assets, signatureAssetName)
+		var missing []string
+		if !okInst {
+			missing = append(missing, wantInstaller)
+		}
+		if !okSum {
+			missing = append(missing, checksumAssetName)
+		}
+		if !okSig {
+			missing = append(missing, signatureAssetName)
+		}
+		if len(missing) > 0 {
+			assetErr = fmt.Errorf("发布清单缺少 %s", strings.Join(missing, "、"))
 			continue
 		}
 		if err := u.validateURL(installerAsset.BrowserDownloadURL); err != nil {
@@ -383,6 +444,10 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 			continue
 		}
 		if err := u.validateURL(checksumAsset.BrowserDownloadURL); err != nil {
+			assetErr = err
+			continue
+		}
+		if err := u.validateURL(signatureAsset.BrowserDownloadURL); err != nil {
 			assetErr = err
 			continue
 		}
@@ -398,6 +463,7 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 		bestCandidates = append(bestCandidates, releaseCandidate{
 			installer: installerAsset,
 			checksum:  checksumAsset,
+			signature: signatureAsset,
 		})
 	}
 	if len(bestCandidates) > 0 {
@@ -432,7 +498,7 @@ func (u *releaseUpdater) downloadAndInstallCandidates(ctx context.Context, candi
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		err := u.downloadAndInstall(ctx, cand.installer, cand.checksum, progress)
+		err := u.downloadAndInstall(ctx, cand.installer, cand.checksum, cand.signature, progress)
 		if err == nil {
 			return nil
 		}
@@ -460,25 +526,48 @@ func findAsset(assets []releaseAsset, name string) (releaseAsset, bool) {
 	return releaseAsset{}, false
 }
 
-func (u *releaseUpdater) fetchChecksum(ctx context.Context, checksumAsset releaseAsset, installerName string) (string, error) {
-	req, err := u.newRequest(ctx, checksumAsset.BrowserDownloadURL, "text/plain, */*")
+func (u *releaseUpdater) fetchLimitedBytes(ctx context.Context, rawURL string, maxBytes int64, label string) ([]byte, error) {
+	req, err := u.newRequest(ctx, rawURL, "text/plain, */*")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	resp, err := u.client().Do(req)
 	if err != nil {
-		return "", fmt.Errorf("获取校验文件失败：%w", err)
+		return nil, fmt.Errorf("获取%s失败：%w", label, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("获取校验文件失败：HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("获取%s失败：HTTP %d", label, resp.StatusCode)
 	}
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxChecksumBytes+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
-		return "", fmt.Errorf("读取校验文件失败：%w", err)
+		return nil, fmt.Errorf("读取%s失败：%w", label, err)
 	}
-	if len(raw) > maxChecksumBytes {
-		return "", errors.New("校验文件体积异常")
+	if int64(len(raw)) > maxBytes {
+		return nil, fmt.Errorf("%s体积异常", label)
+	}
+	return raw, nil
+}
+
+func (u *releaseUpdater) fetchChecksum(ctx context.Context, checksumAsset, signatureAsset releaseAsset, installerName string) (string, error) {
+	pub, err := u.resolvedPublicKey()
+	if err != nil {
+		return "", err
+	}
+	raw, err := u.fetchLimitedBytes(ctx, checksumAsset.BrowserDownloadURL, maxChecksumBytes, "校验文件")
+	if err != nil {
+		return "", err
+	}
+	sigRaw, err := u.fetchLimitedBytes(ctx, signatureAsset.BrowserDownloadURL, maxSignatureBytes, "校验签名文件")
+	if err != nil {
+		return "", err
+	}
+	sig, err := parseUpdateSignature(sigRaw)
+	if err != nil {
+		return "", err
+	}
+	if !ed25519.Verify(pub, raw, sig) {
+		return "", errors.New("校验文件签名验证失败，已取消安装")
 	}
 	sum, ok := parseSHA256Sum(string(raw), installerName)
 	if !ok {
@@ -487,8 +576,8 @@ func (u *releaseUpdater) fetchChecksum(ctx context.Context, checksumAsset releas
 	return sum, nil
 }
 
-func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset, checksumAsset releaseAsset, progress func(done, total int64)) error {
-	expectedSum, err := u.fetchChecksum(ctx, checksumAsset, installerAsset.Name)
+func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset, checksumAsset, signatureAsset releaseAsset, progress func(done, total int64)) error {
+	expectedSum, err := u.fetchChecksum(ctx, checksumAsset, signatureAsset, installerAsset.Name)
 	if err != nil {
 		return err
 	}
