@@ -1706,7 +1706,7 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 
 	// An extension Windows refuses as unlicensed (#84): 一键修复 replaces it.
 	if runtime.GOOS == "windows" {
-		if !tt.HasText("诊断信息") {
+		if !tt.HasText("收集日志") {
 			t.Fatal("diagnostics missing after both decoders failed")
 		}
 		a.hgRetryPlayback()
@@ -1721,6 +1721,9 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 		replaced = replace
 		return false, nil
 	}
+	mu.Lock()
+	beforeReplace := len(*opened)
+	mu.Unlock()
 	if err := tt.Click("一键修复"); err != nil {
 		t.Fatalf("no 一键修复 on the unlicensed banner: %v (texts=%q)", err, tt.Texts())
 	}
@@ -1728,7 +1731,7 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 		mu.Lock()
 		n := len(*opened)
 		mu.Unlock()
-		return n >= 5 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+		return n > beforeReplace && a.hg.player.pl.vp != nil && !a.hg.player.loading
 	})
 	if !replaced {
 		t.Fatal("一键修复 installed without replacing the refused extension")
