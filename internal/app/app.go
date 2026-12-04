@@ -446,7 +446,8 @@ type app struct {
 	watched     []dy.Video // watched, not yet told
 	telling     []dy.Video // the batch being told, nil when none
 	watchTimer  *time.Timer
-	historyWait int // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
+	historyWait int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
+	historyFind string // what is typed in 观看历史's search field (#61)
 
 	settingsOpen bool         // the settings dialog (settings.go)
 	settingsPage settingsPage // the page of it shown
@@ -613,6 +614,54 @@ func (a *app) showMine(name string) {
 			a.freshHistory()
 		}
 		a.root(p)
+	}
+}
+
+// findInHistory opens the videos of 观看历史 whose caption or author holds
+// every word of query, paging through it from the top on a pager of its
+// own, so that 观看历史 itself stays as it was scrolled (#61).
+func (a *app) findInHistory(query string) {
+	h := a.mine["观看历史"]
+	words := strings.Fields(strings.ToLower(query))
+	if h == nil || h.restart == nil || len(words) == 0 {
+		return
+	}
+	q := &page{title: "观看历史里的「" + strings.Join(strings.Fields(query), " ") + "」", grid: true, covers: h.covers}
+	q.next = historyMatches(h.restart(), words, func(n int) {
+		a.post(func() {
+			if q.fetching {
+				q.msg = fmt.Sprintf("已找过 %d 条观看记录…", n)
+			}
+		})
+	})
+	a.open(q)
+}
+
+// historyMatches pages through src giving only the videos whose caption or
+// author holds every one of words (lower-cased). A page of src with none goes
+// on to the next, since an empty page ends a list; scanned is told how many
+// videos it has looked at so far.
+func historyMatches(src dy.Pager[dy.Video], words []string, scanned func(int)) dy.Pager[dy.Video] {
+	n := 0
+	return func() ([]dy.Video, error) {
+		for {
+			vs, err := src()
+			if err != nil || len(vs) == 0 {
+				return nil, err
+			}
+			n += len(vs)
+			var out []dy.Video
+			for _, v := range vs {
+				text := strings.ToLower(v.Desc + "\n" + v.Author)
+				if !slices.ContainsFunc(words, func(w string) bool { return !strings.Contains(text, w) }) {
+					out = append(out, v)
+				}
+			}
+			if len(out) > 0 {
+				return out, nil
+			}
+			scanned(n)
+		}
 	}
 }
 

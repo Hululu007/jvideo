@@ -2104,6 +2104,64 @@ func TestHistoryLoadsAnew(t *testing.T) {
 	}
 }
 
+// 观看历史's search field finds, on Enter, the videos whose caption or author
+// has every word typed, through all of the history: pages with none are gone
+// through, and 观看历史 itself stays as it was (#61).
+func TestFindInHistory(t *testing.T) {
+	pages := [][]dy.Video{
+		{{ID: "a", Desc: "橘猫 跳舞", Author: "甲"}, {ID: "b", Desc: "做饭", Author: "乙"}},
+		{{ID: "c", Desc: "旅行", Author: "丙"}},
+		{{ID: "d", Desc: "日常", Author: "跳舞的橘猫"}, {ID: "e", Desc: "橘猫睡觉", Author: "丁"}},
+	}
+	from := func() dy.Pager[dy.Video] {
+		i := 0
+		return func() ([]dy.Video, error) {
+			if i == len(pages) {
+				return nil, nil
+			}
+			i++
+			return pages[i-1], nil
+		}
+	}
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, me: dy.User{ID: "me"}, signedIn: true, posted: make(chan func(), 64)})
+	h := &page{title: "观看历史", grid: true, next: from(), restart: from}
+	a.mine = map[string]*page{"观看历史": h}
+	tt := newTester(a)
+	run := func(p *page) {
+		t.Helper()
+		for tt.Frame(); p.fetching || !p.done; tt.Frame() {
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(2 * time.Second):
+				t.Fatalf("%s never finished loading", p.title)
+			}
+		}
+	}
+	a.showMine("观看历史")
+	run(h)
+	if err := tt.Click("搜索观看历史"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("橘猫 跳舞")
+	tt.Key(0, ui.KeyEnter)
+	q := a.cur()
+	if q == h {
+		t.Fatal("Enter opened no results")
+	}
+	run(q)
+	var found, kept []string
+	for _, s := range q.list {
+		found = append(found, s.v.ID)
+	}
+	for _, s := range h.list {
+		kept = append(kept, s.v.ID)
+	}
+	if fmt.Sprint(found) != "[a d]" || fmt.Sprint(kept) != "[a b c d e]" || !tt.HasText("观看历史里的「橘猫 跳舞」") {
+		t.Fatalf("found %v (history %v), texts %q", found, kept, tt.Texts())
+	}
+}
+
 // What waits to be told when the app quits is told after the next launch,
 // once the account it was watched on is back; not to another account.
 func TestWatchedKeptOverQuit(t *testing.T) {

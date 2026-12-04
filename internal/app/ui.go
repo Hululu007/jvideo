@@ -502,6 +502,26 @@ func (a *app) mineHeader(c *ui.Context) {
 				a.showMine(name)
 			}
 		}
+		if a.mineTab == "观看历史" && a.mine["观看历史"] != nil {
+			ui.Box(c).Grow(1)
+			a.historyFindField(c)
+		}
+	})
+}
+
+// historyFindField finds in 观看历史 what is typed, on Enter (#61).
+func (a *app) historyFindField(c *ui.Context) {
+	ui.Row(c.Key("history-find")).Width(260).Height(32).Radius(8).Padding(0, 4, 0, 10).Gap(6).
+		AlignItems(ui.Center).Background(pal.searchTint).Border(1, pal.searchBorder).Children(func() {
+		ui.Icon(c, iconSearch).Size(13, 13).TextColor(pal.faint)
+		in := ui.TextInputBase(c.Key("history-find-in"), &a.historyFind).Grow(1).MinWidth(0).
+			Placeholder("搜看过的视频：标题、作者").FontSize(13).Label("搜索观看历史")
+		if in.Submitted() && !in.Composing() {
+			a.findInHistory(a.historyFind)
+		}
+		if a.historyFind != "" && iconButton(c.Key("history-find-clear"), iconClose, 11, pal.muted, "清空").Clicked() {
+			a.historyFind = ""
+		}
 	})
 }
 
