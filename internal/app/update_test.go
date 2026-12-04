@@ -1133,7 +1133,9 @@ func TestReleaseUpdaterSignatureVerification(t *testing.T) {
 		var launched string
 		srv := newServer(t, true,
 			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(goodSums) },
-			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(strings.Repeat("A", maxSignatureBytes+10))) },
+			func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(strings.Repeat("A", maxSignatureBytes+10)))
+			},
 			nil,
 		)
 		u := newUpdater(t, srv, pubB64, &launched)
@@ -1157,7 +1159,7 @@ func TestReleaseUpdaterSignatureVerification(t *testing.T) {
 			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(goodSig)) },
 			nil,
 		)
-		u := newUpdater(t, srv, defaultUpdatePublicKey, &launched)
+		u := newUpdater(t, srv, "PLACEHOLDER_REPLACE_WITH_ED25519_PUBLIC_KEY_BASE64", &launched)
 		rel, err := u.Check(context.Background())
 		if err != nil || rel == nil {
 			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
@@ -1170,6 +1172,13 @@ func TestReleaseUpdaterSignatureVerification(t *testing.T) {
 			t.Fatalf("must not launch installer with placeholder public key")
 		}
 	})
+}
+
+// The shipped public key must be a real 32-byte Ed25519 key, not a placeholder.
+func TestDefaultUpdatePublicKeyConfigured(t *testing.T) {
+	if _, err := parseUpdatePublicKey(defaultUpdatePublicKey); err != nil {
+		t.Fatalf("defaultUpdatePublicKey: %v", err)
+	}
 }
 
 type updateRoundTripFunc func(*http.Request) (*http.Response, error)
