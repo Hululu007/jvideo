@@ -65,6 +65,7 @@ func New(cfg Config) *Client {
 				KeepAlive: 30 * time.Second,
 			}).DialContext,
 			ResponseHeaderTimeout: 15 * time.Second,
+			ForceAttemptHTTP2:     true,
 			MaxIdleConns:          32,
 			MaxIdleConnsPerHost:   16,
 			IdleConnTimeout:       60 * time.Second,

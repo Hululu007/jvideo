@@ -298,9 +298,16 @@ func (a *app) neteaseSearchList(c *ui.Context) {
 
 func (a *app) neteaseCover(c *ui.Context, n *neteaseApp, rawURL string, w, h, radius float32) {
 	box := ui.Box(c).Size(w, h).Radius(radius).Clip().Background(pal.well).Center()
+	edge := thumbEdge
+	switch dim := max(w, h); {
+	case dim <= 64:
+		edge = avatarEdge
+	case dim > 160:
+		edge = coverEdge
+	}
 	box.Children(func() {
 		if rawURL != "" && n != nil && n.img != nil {
-			if bmp := n.img.get(rawURL); bmp != nil {
+			if bmp := n.img.getSized(rawURL, edge); bmp != nil {
 				ui.Image(c, bmp).Size(w, h).Fit(ui.Cover)
 				return
 			}
@@ -328,7 +335,7 @@ func (a *app) neteasePlaylistCard(c *ui.Context, n *neteaseApp, key string, pl n
 		ui.Box(c).Size(cardW, cardW).Radius(12).Clip().Background(pal.well).
 			Border(1, onOff(card.Hovered(), pal.cardHoverBd, pal.cardBorder)).Children(func() {
 			if pl.CoverURL != "" && n.img != nil {
-				if bmp := n.img.get(pl.CoverURL); bmp != nil {
+				if bmp := n.img.getSized(pl.CoverURL, coverEdge); bmp != nil {
 					ui.Image(c, bmp).Size(cardW, cardW).Fit(ui.Cover)
 				} else {
 					ui.Box(c).Fill().Center().Children(func() {
@@ -1010,6 +1017,10 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 	pos := a.neteasePosition()
 	dur := a.neteaseDuration()
 	playing := p.audio != nil && p.audio.Playing() && !p.paused
+	if playing {
+		// Refresh elapsed clock text and synced lyrics scrolling even without pointer events.
+		c.After(250 * time.Millisecond)
+	}
 
 	ui.Row(c.Key("netease-player-bar")).Height(neteasePlayerBarH).Padding(0, 18).Gap(16).AlignItems(ui.Center).
 		Background(pal.dockTint).Border(1, pal.hairline).ZIndex(45).Children(func() {
@@ -1183,12 +1194,13 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 				if sl.Changed() {
 					a.setVolume(v, false)
 				}
+				accent := pal.accent
 				sl.Draw(func(painter *ui.Painter, r ui.Rect) {
 					top, foot := r.Y+knob/2, r.Y+r.H-knob/2
 					x := r.X + (r.W-track)/2
 					y := foot - (foot-top)*float32(v)
 					painter.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-					painter.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, pal.accent, track/2)
+					painter.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, accent, track/2)
 					painter.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 				})
 				m := iconButton(c.Key("np-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
@@ -1257,6 +1269,7 @@ func (a *app) neteaseProgressBar(c *ui.Context, p *neteasePlayer, pos, dur time.
 	}
 	_, _, over := bar.PointerPosition()
 	hot := over || p.dragging
+	accent, hairline := pal.accent, pal.hairline
 	bar.Draw(func(painter *ui.Painter, r ui.Rect) {
 		curF := f
 		if p.audio != nil && !p.dragging && dur > 0 {
@@ -1270,14 +1283,14 @@ func (a *app) neteaseProgressBar(c *ui.Context, p *neteasePlayer, pos, dur time.
 			h = 5.5
 		}
 		y := r.Y + (r.H-h)/2
-		painter.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: h}, pal.hairline, h/2)
+		painter.Fill(ui.Rect{X: r.X, Y: y, W: r.W, H: h}, hairline, h/2)
 		fillW := r.W * curF
 		if fillW > 0 {
-			painter.Fill(ui.Rect{X: r.X, Y: y, W: fillW, H: h}, pal.accent, h/2)
+			painter.Fill(ui.Rect{X: r.X, Y: y, W: fillW, H: h}, accent, h/2)
 		}
 		if hot && dur > 0 {
 			knob := float32(11)
-			painter.Fill(ui.Rect{X: r.X + fillW - knob/2, Y: r.Y + (r.H-knob)/2, W: knob, H: knob}, pal.accent, knob/2)
+			painter.Fill(ui.Rect{X: r.X + fillW - knob/2, Y: r.Y + (r.H-knob)/2, W: knob, H: knob}, accent, knob/2)
 		}
 	})
 }

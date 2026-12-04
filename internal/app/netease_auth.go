@@ -238,7 +238,7 @@ func (a *app) neteaseAvatar(c *ui.Context, n *neteaseApp, rawURL, name string, s
 	box := ui.Box(c).Size(size, size).Radius(size / 2).Clip().Background(pal.well).Center()
 	box.Children(func() {
 		if rawURL != "" && n != nil && n.img != nil {
-			if bmp := n.img.get(rawURL); bmp != nil {
+			if bmp := n.img.getSized(rawURL, avatarEdge); bmp != nil {
 				ui.Image(c, bmp).Size(size, size).Fit(ui.Cover)
 				return
 			}
