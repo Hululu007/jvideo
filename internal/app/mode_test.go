@@ -468,6 +468,7 @@ func TestBrandLogoPerMode(t *testing.T) {
 		{modeDouyin, logo},
 		{modeHongguo, hongguoLogo},
 		{modeBili, biliLogo},
+		{modeNetease, neteaseLogo},
 	}
 	seen := make(map[*ui.Bitmap]appMode, len(cases))
 	for _, tc := range cases {
@@ -491,6 +492,7 @@ func TestModeLogosTransparentCorners(t *testing.T) {
 		{"logo.png", logoPNG},
 		{"hongguo_logo.png", hongguoLogoPNG},
 		{"bili_logo.png", biliLogoPNG},
+		{"netease_logo.png", neteaseLogoPNG},
 	}
 	for _, asset := range assets {
 		img, err := png.Decode(bytes.NewReader(asset.raw))
