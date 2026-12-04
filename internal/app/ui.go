@@ -1718,6 +1718,7 @@ func (a *app) pipView(c *ui.Context) {
 			a.albumPicture(c, s, &a.pipVideo, 0)
 		} else {
 			a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			a.switchStream(s)
 		}
 		if box.Hovered() || a.paused {
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Height(40).PaddingX(8).Gap(4).AlignItems(ui.Center).

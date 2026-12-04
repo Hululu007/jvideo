@@ -2759,6 +2759,7 @@ func (a *app) openLiveCandidate(ctx context.Context, url string, native bool) (p
 		pl.close()
 		return players{}, err
 	}
+	vp.room = true
 	pl.vp.Pause()
 	if !native {
 		stream.Pause()
@@ -2863,19 +2864,28 @@ func vodPlayers(ctx context.Context, stream *media.Live, native bool, resume tim
 	return pl, nil
 }
 
-// switchStream has a live room that shows no picture play the next of its
-// streams, once this frame is built: one whose player failed before its
-// first picture, or took over 8 s for it while others are left. It
-// reports whether it switches, so the failure does not show meanwhile.
+// A room that never produced a picture tries the next candidate. Once it
+// has played, reopen at the live edge with the room's current stream URLs.
 func (a *app) switchStream(s *slot) bool {
-	if s.v.Live == nil || s.vp == nil || videoPictureReady(s.vp) ||
-		s.vp.Err() == nil && !(s.more && pictureWait(s.vp) > 8*time.Second) {
+	if s.v.Live == nil || s.vp == nil || a.paused {
 		return false
 	}
 	vp := s.vp
+	ready, cause := videoPictureReady(vp), vp.Err()
+	if cause == nil && (ready || !s.more || pictureWait(vp) <= 8*time.Second) {
+		return false
+	}
 	a.post(func() {
-		if s.vp == vp {
-			s.liveFrom = s.stream + 1
+		if s.vp == vp && !a.paused {
+			if ready {
+				if vp.Err() == nil {
+					return
+				}
+				log.Printf("douyin: reconnect live room %s: %v", s.v.Live.WebRID, cause)
+				s.liveFreshAt, s.liveFrom = time.Time{}, 0
+			} else {
+				s.liveFrom = s.stream + 1
+			}
 			a.release(s)
 			a.prepare(s)
 		}
