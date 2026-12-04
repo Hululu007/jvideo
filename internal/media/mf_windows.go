@@ -191,8 +191,11 @@ type Live struct {
 
 	// split plays the sound of a stream the proxy split (SplitAudio); nil
 	// while Media Foundation plays it with the picture.
-	split *splitAudio
-	loop  bool
+	split         *splitAudio
+	restore       *mp4Restore
+	restoreFailed bool
+	restoreErr    error
+	loop          bool
 
 	// Loudness levelling (loudness_windows.go): the leveler drives the
 	// engine's volume, from LoudnessMeta or, without it, from the peaks
@@ -295,9 +298,49 @@ func (l *Live) Player() *ui.VideoPlayer {
 	return l.vp
 }
 
+// StandbyPlayer returns a fallback VideoPlayer warming up in the background
+// during MP4 split recovery so the UI can advance it offscreen before handoff.
+func (l *Live) StandbyPlayer() *ui.VideoPlayer {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.restore == nil {
+		return nil
+	}
+	return l.restore.vp
+}
+
+// Restoring reports whether Live is currently warming up a fallback native
+// player after an MP4 split failure while holding the previous frame visible.
+func (l *Live) Restoring() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.closed && l.restore != nil
+}
+
+// RestoreErr returns the error if warming up a fallback native player failed,
+// so the caller can surface it instead of staying paused on a frozen frame.
+func (l *Live) RestoreErr() error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed {
+		return nil
+	}
+	return l.restoreErr
+}
+
 // Sync applies deferred seeks once Media Foundation has loaded metadata and
 // settles seeking state as the playhead reaches its target.
 func (l *Live) Sync() {
+	var closeOld *ui.VideoPlayer
+	var closeSplit *splitAudio
+	defer func() {
+		if closeSplit != nil {
+			closeSplit.close()
+		}
+		if closeOld != nil {
+			closeOld.Close()
+		}
+	}()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed || l.vp == nil {
@@ -309,7 +352,10 @@ func (l *Live) Sync() {
 			l.diagRoute = nil
 		}
 	}
-	l.restoreMP4AudioLocked()
+	closeOld, closeSplit = l.restoreMP4AudioLocked()
+	if l.restore != nil {
+		return
+	}
 	if l.normEnabled {
 		l.levelLocked()
 	}
@@ -349,6 +395,9 @@ func (l *Live) Position() time.Duration {
 	if l.closed || l.vp == nil {
 		return 0
 	}
+	if l.restore != nil {
+		return l.restore.target
+	}
 	if l.hasPending {
 		return l.pendingSeek
 	}
@@ -373,6 +422,14 @@ func (l *Live) Play() {
 		return
 	}
 	l.paused = false
+	if l.restore != nil {
+		if l.restore.vp != nil && l.restore.sought {
+			l.restore.vp.SetRate(l.speed)
+			l.restore.vp.Play()
+		}
+		VideoDiagf("player play muted=%v rate=%v (restoring)", l.muted, l.speed)
+		return
+	}
 	l.vp.SetMuted(l.muted)
 	l.applyVolumeLocked()
 	l.vp.SetRate(l.speed)
@@ -388,6 +445,9 @@ func (l *Live) Pause() {
 	}
 	l.paused = true
 	l.vp.Pause()
+	if l.restore != nil && l.restore.vp != nil {
+		l.restore.vp.Pause()
+	}
 	if l.split != nil && l.split.p != nil {
 		l.split.p.Pause()
 	}
@@ -405,6 +465,12 @@ func (l *Live) SetSpeed(speed float64) {
 		return
 	}
 	l.speed = speed
+	if l.restore != nil {
+		if l.restore.vp != nil && l.restore.sought && !l.paused {
+			l.restore.vp.SetRate(speed)
+		}
+		return
+	}
 	// A paused player takes the speed when it plays: the preloaded ones
 	// would each make Media Foundation change rate on the UI thread (#26).
 	if !l.paused {
@@ -422,6 +488,9 @@ func (l *Live) SetMuted(muted bool) {
 		return
 	}
 	l.muted = muted
+	if l.restore != nil {
+		return
+	}
 	l.vp.SetMuted(muted)
 	l.applyVolumeLocked()
 }
@@ -436,13 +505,16 @@ func (l *Live) SetVolume(volume float64) {
 		return
 	}
 	l.userVol = max(0, min(1, volume))
+	if l.restore != nil {
+		return
+	}
 	l.applyVolumeLocked()
 }
 
 func (l *Live) Seeking() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	return l.hasPending || l.seeking
+	return l.hasPending || l.seeking || l.restore != nil
 }
 
 func (l *Live) Seek(at time.Duration) {
@@ -454,6 +526,22 @@ func (l *Live) Seek(at time.Duration) {
 	at = max(0, at)
 	if dur := l.vp.Duration(); dur > 0 {
 		at = min(at, max(0, dur-time.Millisecond))
+	}
+	if l.restore != nil {
+		r := l.restore
+		r.target = at
+		if r.vp != nil && (r.vp.Ready() || r.vp.Duration() > 0) {
+			if dur := r.vp.Duration(); dur > 0 {
+				at = min(at, max(0, dur-time.Millisecond))
+				r.target = at
+			}
+			r.sought = true
+			r.soughtAt = time.Now()
+			r.picAtSeek = r.vp.PictureCount()
+			r.vp.Seek(at)
+		}
+		VideoDiagf("player seek %v (restoring)", at)
+		return
 	}
 	VideoDiagf("player seek %v ready=%v", at, l.vp.Ready())
 	if l.split != nil && l.split.mp4 != nil {
@@ -504,6 +592,9 @@ func (l *Live) SetLoop(loop bool) {
 	}
 	l.loop = loop
 	l.vp.SetLoop(loop)
+	if l.restore != nil && l.restore.vp != nil {
+		l.restore.vp.SetLoop(loop)
+	}
 }
 
 func (l *Live) Next() (ui.VideoFrame, error) {
@@ -627,6 +718,11 @@ func (l *Live) Close() error {
 	l.diagRoute = nil
 	split := l.split
 	l.split = nil
+	var restoreVP *ui.VideoPlayer
+	if l.restore != nil {
+		restoreVP = l.restore.vp
+		l.restore = nil
+	}
 	l.mu.Unlock()
 	// Cancel the loopback proxy route first so a read the engine is blocked
 	// on fails at once, then shut the engine down here, on the caller's
@@ -639,6 +735,9 @@ func (l *Live) Close() error {
 	}
 	if split != nil {
 		split.close()
+	}
+	if restoreVP != nil {
+		restoreVP.Close()
 	}
 	if vp != nil {
 		vp.Close()
