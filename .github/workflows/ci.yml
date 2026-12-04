@@ -5,6 +5,9 @@ on:
     branches:
       - main
   pull_request:
+  schedule:
+    - cron: '0 20 * * 0' # 每周一 04:00 (UTC+8) 定期执行 -race 竞态检测
+  workflow_dispatch:
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -16,6 +19,7 @@ permissions:
 jobs:
   test-windows:
     name: Windows 编译与单元测试
+    if: github.event_name != 'schedule'
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -49,6 +53,7 @@ jobs:
 
   test-macos:
     name: macOS 编译与单元测试
+    if: github.event_name != 'schedule'
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -69,8 +74,34 @@ jobs:
           go vet ./...
           go build ./...
 
-      - name: 运行无头单元测试
+      - name: 运行全量单元测试
         run: |
           set -euo pipefail
-          go test -count=1 -p 1 -timeout 15m ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          # Skip TestFLVPlaysInAVPlayer on headless macOS runners where AppleM2ScalerParavirtDriver / live AVPlayer video frames time out.
+          go test -count=1 -p 1 -timeout 15m -skip '^TestFLVPlaysInAVPlayer$' ./internal/media
+
+  race-macos:
+    name: macOS 竞态检测 (-race)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 安装 Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: true
+
+      - name: 运行 -race 单元测试
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -p 1 -timeout 30m ./cmd/... ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          # Skip TestFLVPlaysInAVPlayer on headless macOS runners where AppleM2ScalerParavirtDriver / live AVPlayer video frames time out.
+          go test -race -count=1 -p 1 -timeout 30m -skip '^TestFLVPlaysInAVPlayer$' ./internal/media
 

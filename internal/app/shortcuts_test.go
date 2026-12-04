@@ -147,6 +147,7 @@ func TestSpeedKeys(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 2)}, speed: 1})
 	a.speedStep = 0.1
 	tt := newTester(a)
+	a.now = tt.Now
 	tt.Frame()
 	// The stage's indicator: its label alone, the speed button's being "倍速：…".
 	says := func(value string) bool { return tt.HasText("倍速") && tt.HasText(value) }
@@ -160,7 +161,12 @@ func TestSpeedKeys(t *testing.T) {
 	if a.speed != 1.3 || a.speedBits.Load() != before || !says("1.3x") {
 		t.Fatalf("] ×3 by 0.1, pressing: %gx, players at %gx", a.speed, math.Float64frombits(a.speedBits.Load()))
 	}
-	time.Sleep(speedSettle)
+	tt.Advance(speedSettle - time.Millisecond)
+	tt.Frame()
+	if a.speedBits.Load() != before {
+		t.Fatalf("] ×3 settled early: players at %gx", math.Float64frombits(a.speedBits.Load()))
+	}
+	tt.Advance(time.Millisecond)
 	tt.Frame()
 	if a.speed != 1.3 || math.Float64frombits(a.speedBits.Load()) != 1.3 || !says("1.3x") {
 		t.Fatalf("] ×3 by 0.1: %gx, texts %q", a.speed, tt.Texts())

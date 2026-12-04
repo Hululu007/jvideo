@@ -98,11 +98,13 @@ jobs:
           go-version: '1.27.x'
           cache: true
 
-      - name: 运行单元测试（跳过依赖物理 VideoToolbox 的 media 实机测试）
+      - name: 运行单元测试
         run: |
           set -euo pipefail
           go vet ./...
-          go test -count=1 -p 1 -timeout 15m ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          # Skip TestFLVPlaysInAVPlayer on headless macOS runners where AppleM2ScalerParavirtDriver / live AVPlayer video frames time out.
+          go test -count=1 -p 1 -timeout 15m -skip '^TestFLVPlaysInAVPlayer$' ./internal/media
 
       - name: 构建 macOS DMG 安装镜像
         env:
@@ -189,23 +191,43 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: 安装 Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.27.x'
+          cache: true
+
       - name: 下载发布说明与全平台产物
         uses: actions/download-artifact@v8
         with:
           path: artifacts
           merge-multiple: true
 
-      - name: 生成 SHA256SUMS.txt
+      - name: 生成 SHA256SUMS.txt 并进行 Ed25519 签名
         env:
           JVIDEO_VERSION: ${{ needs.prepare.outputs.version }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: |
           set -euo pipefail
-          cd artifacts
-          dmg_arm64="jvideo-${JVIDEO_VERSION}-arm64.dmg"
-          dmg_amd64="jvideo-${JVIDEO_VERSION}-amd64.dmg"
-          win_setup="jvideo-setup-${JVIDEO_VERSION}-amd64.exe"
-          sha256sum "$dmg_arm64" "$dmg_amd64" "$win_setup" > SHA256SUMS.txt
-          cat SHA256SUMS.txt
+          if [ -z "${UPDATE_SIGNING_KEY}" ]; then
+            echo "::error::缺少仓库 Secret UPDATE_SIGNING_KEY，无法对 SHA256SUMS.txt 生成 Ed25519 签名。"
+            exit 1
+          fi
+          (
+            cd artifacts
+            dmg_arm64="jvideo-${JVIDEO_VERSION}-arm64.dmg"
+            dmg_amd64="jvideo-${JVIDEO_VERSION}-amd64.dmg"
+            win_setup="jvideo-setup-${JVIDEO_VERSION}-amd64.exe"
+            sha256sum "$dmg_arm64" "$dmg_amd64" "$win_setup" > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+          go run ./cmd/sign-update -in artifacts/SHA256SUMS.txt -out artifacts/SHA256SUMS.txt.sig
+          test -s artifacts/SHA256SUMS.txt.sig
 
       - name: 创建或更新 GitHub 正式 Release
         id: publish
@@ -219,6 +241,7 @@ jobs:
           dmg_amd64="artifacts/jvideo-${JVIDEO_VERSION}-amd64.dmg"
           win_setup="artifacts/jvideo-setup-${JVIDEO_VERSION}-amd64.exe"
           checksums="artifacts/SHA256SUMS.txt"
+          checksums_sig="artifacts/SHA256SUMS.txt.sig"
           notes="artifacts/release-notes.md"
 
           latest_flag="--latest"
@@ -232,12 +255,12 @@ jobs:
           fi
 
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$tag" "$dmg_arm64" "$dmg_amd64" "$win_setup" "$checksums" \
+            gh release upload "$tag" "$dmg_arm64" "$dmg_amd64" "$win_setup" "$checksums" "$checksums_sig" \
               --repo "$GITHUB_REPOSITORY" --clobber
             gh release edit "$tag" --repo "$GITHUB_REPOSITORY" "$latest_flag" \
               --title "Jvideo v${JVIDEO_VERSION}" --notes-file "$notes"
           else
-            gh release create "$tag" "$dmg_arm64" "$dmg_amd64" "$win_setup" "$checksums" \
+            gh release create "$tag" "$dmg_arm64" "$dmg_amd64" "$win_setup" "$checksums" "$checksums_sig" \
               --repo "$GITHUB_REPOSITORY" --verify-tag "$latest_flag" \
               --title "Jvideo v${JVIDEO_VERSION}" --notes-file "$notes"
           fi
@@ -285,7 +308,8 @@ jobs:
               --pattern "$dmg_arm64" \
               --pattern "$dmg_amd64" \
               --pattern "$win_setup" \
-              --pattern "SHA256SUMS.txt"; then
+              --pattern "SHA256SUMS.txt" \
+              --pattern "SHA256SUMS.txt.sig"; then
               break
             fi
             if [ "$attempt" -eq 3 ]; then
@@ -301,6 +325,7 @@ jobs:
           amd_size=$(stat -c %s "$workdir/pkg/$dmg_amd64")
           win_size=$(stat -c %s "$workdir/pkg/$win_setup")
           sums_size=$(stat -c %s "$workdir/pkg/SHA256SUMS.txt")
+          sig_size=$(stat -c %s "$workdir/pkg/SHA256SUMS.txt.sig")
 
           jq -n \
             --arg tag "$tag" \
@@ -312,6 +337,7 @@ jobs:
             --argjson amd_size "$amd_size" \
             --argjson win_size "$win_size" \
             --argjson sums_size "$sums_size" \
+            --argjson sig_size "$sig_size" \
             '{
               tag_name: $tag,
               body: $body,
@@ -337,12 +363,17 @@ jobs:
                   name: "SHA256SUMS.txt",
                   size: $sums_size,
                   browser_download_url: ("https://download.imfourj.cn/jvideo/releases/" + $tag + "/SHA256SUMS.txt")
+                },
+                {
+                  name: "SHA256SUMS.txt.sig",
+                  size: $sig_size,
+                  browser_download_url: ("https://download.imfourj.cn/jvideo/releases/" + $tag + "/SHA256SUMS.txt.sig")
                 }
               ]
             }' > "$workdir/pkg/latest.json"
 
           tar -czf "$workdir/payload.tar.gz" -C "$workdir/pkg" \
-            latest.json "$dmg_arm64" "$dmg_amd64" "$win_setup" SHA256SUMS.txt
+            latest.json "$dmg_arm64" "$dmg_amd64" "$win_setup" SHA256SUMS.txt SHA256SUMS.txt.sig
           tar_sha=$(sha256sum "$workdir/payload.tar.gz" | awk '{print $1}')
 
           printf '%s\n' "$MIRROR_SSH_KEY" > "$workdir/id_ed25519"
@@ -379,10 +410,12 @@ jobs:
               --argjson arm_size "$arm_size" \
               --argjson amd_size "$amd_size" \
               --argjson win_size "$win_size" \
-              --argjson sums_size "$sums_size" '
+              --argjson sums_size "$sums_size" \
+              --argjson sig_size "$sig_size" '
               .tag_name == $tag and
               any(.assets[]; .name == $dmg_arm64 and .size == $arm_size) and
               any(.assets[]; .name == $dmg_amd64 and .size == $amd_size) and
               any(.assets[]; .name == $win_setup and .size == $win_size) and
-              any(.assets[]; .name == "SHA256SUMS.txt" and .size == $sums_size)
+              any(.assets[]; .name == "SHA256SUMS.txt" and .size == $sums_size) and
+              any(.assets[]; .name == "SHA256SUMS.txt.sig" and .size == $sig_size)
             ' >/dev/null

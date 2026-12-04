@@ -2,7 +2,10 @@ package app
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -15,6 +18,19 @@ import (
 	"testing"
 	"time"
 )
+
+func newTestUpdateKeyPair(t *testing.T) (pubB64 string, priv ed25519.PrivateKey) {
+	t.Helper()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return base64.StdEncoding.EncodeToString(pub), priv
+}
+
+func signTestChecksum(priv ed25519.PrivateKey, content []byte) string {
+	return base64.StdEncoding.EncodeToString(ed25519.Sign(priv, content)) + "\n"
+}
 
 // A newer version shows as a compact pill in the top-right bar (never over the
 // video controls), opens a release-notes dialog on click, tracks download
@@ -150,11 +166,19 @@ func TestParseSemverAndTrustedURL(t *testing.T) {
 }
 
 func TestReleaseUpdaterMirrorFallbackAndSHA256(t *testing.T) {
+	pubB64, priv := newTestUpdateKeyPair(t)
 	payload := []byte("fake-jvideo-installer-binary-payload-0.3.0")
 	sumBytes := sha256.Sum256(payload)
 	goodSum := hex.EncodeToString(sumBytes[:])
 	installerName := "jvideo-setup-0.3.0-amd64.exe"
 	serveBadSum := false
+	currentSums := func() []byte {
+		sum := goodSum
+		if serveBadSum {
+			sum = strings.Repeat("0", 64)
+		}
+		return []byte(fmt.Sprintf("%s  %s\n", sum, installerName))
+	}
 
 	primary := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "mirror unavailable", http.StatusServiceUnavailable)
@@ -172,15 +196,14 @@ func TestReleaseUpdaterMirrorFallbackAndSHA256(t *testing.T) {
 				Assets: []releaseAsset{
 					{Name: installerName, Size: int64(len(payload)), BrowserDownloadURL: fallback.URL + "/files/" + installerName},
 					{Name: checksumAssetName, Size: 100, BrowserDownloadURL: fallback.URL + "/files/" + checksumAssetName},
+					{Name: signatureAssetName, Size: 89, BrowserDownloadURL: fallback.URL + "/files/" + signatureAssetName},
 				},
 			}
 			_ = json.NewEncoder(w).Encode(feed)
 		case "/files/" + checksumAssetName:
-			sum := goodSum
-			if serveBadSum {
-				sum = strings.Repeat("0", 64)
-			}
-			fmt.Fprintf(w, "%s  %s\n", sum, installerName)
+			_, _ = w.Write(currentSums())
+		case "/files/" + signatureAssetName:
+			_, _ = w.Write([]byte(signTestChecksum(priv, currentSums())))
 		case "/files/" + installerName:
 			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
 			_, _ = w.Write(payload)
@@ -200,6 +223,7 @@ func TestReleaseUpdaterMirrorFallbackAndSHA256(t *testing.T) {
 		packaged:       func() bool { return true },
 		httpClient:     fallback.Client(),
 		allowAnyHost:   true,
+		publicKey:      pubB64,
 		tempDir:        tmpBase,
 		launchSetup: func(p string) error {
 			launchedPath = p
@@ -600,14 +624,19 @@ func TestWhatsNewDialogAfterUpgrade(t *testing.T) {
 }
 
 func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
+	pubB64, priv := newTestUpdateKeyPair(t)
 	installerName := "jvideo-setup-0.3.0-amd64.exe"
 	githubPayload := []byte("github-verified-installer-binary-0.3.0")
 	ghSumBytes := sha256.Sum256(githubPayload)
 	githubSum := hex.EncodeToString(ghSumBytes[:])
+	githubSumsContent := []byte(fmt.Sprintf("%s  %s\n", githubSum, installerName))
+	githubSig := signTestChecksum(priv, githubSumsContent)
 
 	mirrorPayload := []byte("mirror-installer-binary-0.3.0")
 	mrSumBytes := sha256.Sum256(mirrorPayload)
 	mirrorSum := hex.EncodeToString(mrSumBytes[:])
+	mirrorSumsContent := []byte(fmt.Sprintf("%s  %s\n", mirrorSum, installerName))
+	mirrorSig := signTestChecksum(priv, mirrorSumsContent)
 
 	newDualFeedUpdater := func(
 		t *testing.T,
@@ -626,6 +655,7 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 					Assets: []releaseAsset{
 						{Name: installerName, Size: int64(len(mirrorPayload)), BrowserDownloadURL: mirrorSrv.URL + "/files/" + installerName},
 						{Name: checksumAssetName, Size: 100, BrowserDownloadURL: mirrorSrv.URL + "/files/" + checksumAssetName},
+						{Name: signatureAssetName, Size: 89, BrowserDownloadURL: mirrorSrv.URL + "/files/" + signatureAssetName},
 					},
 				})
 				return
@@ -643,6 +673,7 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 					Assets: []releaseAsset{
 						{Name: installerName, Size: int64(len(githubPayload)), BrowserDownloadURL: githubSrv.URL + "/files/" + installerName},
 						{Name: checksumAssetName, Size: 100, BrowserDownloadURL: githubSrv.URL + "/files/" + checksumAssetName},
+						{Name: signatureAssetName, Size: 89, BrowserDownloadURL: githubSrv.URL + "/files/" + signatureAssetName},
 					},
 				})
 				return
@@ -659,6 +690,7 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 			packaged:       func() bool { return true },
 			httpClient:     githubSrv.Client(),
 			allowAnyHost:   true,
+			publicKey:      pubB64,
 			tempDir:        t.TempDir(),
 			launchSetup:    launchFn,
 		}
@@ -670,7 +702,10 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 			switch r.URL.Path {
 			case "/files/" + checksumAssetName:
 				*hits++
-				fmt.Fprintf(w, "%s  %s\n", githubSum, installerName)
+				_, _ = w.Write(githubSumsContent)
+			case "/files/" + signatureAssetName:
+				*hits++
+				_, _ = w.Write([]byte(githubSig))
 			case "/files/" + installerName:
 				*hits++
 				w.Header().Set("Content-Length", fmt.Sprint(len(githubPayload)))
@@ -686,11 +721,14 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 		var launched string
 		u, _, _ := newDualFeedUpdater(t,
 			func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/files/"+checksumAssetName {
-					fmt.Fprintf(w, "%s  %s\n", mirrorSum, installerName)
-					return
+				switch r.URL.Path {
+				case "/files/" + checksumAssetName:
+					_, _ = w.Write(mirrorSumsContent)
+				case "/files/" + signatureAssetName:
+					_, _ = w.Write([]byte(mirrorSig))
+				default:
+					http.NotFound(w, r)
 				}
-				http.NotFound(w, r)
 			},
 			goodGitHub(&ghHits),
 			func(p string) error { launched = p; return nil },
@@ -702,8 +740,8 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 		if err := rel.install(context.Background(), nil); err != nil {
 			t.Fatalf("install should fall back to GitHub on mirror 404: %v", err)
 		}
-		if ghHits < 2 || launched == "" {
-			t.Fatalf("expected GitHub checksum+installer fetch and launch: ghHits=%d launched=%q", ghHits, launched)
+		if ghHits < 3 || launched == "" {
+			t.Fatalf("expected GitHub checksum+sig+installer fetch and launch: ghHits=%d launched=%q", ghHits, launched)
 		}
 		got, err := os.ReadFile(launched)
 		if err != nil || string(got) != string(githubPayload) {
@@ -714,11 +752,15 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 	t.Run("mirror_bad_hash_falls_back_to_github", func(t *testing.T) {
 		var ghHits int
 		var launched string
+		badSums := []byte(fmt.Sprintf("%s  %s\n", strings.Repeat("a", 64), installerName))
+		badSumsSig := signTestChecksum(priv, badSums)
 		u, _, _ := newDualFeedUpdater(t,
 			func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/files/" + checksumAssetName:
-					fmt.Fprintf(w, "%s  %s\n", strings.Repeat("a", 64), installerName)
+					_, _ = w.Write(badSums)
+				case "/files/" + signatureAssetName:
+					_, _ = w.Write([]byte(badSumsSig))
 				case "/files/" + installerName:
 					_, _ = w.Write(mirrorPayload)
 				default:
@@ -735,8 +777,50 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 		if err := rel.install(context.Background(), nil); err != nil {
 			t.Fatalf("install should fall back to GitHub on mirror hash mismatch: %v", err)
 		}
-		if ghHits < 2 || launched == "" {
+		if ghHits < 3 || launched == "" {
 			t.Fatalf("expected GitHub fallback after mirror hash mismatch: ghHits=%d launched=%q", ghHits, launched)
+		}
+		got, err := os.ReadFile(launched)
+		if err != nil || string(got) != string(githubPayload) {
+			t.Fatalf("launched payload mismatch: err=%v got=%q", err, got)
+		}
+	})
+
+	t.Run("mirror_bad_sig_falls_back_to_github", func(t *testing.T) {
+		var ghHits int
+		var mirrorInstallerHits int
+		var launched string
+		_, attackerPriv := newTestUpdateKeyPair(t)
+		forgedSig := signTestChecksum(attackerPriv, mirrorSumsContent)
+		u, _, _ := newDualFeedUpdater(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/files/" + checksumAssetName:
+					_, _ = w.Write(mirrorSumsContent)
+				case "/files/" + signatureAssetName:
+					_, _ = w.Write([]byte(forgedSig))
+				case "/files/" + installerName:
+					mirrorInstallerHits++
+					_, _ = w.Write(mirrorPayload)
+				default:
+					http.NotFound(w, r)
+				}
+			},
+			goodGitHub(&ghHits),
+			func(p string) error { launched = p; return nil },
+		)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("install should fall back to GitHub on forged mirror signature: %v", err)
+		}
+		if mirrorInstallerHits != 0 {
+			t.Fatalf("must not download installer from mirror with bad signature, got %d hits", mirrorInstallerHits)
+		}
+		if ghHits < 3 || launched == "" {
+			t.Fatalf("expected GitHub fallback after mirror bad sig: ghHits=%d launched=%q", ghHits, launched)
 		}
 		got, err := os.ReadFile(launched)
 		if err != nil || string(got) != string(githubPayload) {
@@ -746,12 +830,16 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 
 	t.Run("both_sources_bad_fails_and_cleans_temp", func(t *testing.T) {
 		var launchCount int
+		badSums := []byte(fmt.Sprintf("%s  %s\n", strings.Repeat("b", 64), installerName))
+		badSumsSig := signTestChecksum(priv, badSums)
 		u, _, _ := newDualFeedUpdater(t,
 			func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) },
 			func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/files/" + checksumAssetName:
-					fmt.Fprintf(w, "%s  %s\n", strings.Repeat("b", 64), installerName)
+					_, _ = w.Write(badSums)
+				case "/files/" + signatureAssetName:
+					_, _ = w.Write([]byte(badSumsSig))
 				case "/files/" + installerName:
 					_, _ = w.Write(githubPayload)
 				default:
@@ -840,7 +928,9 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 			func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/files/" + checksumAssetName:
-					fmt.Fprintf(w, "%s  %s\n", mirrorSum, installerName)
+					_, _ = w.Write(mirrorSumsContent)
+				case "/files/" + signatureAssetName:
+					_, _ = w.Write([]byte(mirrorSig))
 				case "/files/" + installerName:
 					_, _ = w.Write(mirrorPayload)
 				default:
@@ -862,6 +952,222 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 		}
 		if launchCalls != 1 || ghHits != 0 {
 			t.Fatalf("launch failure must not switch source or relaunch: launchCalls=%d ghHits=%d", launchCalls, ghHits)
+		}
+	})
+}
+
+func TestReleaseUpdaterSignatureVerification(t *testing.T) {
+	pubB64, priv := newTestUpdateKeyPair(t)
+	_, otherPriv := newTestUpdateKeyPair(t)
+	installerName := "jvideo-setup-0.4.0-amd64.exe"
+	payload := []byte("signed-jvideo-installer-0.4.0")
+	sumBytes := sha256.Sum256(payload)
+	goodSum := hex.EncodeToString(sumBytes[:])
+	goodSums := []byte(fmt.Sprintf("%s  %s\n", goodSum, installerName))
+	goodSig := signTestChecksum(priv, goodSums)
+
+	newServer := func(t *testing.T, includeSigAsset bool, sumsHandler, sigHandler http.HandlerFunc, installerHits *int) *httptest.Server {
+		t.Helper()
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/latest.json":
+				assets := []releaseAsset{
+					{Name: installerName, Size: int64(len(payload)), BrowserDownloadURL: srv.URL + "/files/" + installerName},
+					{Name: checksumAssetName, Size: int64(len(goodSums)), BrowserDownloadURL: srv.URL + "/files/" + checksumAssetName},
+				}
+				if includeSigAsset {
+					assets = append(assets, releaseAsset{
+						Name:               signatureAssetName,
+						Size:               int64(len(goodSig)),
+						BrowserDownloadURL: srv.URL + "/files/" + signatureAssetName,
+					})
+				}
+				_ = json.NewEncoder(w).Encode(releaseFeed{
+					TagName: "v0.4.0",
+					HTMLURL: srv.URL + "/releases/tag/v0.4.0",
+					Assets:  assets,
+				})
+			case "/files/" + checksumAssetName:
+				sumsHandler(w, r)
+			case "/files/" + signatureAssetName:
+				sigHandler(w, r)
+			case "/files/" + installerName:
+				if installerHits != nil {
+					*installerHits++
+				}
+				w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+				_, _ = w.Write(payload)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	newUpdater := func(t *testing.T, srv *httptest.Server, pub string, launched *string) *releaseUpdater {
+		t.Helper()
+		return &releaseUpdater{
+			feeds:          []string{srv.URL + "/latest.json"},
+			currentVersion: func() string { return "0.3.0" },
+			goos:           "windows",
+			goarch:         "amd64",
+			packaged:       func() bool { return true },
+			httpClient:     srv.Client(),
+			allowAnyHost:   true,
+			publicKey:      pub,
+			tempDir:        t.TempDir(),
+			launchSetup: func(p string) error {
+				if launched != nil {
+					*launched = p
+				}
+				return nil
+			},
+		}
+	}
+
+	t.Run("valid_signature_installs", func(t *testing.T) {
+		var launched string
+		srv := newServer(t, true,
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(goodSums) },
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(goodSig)) },
+			nil,
+		)
+		u := newUpdater(t, srv, pubB64, &launched)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("install failed with valid signature: %v", err)
+		}
+		if launched == "" {
+			t.Fatal("expected installer to launch")
+		}
+	})
+
+	t.Run("wrong_signature_rejected", func(t *testing.T) {
+		var launched string
+		var installerHits int
+		wrongSig := signTestChecksum(otherPriv, goodSums)
+		srv := newServer(t, true,
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(goodSums) },
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(wrongSig)) },
+			&installerHits,
+		)
+		u := newUpdater(t, srv, pubB64, &launched)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		err = rel.install(context.Background(), nil)
+		if err == nil || !strings.Contains(err.Error(), "签名验证失败") {
+			t.Fatalf("expected signature verification failure, got %v", err)
+		}
+		if launched != "" || installerHits != 0 {
+			t.Fatalf("must not download or launch installer on bad signature: launched=%q hits=%d", launched, installerHits)
+		}
+	})
+
+	t.Run("tampered_checksums_rejected", func(t *testing.T) {
+		var launched string
+		var installerHits int
+		// Append a single trailing space to SHA256SUMS.txt; signature is over original raw bytes.
+		tamperedSums := append(append([]byte(nil), goodSums...), ' ')
+		srv := newServer(t, true,
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(tamperedSums) },
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(goodSig)) },
+			&installerHits,
+		)
+		u := newUpdater(t, srv, pubB64, &launched)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		err = rel.install(context.Background(), nil)
+		if err == nil || !strings.Contains(err.Error(), "签名验证失败") {
+			t.Fatalf("expected signature verification failure for tampered SHA256SUMS, got %v", err)
+		}
+		if launched != "" || installerHits != 0 {
+			t.Fatalf("must not download or launch installer on tampered checksums: launched=%q hits=%d", launched, installerHits)
+		}
+	})
+
+	t.Run("missing_signature_asset_in_feed_rejected", func(t *testing.T) {
+		srv := newServer(t, false,
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(goodSums) },
+			func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) },
+			nil,
+		)
+		u := newUpdater(t, srv, pubB64, nil)
+		rel, err := u.Check(context.Background())
+		if rel != nil || err == nil || !strings.Contains(err.Error(), signatureAssetName) {
+			t.Fatalf("expected missing %s error, got rel=%+v err=%v", signatureAssetName, rel, err)
+		}
+	})
+
+	t.Run("missing_signature_file_404_rejected", func(t *testing.T) {
+		var launched string
+		var installerHits int
+		srv := newServer(t, true,
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(goodSums) },
+			func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) },
+			&installerHits,
+		)
+		u := newUpdater(t, srv, pubB64, &launched)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		err = rel.install(context.Background(), nil)
+		if err == nil || !strings.Contains(err.Error(), "校验签名文件") {
+			t.Fatalf("expected missing signature file error, got %v", err)
+		}
+		if launched != "" || installerHits != 0 {
+			t.Fatalf("must not download or launch installer when .sig is 404: launched=%q hits=%d", launched, installerHits)
+		}
+	})
+
+	t.Run("oversized_signature_rejected", func(t *testing.T) {
+		var launched string
+		srv := newServer(t, true,
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(goodSums) },
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(strings.Repeat("A", maxSignatureBytes+10))) },
+			nil,
+		)
+		u := newUpdater(t, srv, pubB64, &launched)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		err = rel.install(context.Background(), nil)
+		if err == nil || !strings.Contains(err.Error(), "体积异常") {
+			t.Fatalf("expected oversized signature error, got %v", err)
+		}
+		if launched != "" {
+			t.Fatalf("must not launch installer on oversized signature")
+		}
+	})
+
+	t.Run("placeholder_public_key_rejected", func(t *testing.T) {
+		var launched string
+		srv := newServer(t, true,
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write(goodSums) },
+			func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(goodSig)) },
+			nil,
+		)
+		u := newUpdater(t, srv, defaultUpdatePublicKey, &launched)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		err = rel.install(context.Background(), nil)
+		if err == nil || !strings.Contains(err.Error(), "公钥未配置") {
+			t.Fatalf("expected unconfigured public key error, got %v", err)
+		}
+		if launched != "" {
+			t.Fatalf("must not launch installer with placeholder public key")
 		}
 	})
 }
