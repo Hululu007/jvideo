@@ -162,7 +162,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "${MIRROR_HOST}" ] || [ -z "${MIRROR_SSH_KEY}" ] || [ -z "${MIRROR_KNOWN_HOSTS}" ]; then
-            if [ "${GITHUB_REPOSITORY}" = "deepfry666/myvideo" ]; then
+            if [ "${GITHUB_REPOSITORY}" = "deepfry666/jvideo" ]; then
               echo "::error::主仓库缺少国内镜像同步密钥，禁止静默跳过以免国内直连停更。"
               exit 1
             fi

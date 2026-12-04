@@ -11,12 +11,12 @@
   <a href="https://jvideo.imfourj.cn/"><b>官网</b></a> ·
   <a href="https://download.imfourj.cn/jvideo/releases/v0.2.2/jvideo-setup-0.2.2-amd64.exe"><b>下载 Windows 版</b></a> ·
   <a href="CHANGELOG.md">更新说明</a> ·
-  <a href="https://github.com/deepfry666/myvideo/issues">反馈问题</a>
+  <a href="https://github.com/deepfry666/jvideo/issues">反馈问题</a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/deepfry666/myvideo/releases/latest"><img src="https://img.shields.io/github/v/release/deepfry666/myvideo?style=flat-square&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=cf3325" alt="最新正式版"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/deepfry666/myvideo?style=flat-square&label=%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE&color=191613" alt="Apache-2.0"></a>
+  <a href="https://github.com/deepfry666/jvideo/releases/latest"><img src="https://img.shields.io/github/v/release/deepfry666/jvideo?style=flat-square&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=cf3325" alt="最新正式版"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/deepfry666/jvideo?style=flat-square&label=%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE&color=191613" alt="Apache-2.0"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-191613?style=flat-square" alt="Windows x64">
 </p>
 
@@ -60,7 +60,7 @@
 | 渠道 | 链接 |
 | --- | --- |
 | **国内直连镜像**（不用代理） | [jvideo-setup-0.2.2-amd64.exe](https://download.imfourj.cn/jvideo/releases/v0.2.2/jvideo-setup-0.2.2-amd64.exe) · [SHA256SUMS.txt](https://download.imfourj.cn/jvideo/releases/v0.2.2/SHA256SUMS.txt) · [latest.json](https://download.imfourj.cn/jvideo/latest.json) |
-| GitHub Release | [最新正式版](https://github.com/deepfry666/myvideo/releases/latest) |
+| GitHub Release | [最新正式版](https://github.com/deepfry666/jvideo/releases/latest) |
 
 - **Windows SmartScreen 提示**：安装包暂无商业代码签名，若提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。
 - **从 0.2.0 升级**。退出 Jvideo 后运行新版安装器，保留原安装目录即可覆盖安装。从 0.2.1 起可在「设置 → 更新」检查后续版本。
@@ -103,7 +103,7 @@ go test ./internal/...
 
 ### 官网
 
-主站是 [jvideo.imfourj.cn](https://jvideo.imfourj.cn/)，源码在 `website/`，用 `./scripts/deploy-website.sh` 发布。合并到 `main` 时，GitHub Actions 会同步一份到 [GitHub Pages](https://deepfry666.github.io/myvideo)。版本号、下载地址、体积和 SHA-256 取自国内镜像，不用手工改。
+主站是 [jvideo.imfourj.cn](https://jvideo.imfourj.cn/)，源码在 `website/`，用 `./scripts/deploy-website.sh` 发布。合并到 `main` 时，GitHub Actions 会同步一份到 [GitHub Pages](https://deepfry666.github.io/jvideo)。版本号、下载地址、体积和 SHA-256 取自国内镜像，不用手工改。
 
 ### 本地打包
 

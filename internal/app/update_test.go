@@ -128,8 +128,8 @@ func TestParseSemverAndTrustedURL(t *testing.T) {
 
 	for _, good := range []string{
 		"https://download.imfourj.cn/jvideo/latest.json",
-		"https://api.github.com/repos/deepfry666/myvideo/releases/latest",
-		"https://github.com/deepfry666/myvideo/releases/download/v0.3.0/jvideo-setup-0.3.0-amd64.exe",
+		"https://api.github.com/repos/deepfry666/jvideo/releases/latest",
+		"https://github.com/deepfry666/jvideo/releases/download/v0.3.0/jvideo-setup-0.3.0-amd64.exe",
 		"https://release-assets.githubusercontent.com/github-production-release-asset/123",
 	} {
 		if err := isTrustedUpdateURL(good); err != nil {
