@@ -36,6 +36,12 @@ type ErrorInfo struct {
 	// CanInstallCodec offers the one-click install of Microsoft's free HEVC
 	// Video Extension: Hongguo serves every quality as HEVC only.
 	CanInstallCodec bool
+	// Code is Media Foundation's HRESULT where it found no decoder: what to
+	// go on when the extension is in and the episode still fails (#52).
+	Code uint32
+	// CodecUnlicensed: the installed HEVC extension failed Windows' license
+	// check, so the install first removes it (#84).
+	CodecUnlicensed bool
 }
 
 func ClassifyError(err error) ErrorInfo {
@@ -130,9 +136,25 @@ func ClassifyError(err error) ErrorInfo {
 	case isMF && mf.codecMissing():
 		return ErrorInfo{
 			Kind:            ErrKindCodecUnsupported,
-			Message:         fmt.Sprintf("这集是 HEVC(H.265) 视频，Windows 还缺少它的解码器（%#x）。点「一键安装」装上微软官方免费的 HEVC 视频扩展，装好会自动接着播", mf.hr),
+			Message:         fmt.Sprintf("Windows 无法解码这集 HEVC 视频（%#x）。如果还没装 HEVC 视频扩展，可以点「一键安装」。已装好仍报错，请按项目 README 的 Windows 红果诊断步骤收集日志", mf.hr),
 			Retryable:       true,
 			CanInstallCodec: true,
+			Code:            mf.hr,
+		}
+	case isMF && mf.extensionUnlicensed():
+		return ErrorInfo{
+			Kind:            ErrKindCodecUnsupported,
+			Message:         fmt.Sprintf("装着的 HEVC 视频扩展没通过 Windows 的授权校验（%#x），多半是从第三方网站下载的付费版。点「一键修复」会卸掉它，换装微软免费的设备制造商版，装好自动接着播", mf.hr),
+			Retryable:       true,
+			CanInstallCodec: true,
+			CodecUnlicensed: true,
+			Code:            mf.hr,
+		}
+	case isMF && mf.appRepositoryUnreadable():
+		return ErrorInfo{
+			Kind:      ErrKindCodecUnsupported,
+			Message:   fmt.Sprintf("Windows 读不出 HEVC 视频扩展的注册信息（%#x）。请到 设置 › 应用 › HEVC 视频扩展 › 高级选项 点「修复」或「重置」后重启 MyDouyin；不行再卸载重装扩展，或以管理员身份运行 sfc /scannow", mf.hr),
+			Retryable: true,
 		}
 	case isMF && (mf.code == mfErrAborted || mf.code == mfErrNetwork), isNoPictureStall(err):
 		return ErrorInfo{
@@ -227,6 +249,26 @@ func (f mfFailure) httpStatus() int {
 		return int(f.hr & 0xffff)
 	}
 	return 0
+}
+
+// appRepositoryUnreadable reports an HRESULT of FACILITY_SQLITE (0x87AFxxxx,
+// as 0x87af010a SQLITE_IOERR_READ in #66): Windows failed reading the SQLite
+// store where it keeps the HEVC extension's package registration, so a retry
+// or the one-click install, which skips a package already there, cannot help.
+func (f mfFailure) appRepositoryUnreadable() bool {
+	return f.hr&0xffff0000 == 0x87af0000
+}
+
+// extensionUnlicensed reports that Windows refused the codec extension's
+// package: MF_E_MEDIA_EXTENSION_PACKAGE_LICENSE_INVALID, as the paid HEVC
+// extension sideloaded without a purchase gives (#84), or its integrity check
+// failing. A retry cannot help; replacing the package can.
+func (f mfFailure) extensionUnlicensed() bool {
+	const (
+		integrityCheckFailed = 0xc00db3b2 // MF_E_MEDIA_EXTENSION_PACKAGE_INTEGRITY_CHECK_FAILED
+		licenseInvalid       = 0xc00db3b3 // MF_E_MEDIA_EXTENSION_PACKAGE_LICENSE_INVALID
+	)
+	return f.hr == integrityCheckFailed || f.hr == licenseInvalid
 }
 
 // codecMissing reports that no decoder took the stream on: Windows found no

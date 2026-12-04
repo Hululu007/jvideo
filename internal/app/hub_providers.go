@@ -153,7 +153,7 @@ func hgHubItem(e hg.WatchEntry) hub.Item {
 }
 
 func (p hgHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error) {
-	page, err := p.h.svc.Search(ctx, q, "", nil)
+	page, err := p.h.svc.Search(ctx, q, "", hg.SearchAll)
 	if err != nil {
 		return nil, err
 	}

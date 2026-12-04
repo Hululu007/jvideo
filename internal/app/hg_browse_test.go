@@ -59,7 +59,11 @@ func (s *stubHGService) Discover(ctx context.Context, channel, cursor string) (h
 	return hg.Page[hg.Series]{}, nil
 }
 
-func (s *stubHGService) Search(ctx context.Context, query, cursor string, filters []string) (hg.Page[hg.Series], error) {
+func (s *stubHGService) Search(ctx context.Context, query, cursor string, filter hg.SearchFilter) (hg.Page[hg.Series], error) {
+	var filters []string
+	if filter != hg.SearchAll {
+		filters = []string{string(filter)}
+	}
 	s.mu.Lock()
 	s.searchCalls = append(s.searchCalls, struct {
 		query   string

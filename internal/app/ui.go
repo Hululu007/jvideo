@@ -2453,6 +2453,9 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 			share := action("share", iconShare, "分享", shares, onOff(a.shareOpen, vid.accent, white))
 			if share.Clicked() {
 				a.shareOpen, a.shareQuery = !a.shareOpen, ""
+				if a.shareOpen {
+					a.loadShareFriends()
+				}
 			}
 			a.sharePanel(c, share, s)
 		}
@@ -2491,7 +2494,7 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 			ui.Scroll(c.Key("share-list")).Grow(1).Children(func() {
 				q := strings.ToLower(strings.TrimSpace(a.shareQuery))
 				shown := 0
-				for _, u := range a.follows {
+				for _, u := range a.shareFriends {
 					if q != "" && !strings.Contains(strings.ToLower(u.Name), q) {
 						continue
 					}
@@ -2521,8 +2524,14 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 				}
 				if shown == 0 {
 					text := "没有搜索到朋友"
-					if len(a.follows) == 0 {
-						text = "还没有关注的人"
+					switch {
+					case len(a.shareFriends) > 0:
+					case a.shareLoading:
+						text = "载入中…"
+					case a.shareMsg != "":
+						text = a.shareMsg
+					default:
+						text = "抖音的分享列表里还没有人"
 					}
 					ui.Text(c, text).FontSize(12.5).TextColor(vid.faint).Margin(16, 16)
 				}

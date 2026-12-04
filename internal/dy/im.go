@@ -169,11 +169,30 @@ type Chat struct {
 }
 
 // Message is a direct message. Tip marks Douyin's own notes in a chat, as
-// "对方回复或关注你之前，只能发送一条文字消息".
+// "对方回复或关注你之前，只能发送一条文字消息". Text is what the inbox's list
+// shows of it, a share's too.
 type Message struct {
 	Mine, Tip bool
 	Text      string
+	Share     Share // what it shares, its ID "" for none
+	Sticker   *Sticker
 	Time      time.Time
+}
+
+// Sticker is a standalone DM emoji with the preview addresses supplied by Douyin.
+type Sticker struct {
+	URLs          []string
+	Width, Height int
+}
+
+// Share is a work a message shares, or a comment on one, as the message
+// carries it: no author's name, and a comment's work no title, which the
+// work itself has.
+type Share struct {
+	ID                 string // the work's aweme_id
+	Album              bool   // a 图文 post
+	Title, Cover       string
+	Comment, Commenter string // a shared comment's
 }
 
 // Chats returns the logged-in user's conversations, the latest first, each
@@ -188,7 +207,15 @@ func (c *Client) Chats() ([]Chat, error) {
 	byID := map[string]int{}
 	var cursor uint64
 	for range 10 { // pages, which one has held all so far
-		b, err := c.imCall("/v1/message/get_message_by_init", 2043, pb(nil).uint(2, cursor))
+		// The cursor is the body's field 1, the page size its field 3; field 2
+		// is ignored, and sending the cursor there fetched the first page
+		// again and again (issue #68). The first page has no field 1: a 0
+		// there gets no conversations.
+		body := pb(nil)
+		if cursor != 0 {
+			body = body.uint(1, cursor)
+		}
+		b, err := c.imCall("/v1/message/get_message_by_init", 2043, body)
 		if err != nil {
 			return nil, err
 		}
@@ -237,7 +264,8 @@ func last(ch Chat) time.Time {
 // chat decodes a conversation of the inbox: its info (1), whose
 // participants (6.1) hold uids (1) and sec_uids (5), and its messages (2):
 // the sender's uid (7), the content (8), the time in ms (10) and the type
-// (6): 1 Douyin's tips, 7 text, others shares and cards.
+// (6): 1 Douyin's tips, 5 stickers, 7 text, 8 a shared video, 77 a shared 图文 post,
+// 105 a shared comment with its video, others shares and cards.
 func chat(b []byte, mySecUID string) (Chat, error) {
 	var ch Chat
 	var myUID uint64
@@ -283,6 +311,9 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 			}
 		}
 	}
+	if ch.Peer.ID == "" && myUID != 0 { // a chat with oneself, as sharing a video to oneself makes
+		ch.Peer.ID = mySecUID
+	}
 	for _, p := range parts {
 		if p.n != 2 {
 			continue
@@ -309,6 +340,22 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		var body struct {
 			Text, Tips string
 			Template   []struct{ Key, Name string } // fills the tips' {{key}}s
+			ItemID     string                       `json:"itemId"` // a shared work's
+			Title      string                       `json:"content_title"`
+			Cover      addr                         `json:"cover_url"`
+			Comment    string                       // a shared comment's, on the work
+			Commenter  string                       `json:"comment_user_name"`
+			AweType    int                          `json:"aweType"`
+			Name       string                       `json:"display_name"`
+			Width      int                          `json:"width"`
+			Height     int                          `json:"height"`
+			URL        struct {
+				addr
+				URI string `json:"uri"`
+			} `json:"url"`
+			Animate struct {
+				Static addr `json:"static_url"`
+			} `json:"animate_url"`
 		}
 		json.Unmarshal(content, &body)
 		for _, t := range body.Template {
@@ -317,8 +364,37 @@ func chat(b []byte, mySecUID string) (Chat, error) {
 		switch {
 		case kind == 1 || body.Tips != "":
 			m.Tip, m.Text = true, body.Tips
+		case kind == 5 || kind == 51 || body.AweType >= 500 && body.AweType <= 508 || body.AweType == 510:
+			m.Text = strings.TrimSpace("[表情] " + body.Name)
+			var urls []string
+			if body.AweType == 507 {
+				urls = append(urls, body.URL.URI) // the interactive emoji's still image
+			}
+			urls = append(urls, body.URL.URLs...)
+			urls = append(urls, body.Animate.Static.URLs...)
+			if body.AweType != 507 {
+				urls = append(urls, body.URL.URI)
+			}
+			m.Sticker = &Sticker{Width: max(body.Width, body.URL.W), Height: max(body.Height, body.URL.H)}
+			for _, raw := range urls {
+				u, err := url.Parse(raw)
+				if err == nil && u.Host != "" && (u.Scheme == "https" || u.Scheme == "http") {
+					m.Sticker.URLs = append(m.Sticker.URLs, raw)
+				}
+			}
 		case body.Text != "":
 			m.Text = body.Text
+		case body.ItemID != "":
+			m.Share = Share{ID: body.ItemID, Album: kind == 77, Title: strings.TrimSpace(body.Title), Cover: body.Cover.first(),
+				Comment: body.Comment, Commenter: body.Commenter}
+			switch {
+			case body.Comment != "":
+				m.Text = "[评论] " + body.Comment
+			case m.Share.Album:
+				m.Text = strings.TrimSpace("[图文] " + m.Share.Title)
+			default:
+				m.Text = strings.TrimSpace("[视频] " + m.Share.Title)
+			}
 		default:
 			m.Text = "[分享或卡片，请在抖音里查看]"
 		}

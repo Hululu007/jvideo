@@ -1411,24 +1411,33 @@ func waitFor(t *testing.T, a *app, tt *ui.Tester, ok func() bool) {
 	t.Fatal("timed out")
 }
 
-// 分享 opens a panel of the accounts followed, which its search narrows,
-// typing a space without pausing; a 分享 sends the video to one, showing
-// 发送中… then 已分享; one that fails goes back to 分享 and says why.
+// 分享 opens a panel of whom Douyin's share panel offers, not everyone
+// followed (#53), which its search narrows, typing a space without pausing;
+// a 分享 sends the video to one, showing 发送中… then 已分享; one that fails
+// goes back to 分享 and says why.
 func TestSharePanel(t *testing.T) {
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
 	ready(t, p.list[0])
 	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8),
-		follows: []dy.User{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}}})
+		follows: []dy.User{{ID: "z", Name: "只关注没聊过"}}})
+	a.friendsToShare = func() ([]dy.User, error) {
+		return []dy.User{{ID: "a", Name: "甲"}, {ID: "b", Name: "乙 丙"}}, nil
+	}
 	answer := make(chan error)
 	var sent []string
-	a.sendShare = func(v dy.Video, name string) error { sent = append(sent, v.ID+" "+name); return <-answer }
+	a.sendShare = func(v dy.Video, u dy.User) error { sent = append(sent, v.ID+" "+u.Name); return <-answer }
 	tt := newTester(a)
 	if err := tt.Click("分享"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") {
+	if !tt.HasText("载入中…") {
+		t.Fatalf("before the friends come: %q", tt.Texts())
+	}
+	waitFor(t, a, tt, func() bool { return len(a.shareFriends) == 2 })
+	tt.Frame()
+	if tt.HasText("只关注没聊过") || !tt.HasText("甲") || !tt.HasText("乙 丙") || !tt.HasText("分享给朋友") {
 		t.Fatalf("panel shows %q", tt.Texts())
 	}
 	tt.Click("搜索朋友")

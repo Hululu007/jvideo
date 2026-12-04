@@ -24,6 +24,53 @@ import (
 	"github.com/egoist/mygo/ui/video"
 )
 
+func TestSearchSendsCategoryAndCursor(t *testing.T) {
+	requests := make(chan [2]string, 5)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "device_register"):
+			fmt.Fprint(w, `{"device_id":7100000000000001,"install_id":7200000000000001,"device_id_str":"7100000000000001","install_id_str":"7200000000000001"}`)
+		case r.URL.Path == "/reading/bookapi/search/tab/v":
+			q := r.URL.Query()
+			requests <- [2]string{q.Get("selected_items"), q.Get("offset")}
+			fmt.Fprint(w, `{"code":0,"search_tabs":[{"tab_type":11,"has_more":true,"next_offset":12,"data":[{"video_data":[{"series_id":"7100000000000001","video_detail":{"series_title":"测试短剧"}}]}]}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	sc, err := sdk.NewClient(sdk.Options{
+		Transport: newDirectTransport(), ProfileStore: newProfileStore(""),
+		APIOrigin: srv.URL, RegisterOrigin: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{clientRuntime: clientRuntime{sdk: sc}}
+	for _, tc := range []struct {
+		filter SearchFilter
+		wire   string
+	}{
+		{SearchAll, ""},
+		{SearchShortPlay, "content_type_short_play"},
+		{SearchComic, "content_type_dynamic_comic"},
+		{SearchAIComic, "content_type_ai_dynamic_comic"},
+		{SearchFilm, "content_type_long_video"},
+	} {
+		page, err := c.Search(t.Context(), "测试", "6", tc.filter)
+		if err != nil {
+			t.Fatalf("search %s: %v", tc.filter, err)
+		}
+		if got := <-requests; got != [2]string{tc.wire, "6"} {
+			t.Fatalf("search %s sent %q", tc.filter, got)
+		}
+		if len(page.Items) != 1 || page.Items[0].Title != "测试短剧" || !page.HasMore || page.Cursor != "12" {
+			t.Fatalf("search %s returned %+v", tc.filter, page)
+		}
+	}
+}
+
 func TestNewNoNetworkAndProfilePaths(t *testing.T) {
 	dir := t.TempDir()
 
@@ -494,6 +541,14 @@ func TestClassifyError(t *testing.T) {
 			wantInstall: true,
 		},
 		{
+			// The paid extension sideloaded without a purchase (#84).
+			name:        "mf hevc extension unlicensed",
+			err:         errors.New("video: Media Foundation could not play the video (error 4, 0xc00db3b3)"),
+			wantKind:    ErrKindCodecUnsupported,
+			wantRetry:   true,
+			wantInstall: true,
+		},
+		{
 			name:        "mf decode error",
 			err:         errors.New("video: Media Foundation could not play the video (error 3, 0xc00d36b4)"),
 			wantKind:    ErrKindCodecUnsupported,
@@ -515,6 +570,14 @@ func TestClassifyError(t *testing.T) {
 			wantKind:        ErrKindNetwork,
 			wantRetry:       true,
 			wantOpenSetting: true,
+		},
+		{
+			// #66: Windows could not read the SQLite store holding the HEVC
+			// extension's registration; reinstalling through the button is a no-op.
+			name:      "mf app repository unreadable",
+			err:       errors.New("video: Media Foundation could not play the video (error 4, 0x87af010a)"),
+			wantKind:  ErrKindCodecUnsupported,
+			wantRetry: true,
 		},
 		{
 			name:      "mf source error with no codec hresult",
@@ -1067,5 +1130,24 @@ func TestHistoryStoreFailedWriteIsRetriedByFlush(t *testing.T) {
 	}
 	if entry, ok := reloaded.Get(series.ID); !ok || entry.Position != 42*time.Second {
 		t.Fatalf("reloaded position = %v (ok=%v), want 42s after the failed write", entry.Position, ok)
+	}
+}
+
+// 红果's 分类 rows come named by their no-choice, "全部主题", with no option
+// for it: it goes first, chosen, so a choice can be taken back (#55); a row
+// that has one keeps it, and the 体裁 row marks the genre asked for.
+func TestMapFilterRowsLeadsWithNoChoice(t *testing.T) {
+	got := mapFilterRows([]model.FilterRow{
+		{Key: "genre", Name: "全部体裁", Options: []model.FilterOption{{Name: "真人剧", Value: "short_play"}, {Name: "漫剧", Value: "comic_series"}}},
+		{Key: "category_dim_theme", Name: "全部主题", Options: []model.FilterOption{{Name: "动作", Value: "cate_9165"}}},
+		{Key: "theme", Name: "题材", Options: []model.FilterOption{{Name: "全部题材", Value: ""}, {Name: "古装", Value: "ancient"}}},
+	}, "comic_series")
+	want := []FilterRow{
+		{Key: "genre", Name: "全部体裁", Options: []FilterOption{{Name: "全部体裁"}, {Name: "真人剧", Value: "short_play"}, {Name: "漫剧", Value: "comic_series", Selected: true}}},
+		{Key: "category_dim_theme", Name: "全部主题", Options: []FilterOption{{Name: "全部主题", Selected: true}, {Name: "动作", Value: "cate_9165"}}},
+		{Key: "theme", Name: "题材", Options: []FilterOption{{Name: "全部题材", Selected: true}, {Name: "古装", Value: "ancient"}}},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %+v\nwant %+v", got, want)
 	}
 }

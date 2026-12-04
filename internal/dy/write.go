@@ -208,7 +208,10 @@ var (
 	ErrNeedLogin = errors.New("抖音说没登录，请重新扫码登录")
 )
 
-const form = "application/x-www-form-urlencoded; charset=UTF-8"
+const (
+	form      = "application/x-www-form-urlencoded; charset=UTF-8"
+	writeHost = "https://www-hj.douyin.com"
+)
 
 // write sends a form to a write endpoint.
 func (c *Client) write(path, body string) error {
@@ -227,12 +230,25 @@ func (c *Client) send(path, query, body, typ string, tries int) error {
 }
 
 func (c *Client) sendOpt(path, query, body, typ string, tries int, interactive, syncCookie bool) error {
+	_, err := c.sendResult(writeHost+path, query, body, typ, tries, interactive, syncCookie)
+	return err
+}
+
+func (c *Client) sendResult(endpoint, query, body, typ string, tries int, interactive, syncCookie bool) ([]byte, error) {
 	writeGate.lock(interactive)
 	defer writeGate.unlock()
 	if c.web == nil {
-		return errNoWeb
+		return nil, errNoWeb
 	}
-	u := "https://www-hj.douyin.com" + path + "?device_platform=webapp&aid=6383&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0"
+	params, err := url.ParseQuery(query)
+	if err != nil {
+		return nil, err
+	}
+	base := "aid=6383&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0"
+	if !params.Has("device_platform") {
+		base = "device_platform=webapp&" + base
+	}
+	u := endpoint + "?" + base
 	if query != "" {
 		u += "&" + query
 	}
@@ -242,14 +258,13 @@ const r = await fetch(u, { method: "POST", credentials: "include", headers: { "c
 const t = await r.text();
 let code = null;
 try { code = JSON.parse(t).status_code; } catch {}
-return { http: r.status, code, text: t.slice(0, 300) };`
+return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300) };`
 	// Only the reply's own status_code counts: it may nest others, as user_collect_count's.
 	var r struct {
 		HTTP int
 		Code *int
 		Text string
 	}
-	var err error
 	for try := range tries {
 		if try > 0 {
 			time.Sleep(time.Second) // a page just loaded may sign only once its scripts settle
@@ -267,15 +282,15 @@ return { http: r.status, code, text: t.slice(0, 300) };`
 			if syncCookie {
 				c.syncCookies()
 			}
-			return nil
+			return []byte(r.Text), nil
 		case r.Code != nil && *r.Code == 8:
-			return ErrNeedLogin
+			return nil, ErrNeedLogin
 		}
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return fmt.Errorf("抖音没接受（HTTP %d）：%.200s", r.HTTP, r.Text)
+	return nil, fmt.Errorf("抖音没接受（HTTP %d）：%.200s", r.HTTP, r.Text)
 }
 
 // pageGet reads path with query from the page, whose scripts sign it as
@@ -426,6 +441,21 @@ func (c *Client) SetLiked(id string, on bool) error {
 	return c.write("/aweme/v1/web/commit/item/digg/", fmt.Sprintf("aweme_id=%s&item_type=0&type=%d", id, b2i(on)))
 }
 
+func (c *Client) MarkNotInterested(id string) error {
+	item := url.Values{"aweme_id": {id}}.Encode()
+	return c.sendOpt("/aweme/v1/web/commit/dislike/item/", item, item, form, 1, true, true)
+}
+
+func (c *Client) SetRecommended(id string, on bool) error {
+	path := "/aweme/v1/web/familiar/recommend/cancel"
+	body := url.Values{"item_id": {id}, "type": {"2"}, "source": {"0"}}
+	if on {
+		path = "/aweme/v1/web/familiar/recommend/submit"
+		body.Set("is_friend_recommend", "0")
+	}
+	return c.post(path, "app_name=douyin_web&device_platform=", body.Encode(), form)
+}
+
 // SetSaved saves the item with the given ID (收藏), or takes it out;
 // awemeType is its Video.AwemeType, 68 for a 图文 post.
 func (c *Client) SetSaved(id string, awemeType int, on bool) error {
@@ -434,69 +464,28 @@ func (c *Client) SetSaved(id string, awemeType int, on bool) error {
 
 // SetFollowed follows or unfollows a user (type 1 follows, 0 unfollows) through
 // the logged-in WebView page and returns the resulting follow_status (0, 1, or 2).
-func (c *Client) SetFollowed(uid, secUID string, on bool) (int, error) {
-	if uid == "" && secUID == "" {
-		return 0, errors.New("缺少作者信息")
+func (c *Client) SetFollowed(uid, _ string, on bool) (int, error) {
+	if uid == "" {
+		return 0, errors.New("缺少作者 UID")
 	}
-	writeGate.lock(true)
-	defer writeGate.unlock()
-	if c.web == nil {
-		return 0, errNoWeb
-	}
-	q := url.Values{
-		"type":       {fmt.Sprint(b2i(on))},
-		"channel_id": {"3"},
-		"from":       {"0"},
-		"from_pre":   {"0"},
-	}
-	if uid != "" {
-		q.Set("user_id", uid)
-	}
-	if secUID != "" {
-		q.Set("sec_user_id", secUID)
-	}
-	u := "https://www-hj.douyin.com/aweme/v1/web/commit/follow/user/?device_platform=webapp&aid=6383&channel=channel_pc_web&pc_client_type=1&version_code=170400&version_name=17.4.0"
-	args, _ := json.Marshal([]string{u, form, q.Encode()})
-	js := "const [u, type, body] = " + string(args) + `;
-const r = await fetch(u, { method: "POST", credentials: "include", headers: { "content-type": type }, body });
-const t = await r.text();
-let code = null, follow = null;
-try { const j = JSON.parse(t); code = j.status_code; if (typeof j.follow_status === "number") follow = j.follow_status; } catch {}
-return { http: r.status, code, follow, text: t.slice(0, 300) };`
-	var r struct {
-		HTTP   int
-		Code   *int
-		Follow *int
-		Text   string
-	}
-	var err error
-	for try := range 3 {
-		if try > 0 {
-			time.Sleep(time.Second)
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		var b []byte
-		b, err = c.web.Eval(ctx, js)
-		cancel()
-		if err == nil {
-			err = json.Unmarshal(b, &r)
-		}
-		switch {
-		case err != nil:
-		case r.HTTP == 200 && r.Code != nil && *r.Code == 0:
-			c.syncCookies()
-			if r.Follow != nil {
-				return *r.Follow, nil
-			}
-			return b2i(on), nil
-		case r.Code != nil && *r.Code == 8:
-			return 0, ErrNeedLogin
-		}
-	}
+	body := url.Values{"user_id": {uid}, "type": {strconv.Itoa(b2i(on))}}
+	b, err := c.sendResult("https://www.douyin.com/aweme/v1/web/commit/follow/user/", "", body.Encode(), form, 3, true, true)
 	if err != nil {
 		return 0, err
 	}
-	return 0, fmt.Errorf("抖音没接受关注操作（HTTP %d）：%.200s", r.HTTP, r.Text)
+	var r struct {
+		Follow *int `json:"follow_status"`
+	}
+	if err := json.Unmarshal(b, &r); err != nil {
+		return 0, err
+	}
+	if r.Follow == nil || *r.Follow < 0 || *r.Follow > 2 {
+		return 0, errors.New("抖音未返回有效的关注状态")
+	}
+	if (*r.Follow != 0) != on {
+		return 0, errors.New("抖音未更新关注状态")
+	}
+	return *r.Follow, nil
 }
 
 // SetCommentLiked likes a comment (cid) of the video with the given ID, or
@@ -558,12 +547,34 @@ func (c *Client) SendDanmaku(id, uid string, at time.Duration, text string) erro
 	return c.post("/aweme/v1/web/danmaku/post_v2/", q.Encode(), "", form)
 }
 
-// ShareTo sends the video with the given ID to someone in a direct message,
-// as the web page's share panel does: the panel lists the user's friends
-// and finds others by name. With dry it goes as far as the message leaving
-// and stops it there, which tests the way without sending anything. A 图文
-// post shares from its own page, /note/.
-func (c *Client) ShareTo(v Video, name string, dry bool) error {
+// ShareFriends lists whom the web page's share panel offers, in its order
+// (im/spotlight/relation): some of the accounts the user follows, not all,
+// and no one else, for the panel shares to no one it does not list (#53).
+func (c *Client) ShareFriends() ([]User, error) {
+	var r struct {
+		status
+		List []struct {
+			SecUID   string `json:"sec_uid"`
+			Nickname string
+			Avatar   addr `json:"avatar_thumb"`
+		} `json:"followings"`
+	}
+	q := "count=50&with_fstatus=1&max_time=0&min_time=0&source_type=1&need_remove_share_panel=true&need_sorted_info=true"
+	if err := c.getJSON("/aweme/v1/web/im/spotlight/relation/", q, &r); err != nil {
+		return nil, err
+	}
+	out := make([]User, len(r.List))
+	for i, u := range r.List {
+		out[i] = User{ID: u.SecUID, Name: u.Nickname, Avatar: u.Avatar.first()}
+	}
+	return out, nil
+}
+
+// ShareTo sends the video with the given ID to one of ShareFriends in a
+// direct message, as the web page's share panel does. With dry it goes as
+// far as the message leaving and stops it there, which tests the way
+// without sending anything. A 图文 post shares from its own page, /note/.
+func (c *Client) ShareTo(v Video, to User, dry bool) error {
 	writeGate.lock(true)
 	defer writeGate.unlock()
 	if c.web == nil {
@@ -575,8 +586,8 @@ func (c *Client) ShareTo(v Video, name string, dry bool) error {
 		return err
 	}
 	defer c.web.Load(context.Background(), "", false) // hidden again, where it is
-	args, _ := json.Marshal([]any{name, dry})
-	b, err := c.web.Eval(ctx, "const [name, dry] = "+string(args)+";\n"+shareJS)
+	args, _ := json.Marshal([]any{to.Name, to.Avatar, dry})
+	b, err := c.web.Eval(ctx, "const [name, avatar, dry] = "+string(args)+";\n"+shareJS)
 	if err != nil {
 		return err
 	}
@@ -598,11 +609,14 @@ func (c *Client) ShareTo(v Video, name string, dry bool) error {
 }
 
 // shareJS, in the video's page, opens its share panel as hovering the share
-// button does, finds the friend's row (by the panel's search if it is not
-// listed), clicks its 分享 and reads what the message's sending (imapi
+// button does, finds the friend's row, scrolling the list on for rows it has
+// not drawn yet, clicks its 分享 and reads what the message's sending (imapi
 // /v1/message/send, protobuf) answered: status is field 3, its message
 // field 4. Names compare without spaces and with full-width bars as plain
-// ones: the page shows "斑斓Lab｜AIGC" for the API's "斑斓Lab | AIGC".
+// ones: the page shows "斑斓Lab｜AIGC" for the API's "斑斓Lab | AIGC". A row
+// whose name the page keeps from before a rename ("李守洲（11.27广州线下" for
+// "李守洲（1.15杭州线下") is found by its avatar's file instead. The panel's
+// search is no way to a row: it finds no one, not even the first listed (#53).
 const shareJS = `
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const decode = (b) => {
@@ -619,15 +633,26 @@ const decode = (b) => {
 const norm = (s) => s.replace(/\s+/g, "").replace(/｜/g, "|");
 const leaves = (root, text) => [...root.querySelectorAll("*")].filter(e => e.children.length === 0 && norm(e.textContent) === norm(text) && e.getBoundingClientRect().width > 0);
 const panelOf = () => { let p = leaves(document, "分享给朋友")[0]; while (p && !p.querySelector("input")) p = p.parentElement; return p; };
+const avatarFile = (src) => (String(src).match(/aweme-avatar\/([^~.\/?]+)/) || [])[1];
 const rowButton = () => {
   const panel = panelOf();
   if (!panel) return "no panel";
-  for (const n of leaves(panel, name)) {
+  const file = avatarFile(avatar);
+  const pics = file ? [...panel.querySelectorAll("img")].filter(img => avatarFile(img.src) === file) : [];
+  for (const n of [...leaves(panel, name), ...pics]) {
     let row = n;
     while (row && row !== panel && leaves(row, "分享").length === 0) row = row.parentElement;
     if (row && row !== panel && leaves(row, "分享").length === 1) return leaves(row, "分享")[0];
   }
   return "not listed";
+};
+const scrollOn = () => {
+  const panel = panelOf();
+  const list = panel && [...panel.querySelectorAll("*")].find(e => e.scrollHeight > e.clientHeight + 10 && /auto|scroll/.test(getComputedStyle(e).overflowY));
+  if (!list) return false;
+  const top = list.scrollTop;
+  list.scrollTop += list.clientHeight;
+  return list.scrollTop !== top;
 };
 // The message leaves by fetch or XMLHttpRequest, which the page's own
 // scripts wrapped as it loaded: these wrap theirs, to see it, or stop it.
@@ -661,16 +686,15 @@ if (!icon) return { reply: "视频页没载入分享按钮" };
 document.querySelectorAll("video").forEach(v => { v.muted = true; v.pause(); });
 const hover = (e) => { for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) e.dispatchEvent(new MouseEvent(t, { bubbles: t !== "mouseenter" && t !== "pointerenter", cancelable: true, view: window })); };
 hover(icon);
-let btn = "";
-for (let i = 0; i < 10 && !(btn instanceof Element); i++) { await sleep(500); btn = rowButton(); if (btn === "no panel" && i == 3) icon.click(); if (btn === "not listed") break; }
-if (btn === "not listed") {
-  const input = panelOf().querySelector("input");
-  input.focus();
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, name);
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  for (let i = 0; i < 10 && !(btn instanceof Element); i++) { await sleep(500); btn = rowButton(); }
+let btn = "", stuck = 0, seen = false;
+for (let i = 0; i < 40 && !(btn instanceof Element); i++) {
+  await sleep(500);
+  btn = rowButton();
+  seen = seen || btn !== "no panel";
+  if (btn === "no panel") i == 3 ? icon.click() : hover(icon); // open it, or again where it closed
+  if (btn === "not listed" && !scrollOn() && ++stuck > 3) break; // the list's end, once no more rows come
 }
-if (!(btn instanceof Element)) return { reply: btn === "no panel" ? "分享面板没打开" : "分享面板里找不到「" + name + "」" };
+if (!(btn instanceof Element)) return { reply: !seen ? "分享面板没打开" : "抖音的分享面板里没有「" + name + "」" };
 btn.click();
 for (let i = 0; i < 200 && window.__mdShare === undefined; i++) await sleep(100);
 return window.__mdShare || { reply: "等了 20 秒没见到发送" };
