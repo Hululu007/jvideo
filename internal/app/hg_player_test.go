@@ -1623,7 +1623,7 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	vp4.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00d36b4)"))
 	tt.Frame()
 	tt.Frame()
-	if !tt.HasText("HEVC 视频扩展已经装好，但 Windows 还是解不了这集（错误码 0xc00d36b4）。先重启 Jvideo 再试；还不行的话，可能是显卡不支持 HEVC 硬件解码，也欢迎把错误码和显卡型号发到 GitHub Issue") {
+	if !tt.HasText("错误码 0xc00d36b4") || !tt.HasText("收集日志") {
 		t.Fatalf("installed banner lacks the error code: %q", tt.Texts())
 	}
 }

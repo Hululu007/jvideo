@@ -93,6 +93,35 @@
 - **全局老板键与托盘驻留**：可在「设置 → 播放 / 快捷键」中按需自定义全局老板键，按下立即暂停播放并隐藏到系统托盘，再按恢复窗口；支持自定义关窗行为。
 - **应用内更新**：在「设置 → 更新」检查新版本与历史更新说明，Windows 校验安装包后可在应用内直接升级，macOS 一键直达发布页下载。
 
+## 常见问题
+
+### Windows 视频诊断：装好 HEVC 扩展后仍报 `0xc00d36b4`
+
+红果和抖音的诊断步骤一样。完全退出 Jvideo，在 `Jvideo.exe` 所在目录打开 PowerShell，运行：
+
+```powershell
+$env:MYDOUYIN_VIDEO_DIAG = '1'
+.\Jvideo.exe
+```
+
+播放到报错后，再运行下面的命令。确认时间对得上刚才那次失败，把这一行、应用版本和显卡型号发到 [Issue](https://github.com/deepfry666/jvideo/issues)：
+
+```powershell
+Select-String -Path "$env:TEMP\mydouyin-video-diag.log" -Pattern 'MF playback failure:' | Select-Object -Last 1 -ExpandProperty Line
+```
+
+`size` 是 MP4 视频条目里的宽高。`general_level_idc=186->153 rewrite=true` 表示代理把声明的 Level 从 6.2 降到了 5.1，`rewrite=false` 表示检查过但没改，`unobserved` 表示这条播放路径没有这个观测值。
+
+装了 Windows SDK 的话，还可以看解码器协商的是 `MFVideoFormat_HEVC` 还是 `MFVideoFormat_HEVC_ES`。先打开 Jvideo，不要点播，在另一个 PowerShell 窗口运行下面的命令，复现一次后退出 Jvideo：
+
+```powershell
+$mftrace = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\mftrace.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+& $mftrace.FullName -a Jvideo.exe -o "$env:TEMP\jvideo-mftrace.txt"
+Select-String -Path "$env:TEMP\jvideo-mftrace.txt" -Pattern 'SetInputType|c00d36b4' -Context 1,1
+```
+
+在视频解码器的 `SetInputType` 调用里看 `MF_MT_SUBTYPE` 和返回码：HEVC 的 GUID 以 `43564548` 开头，HEVC_ES 以 `53564548` 开头。反馈时只摘录 subtype、返回码和调用顺序，完整跟踪里可能有播放地址。参见[微软 MFTrace 使用说明](https://learn.microsoft.com/windows/win32/medfound/using-mftrace)。
+
 ## 开发与构建
 
 环境要求：**Go 1.27.3+**

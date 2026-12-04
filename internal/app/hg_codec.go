@@ -111,7 +111,7 @@ func (a *app) hevcFixMessage(msg string, code uint32) string {
 		if code != 0 {
 			reason = fmt.Sprintf("（错误码 %#x）", code)
 		}
-		return "HEVC 视频扩展已经装好，但 Windows 还是解不了这集" + reason + "。先重启 Jvideo 再试；还不行的话，可能是显卡不支持 HEVC 硬件解码，也欢迎把错误码和显卡型号发到 GitHub Issue"
+		return "HEVC 视频扩展已经装好，但 Windows 还是解不了这集" + reason + "。重启后仍报错，请按项目 README 的 Windows 视频诊断步骤收集日志，并附上显卡型号"
 	case hevcFixFailed:
 		return "自动安装没成功（多半是连不上微软的下载服务器），已打开微软商店。可以在商店点「获取」，或检查网络后再点「一键安装」"
 	}
