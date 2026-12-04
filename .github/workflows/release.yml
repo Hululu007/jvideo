@@ -102,7 +102,7 @@ jobs:
         run: |
           set -euo pipefail
           go vet ./...
-          go test -count=1 ./internal/bili ./internal/dy ./internal/hg/hgsign ./internal/hub ./internal/sign
+          go test -count=1 -p 1 -timeout 15m ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
 
       - name: 构建 macOS DMG 安装镜像
         env:
@@ -152,7 +152,7 @@ jobs:
         run: |
           go vet ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -count=1 ./internal/bili ./internal/dy ./internal/hg/hgsign ./internal/hub ./internal/installer ./internal/sign
+          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/media ./internal/netease ./internal/sign ./internal/wv2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: 构建 Windows 现代中文安装包

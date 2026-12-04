@@ -9,7 +9,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
@@ -85,37 +88,6 @@ func (windowsPlatform) FreeDiskSpace(dir string) (uint64, error) {
 	return freeBytes, nil
 }
 
-const closeAppScript = `$ErrorActionPreference = 'SilentlyContinue'
-$targetExe = [System.IO.Path]::GetFullPath($env:JVIDEO_APP_EXE)
-$selfPid = [int]$env:JVIDEO_SELF_PID
-function Get-AppProcess {
-	@(Get-CimInstance Win32_Process | Where-Object {
-		$_.ExecutablePath -and $_.ProcessId -ne $PID -and $_.ProcessId -ne $selfPid -and [System.IO.Path]::GetFullPath($_.ExecutablePath).Equals($targetExe, [StringComparison]::OrdinalIgnoreCase)
-	} | ForEach-Object { Get-Process -Id $_.ProcessId })
-}
-$running = Get-AppProcess
-if ($running.Count -eq 0) { exit 0 }
-if ($env:JVIDEO_APP_CHECK -eq '1') { exit 2 }
-foreach ($p in $running) { [void]$p.CloseMainWindow() }
-$deadline = (Get-Date).AddSeconds(8)
-foreach ($p in $running) {
-	$left = [int]($deadline - (Get-Date)).TotalMilliseconds
-	if ($left -lt 0) { $left = 0 }
-	[void]$p.WaitForExit($left)
-}
-$running = @(Get-AppProcess)
-if ($running.Count -eq 0) { exit 0 }
-$running | Stop-Process -Force
-$deadline = (Get-Date).AddSeconds(6)
-foreach ($p in $running) {
-	$left = [int]($deadline - (Get-Date)).TotalMilliseconds
-	if ($left -lt 0) { $left = 0 }
-	[void]$p.WaitForExit($left)
-}
-if (@(Get-AppProcess).Count -gt 0) { exit 1 }
-exit 0
-`
-
 func powershellPath() string {
 	winDir := os.Getenv("WINDIR")
 	if winDir == "" {
@@ -135,51 +107,147 @@ func powershellPath() string {
 	return "powershell.exe"
 }
 
-func runHiddenPowerShell(script string, extraEnv ...string) (int, error) {
-	cmd := exec.Command(powershellPath(), "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script)
-	cmd.Env = append(os.Environ(), extraEnv...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: createNoWindow,
+var (
+	user32DLL                    = windows.NewLazySystemDLL("user32.dll")
+	procEnumWindows              = user32DLL.NewProc("EnumWindows")
+	procGetWindowThreadProcessId = user32DLL.NewProc("GetWindowThreadProcessId")
+	procPostMessageW             = user32DLL.NewProc("PostMessageW")
+
+	ole32DLL             = windows.NewLazySystemDLL("ole32.dll")
+	procCoInitializeEx   = ole32DLL.NewProc("CoInitializeEx")
+	procCoUninitialize   = ole32DLL.NewProc("CoUninitialize")
+	procCoCreateInstance = ole32DLL.NewProc("CoCreateInstance")
+
+	enumCloseMu      sync.Mutex
+	enumCloseTargets map[uint32]struct{}
+	enumCloseOnce    sync.Once
+	enumCloseCB      uintptr
+)
+
+func postWMCloseToPIDs(pids []uint32) {
+	const wmClose = 0x0010
+	enumCloseOnce.Do(func() {
+		enumCloseCB = syscall.NewCallback(func(hwnd uintptr, _ uintptr) uintptr {
+			var pid uint32
+			_, _, _ = procGetWindowThreadProcessId.Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+			if _, ok := enumCloseTargets[pid]; ok {
+				_, _, _ = procPostMessageW.Call(hwnd, wmClose, 0, 0)
+			}
+			return 1
+		})
+	})
+	enumCloseMu.Lock()
+	defer enumCloseMu.Unlock()
+	enumCloseTargets = make(map[uint32]struct{}, len(pids))
+	for _, pid := range pids {
+		enumCloseTargets[pid] = struct{}{}
 	}
-	err := cmd.Run()
-	if err == nil {
-		return 0, nil
+	defer func() { enumCloseTargets = nil }()
+	_, _, _ = procEnumWindows.Call(enumCloseCB, 0)
+}
+
+func findRunningAppPIDs(targetExe string) ([]uint32, error) {
+	absTarget, err := filepath.Abs(targetExe)
+	if err != nil {
+		return nil, err
 	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		return exitErr.ExitCode(), nil
+	absTarget = filepath.Clean(absTarget)
+	baseName := filepath.Base(absTarget)
+	selfPID := uint32(os.Getpid())
+
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil, err
 	}
-	return -1, err
+	defer windows.CloseHandle(snap)
+
+	var pe windows.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	if err := windows.Process32First(snap, &pe); err != nil {
+		if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+			return nil, nil
+		}
+		return nil, err
+	}
+
+	var matched []uint32
+	buf := make([]uint16, 1024)
+	for {
+		if pe.ProcessID != 0 && pe.ProcessID != selfPID &&
+			strings.EqualFold(windows.UTF16ToString(pe.ExeFile[:]), baseName) {
+			if h, oerr := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pe.ProcessID); oerr == nil {
+				size := uint32(len(buf))
+				if qerr := windows.QueryFullProcessImageName(h, 0, &buf[0], &size); qerr == nil {
+					exePath := filepath.Clean(windows.UTF16ToString(buf[:size]))
+					if strings.EqualFold(exePath, absTarget) {
+						matched = append(matched, pe.ProcessID)
+					}
+				}
+				_ = windows.CloseHandle(h)
+			}
+		}
+		if err := windows.Process32Next(snap, &pe); err != nil {
+			if errors.Is(err, windows.ERROR_NO_MORE_FILES) {
+				break
+			}
+			return nil, err
+		}
+	}
+	return matched, nil
+}
+
+func waitForAppExit(targetExe string, timeout time.Duration) ([]uint32, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		pids, err := findRunningAppPIDs(targetExe)
+		if err != nil || len(pids) == 0 {
+			return pids, err
+		}
+		if time.Now().After(deadline) {
+			return pids, nil
+		}
+		time.Sleep(150 * time.Millisecond)
+	}
 }
 
 func (windowsPlatform) HasRunningApp(dir string) (bool, error) {
 	targetExe := filepath.Join(filepath.Clean(dir), ExeName)
-	code, err := runHiddenPowerShell(
-		closeAppScript,
-		"JVIDEO_APP_EXE="+targetExe,
-		fmt.Sprintf("JVIDEO_SELF_PID=%d", os.Getpid()),
-		"JVIDEO_APP_CHECK=1",
-	)
+	pids, err := findRunningAppPIDs(targetExe)
 	if err != nil {
 		return false, err
 	}
-	return code == 2, nil
+	return len(pids) > 0, nil
 }
 
 func (windowsPlatform) CloseRunningApp(dir string) error {
 	targetExe := filepath.Join(filepath.Clean(dir), ExeName)
-	code, err := runHiddenPowerShell(
-		closeAppScript,
-		"JVIDEO_APP_EXE="+targetExe,
-		fmt.Sprintf("JVIDEO_SELF_PID=%d", os.Getpid()),
-		"JVIDEO_APP_CHECK=0",
-	)
+	pids, err := findRunningAppPIDs(targetExe)
 	if err != nil {
 		return err
 	}
-	if code != 0 {
-		return fmt.Errorf("进程未能退出 (exit=%d)", code)
+	if len(pids) == 0 {
+		return nil
+	}
+	postWMCloseToPIDs(pids)
+	pids, err = waitForAppExit(targetExe, 8*time.Second)
+	if err != nil {
+		return err
+	}
+	if len(pids) == 0 {
+		return nil
+	}
+	for _, pid := range pids {
+		if h, oerr := windows.OpenProcess(windows.PROCESS_TERMINATE|windows.SYNCHRONIZE, false, pid); oerr == nil {
+			_ = windows.TerminateProcess(h, 1)
+			_ = windows.CloseHandle(h)
+		}
+	}
+	pids, err = waitForAppExit(targetExe, 6*time.Second)
+	if err != nil {
+		return err
+	}
+	if len(pids) > 0 {
+		return fmt.Errorf("进程未能退出 (pids=%v)", pids)
 	}
 	return nil
 }
@@ -208,38 +276,130 @@ func knownFolderPath(id *windows.KNOWNFOLDERID) (string, error) {
 	return windows.KnownFolderPath(id, 0)
 }
 
-const shortcutScript = `$ErrorActionPreference = 'Stop'
-$shell = New-Object -ComObject WScript.Shell
-$lnk = $shell.CreateShortcut($env:JVIDEO_LNK_PATH)
-$lnk.TargetPath = $env:JVIDEO_LNK_TARGET
-$lnk.WorkingDirectory = $env:JVIDEO_LNK_WORKDIR
-$icon = $env:JVIDEO_LNK_ICON
-if (-not $icon) { $icon = $env:JVIDEO_LNK_TARGET + ',0' }
-$lnk.IconLocation = $icon
-if ($env:JVIDEO_LNK_DESC) { $lnk.Description = $env:JVIDEO_LNK_DESC }
-$lnk.Save()
-`
+var (
+	clsidShellLink  = windows.GUID{Data1: 0x00021401, Data2: 0x0000, Data3: 0x0000, Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+	iidIShellLinkW  = windows.GUID{Data1: 0x000214F9, Data2: 0x0000, Data3: 0x0000, Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+	iidIPersistFile = windows.GUID{Data1: 0x0000010b, Data2: 0x0000, Data3: 0x0000, Data4: [8]byte{0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}}
+)
+
+type comVTable struct {
+	methods [24]uintptr
+}
+
+type comObject struct {
+	vtbl *comVTable
+}
+
+func (o *comObject) call(idx int, args ...uintptr) uintptr {
+	callArgs := make([]uintptr, 0, len(args)+1)
+	callArgs = append(callArgs, uintptr(unsafe.Pointer(o)))
+	callArgs = append(callArgs, args...)
+	hr, _, _ := syscall.SyscallN(o.vtbl.methods[idx], callArgs...)
+	return hr
+}
+
+func parseIconLocation(iconLocation, targetExe string) (string, int32) {
+	iconLocation = strings.TrimSpace(iconLocation)
+	if iconLocation == "" {
+		return targetExe, 0
+	}
+	if comma := strings.LastIndex(iconLocation, ","); comma > 0 {
+		if idx, err := strconv.Atoi(strings.TrimSpace(iconLocation[comma+1:])); err == nil {
+			return strings.TrimSpace(iconLocation[:comma]), int32(idx)
+		}
+	}
+	return iconLocation, 0
+}
 
 func (windowsPlatform) CreateShortcut(lnkPath, targetExe, workDir, iconLocation, desc string) error {
 	if err := os.MkdirAll(filepath.Dir(lnkPath), 0o755); err != nil {
 		return err
 	}
-	if strings.TrimSpace(iconLocation) == "" {
-		iconLocation = targetExe + ",0"
-	}
-	code, err := runHiddenPowerShell(
-		shortcutScript,
-		"JVIDEO_LNK_PATH="+lnkPath,
-		"JVIDEO_LNK_TARGET="+targetExe,
-		"JVIDEO_LNK_WORKDIR="+workDir,
-		"JVIDEO_LNK_ICON="+iconLocation,
-		"JVIDEO_LNK_DESC="+desc,
-	)
+	iconPath, iconIdx := parseIconLocation(iconLocation, targetExe)
+
+	targetPtr, err := windows.UTF16PtrFromString(targetExe)
 	if err != nil {
 		return err
 	}
-	if code != 0 {
-		return fmt.Errorf("WScript.Shell exited with %d", code)
+	lnkPtr, err := windows.UTF16PtrFromString(lnkPath)
+	if err != nil {
+		return err
+	}
+	iconPtr, err := windows.UTF16PtrFromString(iconPath)
+	if err != nil {
+		return err
+	}
+	var workDirPtr *uint16
+	if strings.TrimSpace(workDir) != "" {
+		if workDirPtr, err = windows.UTF16PtrFromString(workDir); err != nil {
+			return err
+		}
+	}
+	var descPtr *uint16
+	if strings.TrimSpace(desc) != "" {
+		if descPtr, err = windows.UTF16PtrFromString(desc); err != nil {
+			return err
+		}
+	}
+
+	const (
+		coinitApartmentThreaded = 0x2
+		clsctxInprocServer      = 0x1
+		rpcEChangedMode         = 0x80010106
+	)
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	hr, _, _ := procCoInitializeEx.Call(0, coinitApartmentThreaded)
+	switch uint32(hr) {
+	case 0, 1: // S_OK or S_FALSE
+		defer procCoUninitialize.Call()
+	case rpcEChangedMode:
+		// Thread already initialized in another COM apartment; CoCreateInstance still works.
+	default:
+		return fmt.Errorf("CoInitializeEx failed: 0x%08x", uint32(hr))
+	}
+
+	var shellLink *comObject
+	hr, _, _ = procCoCreateInstance.Call(
+		uintptr(unsafe.Pointer(&clsidShellLink)),
+		0,
+		clsctxInprocServer,
+		uintptr(unsafe.Pointer(&iidIShellLinkW)),
+		uintptr(unsafe.Pointer(&shellLink)),
+	)
+	if int32(hr) < 0 || shellLink == nil {
+		return fmt.Errorf("CoCreateInstance(IShellLinkW) failed: 0x%08x", uint32(hr))
+	}
+	defer shellLink.call(2) // IUnknown::Release
+
+	// IShellLinkW vtable: 7=SetDescription, 9=SetWorkingDirectory, 17=SetIconLocation, 20=SetPath
+	if hr = shellLink.call(20, uintptr(unsafe.Pointer(targetPtr))); int32(hr) < 0 {
+		return fmt.Errorf("IShellLinkW::SetPath failed: 0x%08x", uint32(hr))
+	}
+	if workDirPtr != nil {
+		if hr = shellLink.call(9, uintptr(unsafe.Pointer(workDirPtr))); int32(hr) < 0 {
+			return fmt.Errorf("IShellLinkW::SetWorkingDirectory failed: 0x%08x", uint32(hr))
+		}
+	}
+	if hr = shellLink.call(17, uintptr(unsafe.Pointer(iconPtr)), uintptr(iconIdx)); int32(hr) < 0 {
+		return fmt.Errorf("IShellLinkW::SetIconLocation failed: 0x%08x", uint32(hr))
+	}
+	if descPtr != nil {
+		if hr = shellLink.call(7, uintptr(unsafe.Pointer(descPtr))); int32(hr) < 0 {
+			return fmt.Errorf("IShellLinkW::SetDescription failed: 0x%08x", uint32(hr))
+		}
+	}
+
+	var persistFile *comObject
+	if hr = shellLink.call(0, uintptr(unsafe.Pointer(&iidIPersistFile)), uintptr(unsafe.Pointer(&persistFile))); int32(hr) < 0 || persistFile == nil {
+		return fmt.Errorf("QueryInterface(IPersistFile) failed: 0x%08x", uint32(hr))
+	}
+	defer persistFile.call(2) // IUnknown::Release
+
+	// IPersistFile vtable: 6=Save(pszFileName, fRemember)
+	if hr = persistFile.call(6, uintptr(unsafe.Pointer(lnkPtr)), 1); int32(hr) < 0 {
+		return fmt.Errorf("IPersistFile::Save failed: 0x%08x", uint32(hr))
 	}
 	return nil
 }
