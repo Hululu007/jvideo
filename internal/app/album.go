@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -391,14 +392,38 @@ func (a *app) replayClip() {
 	a.clip.replay = true
 }
 
+// clipPreload warms at most one upcoming 实况 clip without opening a decoder.
+type clipPreload struct {
+	slot  *slot
+	idx   int
+	url   string
+	asset *media.WarmVideo
+}
+
+func (p *clipPreload) close() {
+	if p.asset != nil {
+		p.asset.Close()
+	}
+	*p = clipPreload{}
+}
+
 // openLiveClip opens a 实况 clip as a video plays, looping. Its sound
 // stays off (play(false)): Douyin's clips carry a silent track, and the
 // post's music, played on under it, is its sound.
-func (a *app) openLiveClip(ctx context.Context, url string, opts media.StreamOptions) (players, error) {
+func (a *app) openLiveClip(ctx context.Context, url string, opts media.StreamOptions, preload *media.WarmVideo) (players, error) {
+	if preload != nil {
+		defer preload.Close()
+	}
 	native := a.win != nil && media.NativeAvailable
-	stream, err := openVOD(ctx, url, opts, native)
-	if err != nil {
-		return players{}, err
+	var stream *media.Live
+	if preload != nil {
+		stream, _ = preload.OpenContext(ctx, native)
+	}
+	if stream == nil {
+		var err error
+		if stream, err = openVOD(ctx, url, opts, native); err != nil {
+			return players{}, err
+		}
 	}
 	return vodPlayers(ctx, stream, native, 0)
 }
@@ -448,6 +473,57 @@ func (a *app) syncClip() {
 			c.pl.pause()
 		}
 	}
+	a.syncClipPreload()
+}
+
+// syncClipPreload keeps at most one next 实况 clip warmed without opening a
+// second hardware decoder.
+func (a *app) syncClipPreload() {
+	if !a.isShortVideo() || a.listen || a.paused || len(a.pages) == 0 {
+		a.clipPreload.close()
+		return
+	}
+	p := a.cur()
+	if !p.plays() || p.idx >= len(p.list) || !p.list[p.idx].albumOpen() {
+		a.clipPreload.close()
+		return
+	}
+	s := p.list[p.idx]
+	ps := s.photos()
+	if len(ps) <= 1 {
+		a.clipPreload.close()
+		return
+	}
+	_, i := s.photoAt()
+	ni := i + 1
+	if ni >= len(ps) {
+		if a.autoNext && p.idx+1 < len(p.list) {
+			a.clipPreload.close()
+			return
+		}
+		ni = 0
+	}
+	next := ps[ni]
+	url := next.LiveVideoURL
+	if !next.IsLive() || url == "" {
+		a.clipPreload.close()
+		return
+	}
+	preload := a.preloadLivePhoto
+	if preload == nil {
+		if a.win == nil {
+			a.clipPreload.close()
+			return
+		}
+		preload = media.PreloadStream
+	}
+	if a.clipPreload.slot == s && a.clipPreload.idx == ni && a.clipPreload.url == url {
+		return
+	}
+	a.clipPreload.close()
+	if strings.HasPrefix(url, "https://") || strings.HasPrefix(url, "http://") {
+		a.clipPreload = clipPreload{slot: s, idx: ni, url: url, asset: preload(context.Background(), url, a.vodOptions(s.v))}
+	}
 }
 
 // openClip opens picture i's clip of s, url; syncClip plays it once open.
@@ -455,15 +531,26 @@ func (a *app) openClip(s *slot, i int, url string) {
 	ctx, cancel := context.WithCancel(context.Background())
 	c := &liveClip{s: s, idx: i, url: url, cancel: cancel, from: -1}
 	a.clip = c
+	var preload *media.WarmVideo
+	if a.clipPreload.url == url && a.clipPreload.asset != nil {
+		preload = a.clipPreload.asset
+		a.clipPreload = clipPreload{}
+	}
 	open := a.openLivePhoto
 	if open == nil {
+		if preload != nil {
+			preload.Close()
+		}
 		c.failed, c.cancel = true, nil
 		cancel()
 		return
 	}
 	opts := a.vodOptions(s.v)
 	go func() {
-		pl, err := open(ctx, url, opts)
+		if preload != nil {
+			defer preload.Close()
+		}
+		pl, err := open(ctx, url, opts, preload)
 		a.post(func() {
 			cancel()
 			if a.clip != c {

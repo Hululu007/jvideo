@@ -286,8 +286,11 @@ type app struct {
 	openMusic func(ctx context.Context, url string, opts media.StreamOptions, start, end time.Duration) (musicPlayer, error)
 	// clip is the 实况 clip of the picture shown, at most one open, and
 	// openLivePhoto how it opens (nil without a window, a test's own).
-	clip          *liveClip
-	openLivePhoto func(ctx context.Context, url string, opts media.StreamOptions) (players, error)
+	// clipPreload warms at most one next 实况 clip without opening a decoder.
+	clip             *liveClip
+	clipPreload      clipPreload
+	openLivePhoto    func(ctx context.Context, url string, opts media.StreamOptions, preload *media.WarmVideo) (players, error)
+	preloadLivePhoto func(ctx context.Context, url string, opts media.StreamOptions) *media.WarmVideo
 
 	// The dock's other roots, each a grid; nil where there is no client.
 	follow, friends, live, drama *page
@@ -2882,6 +2885,9 @@ func (a *app) release(s *slot) {
 	if a.clip != nil && a.clip.s == s {
 		a.closeClip()
 	}
+	if a.clipPreload.slot == s {
+		a.clipPreload.close()
+	}
 	s.err = nil
 	s.clearDanmaku()
 	if s.comments != nil && a.sheet != s.comments {
@@ -3414,6 +3420,7 @@ func Run() error {
 				_ = a.hub.Flush()
 			}
 			a.preload.close()
+			a.clipPreload.close()
 			a.closeLiveRoom()
 			if a.watchTimer != nil {
 				a.watchTimer.Stop()

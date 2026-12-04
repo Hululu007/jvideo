@@ -758,6 +758,7 @@ func (a *app) switchMode(next appMode) {
 		}
 		a.setPip(false)
 		a.preload.close()
+		a.clipPreload.close()
 		a.closeLiveRoom()
 		if a.held != nil {
 			a.release(a.held)
