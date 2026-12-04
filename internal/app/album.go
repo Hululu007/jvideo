@@ -276,8 +276,8 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	if left := photoDwell(ph) - s.clock.elapsed(now); left > 0 {
 		return left
 	}
-	if c := a.clip; c != nil && c.s == s && c.idx == i && c.replay && !c.done {
-		return 100 * time.Millisecond // a replay asked for plays to its end first
+	if left := a.clipLeft(s, i, ph, s.clock.elapsed(now)); left > 0 {
+		return left
 	}
 	p := a.cur()
 	switch {
@@ -296,8 +296,29 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	return photoDwell(next)
 }
 
-// photoDwell is how long ph shows: albumDwell, or a 实况 picture's clip
-// through, up to maxLiveDwell; a shorter clip loops meanwhile.
+// clipLeft is how much longer picture i of s, ph, shown for shown, waits
+// for its clip: the clip's length from its first picture, up to
+// maxLiveDwell, not from the picture's, as a clip slow to open was cut off
+// (a 3 s one that took 2 s showed 1.5 s, #69); while it opens, till
+// maxLiveDwell, then the picture goes on still; a replay, to its end.
+func (a *app) clipLeft(s *slot, i int, ph dy.Photo, shown time.Duration) time.Duration {
+	c := a.clip
+	if c == nil || c.s != s || c.idx != i || c.done || c.failed {
+		return 0
+	}
+	const poll = 100 * time.Millisecond
+	switch {
+	case c.replay:
+		return poll
+	case c.from < 0:
+		return onOff(shown < maxLiveDwell, poll, 0)
+	}
+	return c.from + min(ph.LiveDuration, maxLiveDwell) - shown
+}
+
+// photoDwell is how long ph shows at least: albumDwell, or a 实况
+// picture's clip through, up to maxLiveDwell, which clipLeft holds it for
+// past this when the clip was slow to start.
 func photoDwell(ph dy.Photo) time.Duration {
 	if ph.IsLive() {
 		return max(albumDwell, min(ph.LiveDuration, maxLiveDwell))

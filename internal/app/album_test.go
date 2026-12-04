@@ -757,6 +757,38 @@ func TestLivePhotoClipPlaysOnce(t *testing.T) {
 	}
 }
 
+// A clip slow to open still plays through before the next picture, its
+// length counted from its first picture, not from the picture's: a 3 s clip
+// that took 2 s to open showed for 1.5 s (#69). One that never opens gives
+// way at maxLiveDwell.
+func TestLivePhotoWaitsForSlowClip(t *testing.T) {
+	o := &clipOpener{gate: make(chan struct{})}
+	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 3, "", map[int]time.Duration{0: 3 * time.Second, 1: 3 * time.Second}))
+	s := a.cur().list[0]
+	run(a, tt, 2*time.Second) // opening
+	close(o.gate)
+	waitFor(t, a, tt, func() bool { return showsClip(tt, 400, 300) })
+	run(a, tt, 3*time.Second-clipEndMargin-200*time.Millisecond)
+	if s.clock.idx != 0 || !showsClip(tt, 400, 300) {
+		t.Fatalf("cut off %v into the clip: picture %d", 3*time.Second-clipEndMargin-200*time.Millisecond, s.clock.idx)
+	}
+	o.gate, o.deaf = make(chan struct{}), true // picture 2's clip never opens
+	defer close(o.gate)
+	run(a, tt, 500*time.Millisecond)
+	if s.clock.idx != 1 {
+		t.Fatalf("after the clip: picture %d, want the next", s.clock.idx)
+	}
+	waitFor(t, a, tt, func() bool { return a.clip != nil && a.clip.idx == 1 })
+	run(a, tt, maxLiveDwell-s.clock.elapsed(tt.Now())-200*time.Millisecond)
+	if s.clock.idx != 1 {
+		t.Fatalf("gave up on the clip after %v: picture %d", s.clock.elapsed(tt.Now()), s.clock.idx)
+	}
+	run(a, tt, 400*time.Millisecond)
+	if s.clock.idx != 2 {
+		t.Fatalf("a clip that never opens held its picture past %v", maxLiveDwell)
+	}
+}
+
 // The 实况 badge plays a clip played through again from its start (#69):
 // paused, it plays once and the picture shows still again, the slideshow
 // still paused; playing, the picture waits for it to end before the next.
@@ -1057,8 +1089,9 @@ func TestLivePhotoSameFrameTransition(t *testing.T) {
 	if s.clock.idx != 1 || !tt.HasText("实况") || a.clip == nil || a.clip.idx != 1 {
 		t.Fatalf("after advancing to live slide: idx=%d badge=%v clip=%+v", s.clock.idx, tt.HasText("实况"), a.clip)
 	}
-	// Advance directly from the live slide to still slide 2 in one frame.
-	s.clock.since = tt.Now().Add(-4 * time.Second)
+	// Advance directly from the live slide to still slide 2 in one frame, its
+	// clip still opening: past maxLiveDwell, which an opening clip waits for.
+	s.clock.since = tt.Now().Add(-maxLiveDwell)
 	tt.Frame()
 	if s.clock.idx != 2 || tt.HasText("实况") || a.clip != nil {
 		t.Fatalf("after advancing to still slide: idx=%d badge=%v clip=%+v", s.clock.idx, tt.HasText("实况"), a.clip)
