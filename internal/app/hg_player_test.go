@@ -856,7 +856,10 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	a.switchMode(modeHongguo)
 	tt.Frame()
 
-	a.hgOpenPlayer(hg.Series{ID: "ser-ctl", Title: "控制测试"}, []hg.Episode{{ID: "ep-1", Index: 1, Duration: 90 * time.Second}}, 0)
+	a.hgOpenPlayer(hg.Series{ID: "ser-ctl", Title: "控制测试"}, []hg.Episode{
+		{ID: "ep-1", Index: 1, Duration: 90 * time.Second},
+		{ID: "ep-2", Index: 2, Duration: 90 * time.Second},
+	}, 0)
 	tt.Frame()
 	waitUntil(t, a, tt, "player ready", func() bool {
 		return a.hg.player != nil && a.hg.player.pl.vp != nil
@@ -874,6 +877,46 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	if gotVol != 0.35 || gotMuted || gotSpeed != 1.5 {
 		t.Fatalf("volume/speed did not propagate: vol=%v muted=%v speed=%v", gotVol, gotMuted, gotSpeed)
 	}
+
+	volumeButton, ok := tt.Find("音量")
+	if !ok {
+		t.Fatal("missing Hongguo volume button")
+	}
+	x, y := volumeButton.X+volumeButton.W/2, volumeButton.Y+volumeButton.H/2
+	tt.Move(x, y)
+	tt.Advance(250 * time.Millisecond)
+	for _, step := range []struct {
+		dx, dy  float32
+		precise bool
+		want    float64
+		label   string
+	}{
+		{0, 40, false, 0.25, "25%"},
+		{0, -40, false, 0.35, "35%"},
+		{40, 0, false, 0.35, "35%"},
+		{0, -8, true, 0.37, "37%"},
+	} {
+		if step.precise {
+			tt.Scroll(x, y, step.dx, step.dy)
+		} else {
+			tt.Wheel(x, y, step.dx, step.dy)
+		}
+		if a.hg.player.epIdx != 0 {
+			t.Fatalf("wheel over the volume button switched to episode index %d", a.hg.player.epIdx)
+		}
+		vp.mu.Lock()
+		gotVol, gotMuted = vp.volume, vp.muted
+		vp.mu.Unlock()
+		if math.Abs(gotVol-step.want) > 1e-9 || gotMuted || !tt.HasText(step.label) {
+			t.Fatalf("wheel (%v, %v): player volume=%v muted=%v, want %v and %s on screen", step.dx, step.dy, gotVol, gotMuted, step.want, step.label)
+		}
+	}
+	tt.ClickAt(x, y)
+	tt.Advance(250 * time.Millisecond)
+	if !tt.HasText("音量大小") {
+		t.Fatal("clicking the volume button did not open the slider")
+	}
+	tt.ClickAt(x, y)
 
 	a.setVolume(0.35, true)
 	vp.mu.Lock()
