@@ -964,6 +964,31 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 		})
 		group("窗口", func() {
+			row("外观主题", "浅色、深色或跟随系统外观", func() {
+				themeChoices := []struct{ key, label string }{
+					{"", "跟随系统"},
+					{"light", "浅色"},
+					{"dark", "深色"},
+				}
+				labels := make([]string, len(themeChoices))
+				label := themeChoices[0].label
+				for i, tc := range themeChoices {
+					labels[i] = tc.label
+					if tc.key == a.theme {
+						label = tc.label
+					}
+				}
+				sel := ui.Select(c.Key("themeMode"), &label, labels).Width(120).Label("外观主题选择")
+				if sel.Changed() {
+					if idx := slices.Index(labels, label); idx >= 0 {
+						var origin ui.Point
+						if b := sel.Bounds(); b.W > 0 && b.H > 0 {
+							origin = ui.Point{X: b.X + b.W/2, Y: b.Y + b.H/2}
+						}
+						a.setThemeAt(c, themeChoices[idx].key, origin)
+					}
+				}
+			})
 			row("界面大小", "文字和按钮一起放大缩小，也可按 "+zoomKeyName, func() {
 				labels := make([]string, len(uiScales))
 				label := ""

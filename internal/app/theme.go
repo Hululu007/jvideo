@@ -166,6 +166,35 @@ func (a *app) applyThemeSource() {
 	}
 }
 
+func normalizeTheme(v string) string {
+	switch v {
+	case "light", "dark":
+		return v
+	default:
+		return ""
+	}
+}
+
+func (a *app) themeIsDark(v string) bool {
+	switch normalizeTheme(v) {
+	case "dark":
+		return true
+	case "light":
+		return false
+	default:
+		if a.win == nil {
+			return false
+		}
+		return mygo.Theme.IsDark()
+	}
+}
+
+func (a *app) setTheme(v string) {
+	a.themeFx.reset()
+	a.theme = normalizeTheme(v)
+	a.applyThemeSource()
+}
+
 const (
 	themeRevealDuration = 480 * time.Millisecond
 	themeRevealFeather  = 20.0
@@ -222,7 +251,7 @@ func themeRevealEase(t float32) float32 {
 		return 1
 	}
 	// Smooth out-power curve: combined with circular area (pi*r^2), the
-	// revealed area expands immediately from the button and settles gently.
+	// revealed area expands immediately from the control and settles gently.
 	return float32(1 - math.Pow(float64(1-t), 2.4))
 }
 
@@ -243,20 +272,16 @@ func clampF32(v, lo, hi float32) float32 {
 }
 
 func (a *app) toggleTheme() {
-	a.themeFx.reset()
-	a.theme = onOff(a.isDark(), "light", "dark")
-	a.applyThemeSource()
+	a.setTheme(onOff(a.isDark(), "light", "dark"))
 }
 
-// toggleThemeAt switches between light and dark themes with a circular radial
-// reveal expanding outward from origin (the theme button's center). Falls back
-// to an immediate switch when ReducedMotion is requested.
-func (a *app) toggleThemeAt(c *ui.Context, origin ui.Point) {
-	next := onOff(a.isDark(), "light", "dark")
-	if c == nil || c.Preferences().ReduceMotion {
-		a.themeFx.reset()
-		a.theme = next
-		a.applyThemeSource()
+// setThemeAt changes the appearance to v ("", "light", or "dark"), running a
+// circular radial reveal outward from origin whenever the effective light/dark
+// appearance flips and ReducedMotion is not requested.
+func (a *app) setThemeAt(c *ui.Context, v string, origin ui.Point) {
+	next := normalizeTheme(v)
+	if a.themeIsDark(next) == a.isDark() || c == nil || c.Preferences().ReduceMotion {
+		a.setTheme(next)
 		return
 	}
 	a.themeFx.capturePending = true
@@ -265,6 +290,13 @@ func (a *app) toggleThemeAt(c *ui.Context, origin ui.Point) {
 	a.themeFx.pendingOrigin = origin
 	a.themeFx.nextSnap = nil
 	c.AnimationFrame()
+}
+
+// toggleThemeAt switches between light and dark themes with a circular radial
+// reveal expanding outward from origin. Falls back to an immediate switch when
+// ReducedMotion is requested.
+func (a *app) toggleThemeAt(c *ui.Context, origin ui.Point) {
+	a.setThemeAt(c, onOff(a.isDark(), "light", "dark"), origin)
 }
 
 // advanceThemeTransition commits a pending theme change on the frame right
@@ -302,7 +334,7 @@ func (a *app) finishThemeTransitionForTray() {
 
 // themeTransitionOverlay paints the frozen previous theme over the live new
 // theme and wipes it away with a soft-edged circular mask expanding from the
-// theme toggle button.
+// trigger origin.
 func (a *app) themeTransitionOverlay(c *ui.Context) {
 	fx := &a.themeFx
 	if !fx.revealing || fx.snap == nil {
