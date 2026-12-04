@@ -969,7 +969,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			route.plan.serve(reqCtx, w, r)
 			return
 		}
-		if len(route.headData) > 0 && route.headTotal > 0 && (route.mp4 == nil || !route.mp4.failed.Load()) {
+		if len(route.headData) > 0 && route.headTotal > 0 && (route.mp4 == nil || !route.mp4.bypassHeadCache.Load()) {
 			if p.serveCachedHead(w, r, route) {
 				return
 			}

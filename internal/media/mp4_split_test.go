@@ -230,6 +230,504 @@ func TestMP4SplitLargeFileHoldsAWindow(t *testing.T) {
 	}
 }
 
+func TestMP4SplitRetriesTransientRangeErrors(t *testing.T) {
+	oldBackoff := mp4SplitRetryBackoff
+	mp4SplitRetryBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { mp4SplitRetryBackoff = oldBackoff })
+
+	data, _ := mp4SplitFixture("mp4a", false, mp4SplitBlock+vodHeadCacheSize)
+	const partialBytes = 128 << 10
+	var attempts atomic.Int32
+	var thirdStart atomic.Int64
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-" {
+			http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+			return
+		}
+		var from, to int64
+		fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &from, &to)
+		switch attempts.Add(1) {
+		case 1:
+			http.Error(w, "edge busy", http.StatusServiceUnavailable)
+		case 2:
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, len(data)))
+			w.Header().Set("Content-Length", fmt.Sprint(to-from+1))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(data[from : from+partialBytes])
+			w.(http.Flusher).Flush()
+			// Abruptly close the connection mid-block to simulate a CDN reset.
+			if hj, ok := w.(http.Hijacker); ok {
+				if conn, _, err := hj.Hijack(); err == nil {
+					conn.Close()
+				}
+			}
+		default:
+			thirdStart.Store(from)
+			http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+		}
+	}))
+	t.Cleanup(cdn.Close)
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.dropHeadRest()
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+
+	headLen := len(route.headData)
+	wantEnd := headLen + mp4SplitBlock - 1
+	got := readMP4ProxyRange(t, base+mp4SplitVideo, headLen, wantEnd)
+	if !bytes.Equal(got, data[headLen:wantEnd+1]) {
+		t.Fatal("retried block returned corrupted bytes")
+	}
+	if route.mp4.failed.Load() || route.mp4.bypassHeadCache.Load() {
+		t.Fatalf("unexpected failure flags: failed=%v bypassHeadCache=%v", route.mp4.failed.Load(), route.mp4.bypassHeadCache.Load())
+	}
+	if got := attempts.Load(); got != 3 {
+		t.Fatalf("got %d upstream range attempts, want 3", got)
+	}
+	if got := thirdStart.Load(); got <= int64(headLen) || got > int64(headLen+partialBytes) {
+		t.Fatalf("third attempt resumed at %d, want in (%d, %d]", got, headLen, headLen+partialBytes)
+	}
+}
+
+func TestMP4SplitTransientFailureKeepsHeadCacheOnFallback(t *testing.T) {
+	oldBackoff := mp4SplitRetryBackoff
+	mp4SplitRetryBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { mp4SplitRetryBackoff = oldBackoff })
+
+	data, _ := mp4SplitFixture("mp4a", false, 2*(mp4SplitBlock+vodHeadCacheSize))
+	var tailHits, headHits atomic.Int32
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-" {
+			headHits.Add(1)
+			http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+			return
+		}
+		tailHits.Add(1)
+		http.Error(w, "upstream unavailable", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(cdn.Close)
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.dropHeadRest()
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+
+	resp, err := http.Get(base + mp4SplitVideo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if !route.mp4.failed.Load() {
+		t.Fatal("expected mp4Split to fail after exhausting retries")
+	}
+	if route.mp4.bypassHeadCache.Load() {
+		t.Fatal("transient 503 must not set bypassHeadCache")
+	}
+	if got := tailHits.Load(); got != mp4SplitFetchAttempts {
+		t.Fatalf("got %d retry attempts, want %d", got, mp4SplitFetchAttempts)
+	}
+
+	// Fallback stream.mp4 should still serve the cached moov head from RAM.
+	beforeHeadHits := headHits.Load()
+	beforeTailHits := tailHits.Load()
+	got := readMP4ProxyRange(t, proxyURL, 0, 1023)
+	if !bytes.Equal(got, data[:1024]) {
+		t.Fatal("fallback stream.mp4 head bytes mismatch")
+	}
+	if headHits.Load() != beforeHeadHits || tailHits.Load() != beforeTailHits {
+		t.Fatal("fallback stream.mp4 re-fetched cached head from upstream")
+	}
+}
+
+func TestMP4SplitProtectsAudioWindowFromVideoLookahead(t *testing.T) {
+	blocksTotal := mp4SplitKeep + 4
+	data, _ := mp4SplitFixture("mp4a", false, blocksTotal*mp4SplitBlock+vodHeadCacheSize)
+	var fetches atomic.Int32
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") != "bytes=0-" {
+			fetches.Add(1)
+		}
+		http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(cdn.Close)
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.dropHeadRest()
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+	headLen := len(route.headData)
+
+	// Audio starts at block 0, while video buffers far ahead past mp4SplitKeep.
+	_ = readMP4ProxyRange(t, base+mp4SplitAudio, headLen, headLen+63)
+	for b := 0; b < blocksTotal; b++ {
+		at := headLen + b*mp4SplitBlock
+		_ = readMP4ProxyRange(t, base+mp4SplitVideo, at, at+63)
+	}
+
+	route.mp4.mu.Lock()
+	held := len(route.mp4.blocks)
+	_, hasB0 := route.mp4.blocks[0]
+	_, hasB1 := route.mp4.blocks[1]
+	_, hasB2 := route.mp4.blocks[2]
+	route.mp4.mu.Unlock()
+	if held > mp4SplitKeep {
+		t.Fatalf("holding %d blocks, want at most %d", held, mp4SplitKeep)
+	}
+	if !hasB0 || !hasB1 || !hasB2 {
+		t.Fatalf("audio window evicted by video lookahead: b0=%v b1=%v b2=%v", hasB0, hasB1, hasB2)
+	}
+
+	// Reading audio blocks 1 and 2 should hit RAM without any extra upstream fetch.
+	before := fetches.Load()
+	for _, b := range []int{1, 2} {
+		at := headLen + b*mp4SplitBlock
+		got := readMP4ProxyRange(t, base+mp4SplitAudio, at, at+63)
+		if !bytes.Equal(got, data[at:at+64]) {
+			t.Fatalf("audio block %d bytes mismatch", b)
+		}
+	}
+	if fetches.Load() != before {
+		t.Fatalf("audio window read made %d extra upstream fetches, want 0", fetches.Load()-before)
+	}
+}
+
+func TestMP4SplitStopReleasesBlocksAndRestoresProxy(t *testing.T) {
+	data, _ := mp4SplitFixture("mp4a", false, 2*(mp4SplitBlock+vodHeadCacheSize))
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(cdn.Close)
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.dropHeadRest()
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+
+	headLen := len(route.headData)
+	_ = readMP4ProxyRange(t, base+mp4SplitVideo, headLen, headLen+63)
+
+	route.mp4.stop()
+	route.mp4.mu.Lock()
+	held := len(route.mp4.blocks)
+	route.mp4.mu.Unlock()
+	if held != 0 {
+		t.Fatalf("stop left %d blocks cached, want 0", held)
+	}
+
+	resp, err := http.Get(base + mp4SplitVideo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("stopped split video status = %d, want 502", resp.StatusCode)
+	}
+
+	if got := get(t, proxyURL); !bytes.Equal(got, data) {
+		t.Fatal("stream.mp4 did not fall back to standard proxy after stop")
+	}
+}
+
+func TestValidMP4BlockRange(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		cr        string
+		wantStart int64
+		wantEnd   int64
+		wantTotal int64
+		ok        bool
+	}{
+		{"exact", "bytes 100-199/500", 100, 199, 500, true},
+		{"superset end", "bytes 100-499/500", 100, 199, 500, true},
+		{"wildcard total", "bytes 100-199/*", 100, 199, 500, true},
+		{"short end", "bytes 100-150/500", 100, 199, 500, false},
+		{"wrong start", "bytes 101-199/500", 100, 199, 500, false},
+		{"wrong total", "bytes 100-199/600", 100, 199, 500, false},
+		{"malformed", "items 100-199/500", 100, 199, 500, false},
+		{"empty", "", 100, 199, 500, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := validMP4BlockRange(tc.cr, tc.wantStart, tc.wantEnd, tc.wantTotal); got != tc.ok {
+				t.Fatalf("validMP4BlockRange(%q, %d, %d, %d) = %v, want %v", tc.cr, tc.wantStart, tc.wantEnd, tc.wantTotal, got, tc.ok)
+			}
+		})
+	}
+}
+
+func TestMP4SplitErrorClassification(t *testing.T) {
+	oldBackoff := mp4SplitRetryBackoff
+	mp4SplitRetryBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() { mp4SplitRetryBackoff = oldBackoff })
+
+	data, _ := mp4SplitFixture("mp4a", false, 2*(mp4SplitBlock+vodHeadCacheSize))
+
+	cases := []struct {
+		name            string
+		headETag        string
+		respond         func(w http.ResponseWriter, r *http.Request)
+		wantFail        bool
+		wantBypassCache bool
+		wantAttempts    int32
+	}{
+		{
+			name:     "strong ETag mismatch fails without retry",
+			headETag: `"v1"`,
+			respond: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("ETag", `"v2"`)
+				http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+			},
+			wantFail:        true,
+			wantBypassCache: true,
+			wantAttempts:    1,
+		},
+		{
+			name:     "weak ETag difference is tolerated",
+			headETag: `"v1"`,
+			respond: func(w http.ResponseWriter, r *http.Request) {
+				var from, to int64
+				fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &from, &to)
+				w.Header().Set("ETag", `W/"edge-node-2"`)
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, len(data)))
+				w.Header().Set("Content-Length", fmt.Sprint(to-from+1))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(data[from : to+1])
+			},
+			wantFail:        false,
+			wantBypassCache: false,
+			wantAttempts:    1,
+		},
+		{
+			name: "HTTP 403 fails without retry and bypasses head cache",
+			respond: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "expired", http.StatusForbidden)
+			},
+			wantFail:        true,
+			wantBypassCache: true,
+			wantAttempts:    1,
+		},
+		{
+			name: "HTTP 416 fails without retry and bypasses head cache",
+			respond: func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "range not satisfiable", http.StatusRequestedRangeNotSatisfiable)
+			},
+			wantFail:        true,
+			wantBypassCache: true,
+			wantAttempts:    1,
+		},
+		{
+			name: "Content-Encoding fails without retry and bypasses head cache",
+			respond: func(w http.ResponseWriter, r *http.Request) {
+				var from, to int64
+				fmt.Sscanf(r.Header.Get("Range"), "bytes=%d-%d", &from, &to)
+				w.Header().Set("Content-Encoding", "gzip")
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", from, to, len(data)))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(data[from : to+1])
+			},
+			wantFail:        true,
+			wantBypassCache: true,
+			wantAttempts:    1,
+		},
+		{
+			name: "mismatched Content-Range fails without retry and bypasses head cache",
+			respond: func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-10/%d", len(data)+100))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(data[:11])
+			},
+			wantFail:        true,
+			wantBypassCache: true,
+			wantAttempts:    1,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var tailAttempts atomic.Int32
+			cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Range") == "bytes=0-" {
+					if tc.headETag != "" {
+						w.Header().Set("ETag", tc.headETag)
+					}
+					http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+					return
+				}
+				tailAttempts.Add(1)
+				tc.respond(w, r)
+			}))
+			t.Cleanup(cdn.Close)
+
+			proxyURL, route := openMP4SplitTestRoute(t, cdn)
+			route.dropHeadRest()
+			route.mp4.active.Store(true)
+			base := strings.TrimSuffix(proxyURL, "stream.mp4")
+
+			headLen := len(route.headData)
+			req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, base+mp4SplitVideo, nil)
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", headLen, headLen+63))
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+
+			if got := route.mp4.failed.Load(); got != tc.wantFail {
+				t.Fatalf("failed = %v, want %v", got, tc.wantFail)
+			}
+			if got := route.mp4.bypassHeadCache.Load(); got != tc.wantBypassCache {
+				t.Fatalf("bypassHeadCache = %v, want %v", got, tc.wantBypassCache)
+			}
+			if got := tailAttempts.Load(); got != tc.wantAttempts {
+				t.Fatalf("tail attempts = %d, want %d", got, tc.wantAttempts)
+			}
+		})
+	}
+}
+
+func TestMP4SplitCancelDuringBackoffDoesNotMarkFailed(t *testing.T) {
+	oldBackoff := mp4SplitRetryBackoff
+	mp4SplitRetryBackoff = []time.Duration{5 * time.Second, 5 * time.Second}
+	t.Cleanup(func() { mp4SplitRetryBackoff = oldBackoff })
+
+	data, _ := mp4SplitFixture("mp4a", false, 2*(mp4SplitBlock+vodHeadCacheSize))
+	firstHit := make(chan struct{}, 1)
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-" {
+			http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+			return
+		}
+		select {
+		case firstHit <- struct{}{}:
+		default:
+		}
+		http.Error(w, "busy", http.StatusServiceUnavailable)
+	}))
+	t.Cleanup(cdn.Close)
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.dropHeadRest()
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		headLen := len(route.headData)
+		req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, base+mp4SplitVideo, nil)
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", headLen, headLen+63))
+		if resp, err := http.DefaultClient.Do(req); err == nil {
+			_, _ = io.ReadAll(resp.Body)
+			resp.Body.Close()
+		}
+	}()
+
+	<-firstHit
+	// Give fetchBlock a moment to enter retry backoff, then cancel via stop().
+	time.Sleep(20 * time.Millisecond)
+	route.mp4.stop()
+	<-done
+
+	if route.mp4.failed.Load() {
+		t.Fatal("canceling during backoff must not mark split as failed")
+	}
+}
+
+func TestMP4SplitBlockTimeoutCapsRetryLoop(t *testing.T) {
+	oldTimeout := mp4SplitBlockTimeout
+	oldBackoff := mp4SplitRetryBackoff
+	mp4SplitBlockTimeout = 60 * time.Millisecond
+	mp4SplitRetryBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() {
+		mp4SplitBlockTimeout = oldTimeout
+		mp4SplitRetryBackoff = oldBackoff
+	})
+
+	data, _ := mp4SplitFixture("mp4a", false, 2*(mp4SplitBlock+vodHeadCacheSize))
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-" {
+			http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+			return
+		}
+		<-r.Context().Done()
+	}))
+	t.Cleanup(cdn.Close)
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.dropHeadRest()
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+
+	start := time.Now()
+	headLen := len(route.headData)
+	req, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, base+mp4SplitVideo, nil)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", headLen, headLen+63))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+
+	if took := time.Since(start); took > 2*time.Second {
+		t.Fatalf("blocked fetch took %v, want bounded by mp4SplitBlockTimeout", took)
+	}
+	if !route.mp4.failed.Load() {
+		t.Fatal("expected mp4Split to fail after block timeout")
+	}
+}
+
+func TestMP4SplitStalledHeadRestFallsBackToRange(t *testing.T) {
+	oldTimeout := mp4SplitBlockTimeout
+	oldBackoff := mp4SplitRetryBackoff
+	mp4SplitBlockTimeout = 80 * time.Millisecond
+	mp4SplitRetryBackoff = []time.Duration{time.Millisecond, time.Millisecond}
+	t.Cleanup(func() {
+		mp4SplitBlockTimeout = oldTimeout
+		mp4SplitRetryBackoff = oldBackoff
+	})
+
+	data, _ := mp4SplitFixture("mp4a", false, mp4SplitBlock+vodHeadCacheSize)
+	var rangeHits atomic.Int32
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Range") == "bytes=0-" {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes 0-%d/%d", len(data)-1, len(data)))
+			w.Header().Set("Content-Length", fmt.Sprint(len(data)))
+			w.WriteHeader(http.StatusPartialContent)
+			_, _ = w.Write(data[:vodHeadCacheSize+(32<<10)])
+			w.(http.Flusher).Flush()
+			// Stall preflight body past blockTimeout so fetchBlock must abort rest and resume via Range.
+			<-r.Context().Done()
+			return
+		}
+		rangeHits.Add(1)
+		http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(cdn.Close)
+
+	proxyURL, route := openMP4SplitTestRoute(t, cdn)
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+
+	headLen := len(route.headData)
+	wantEnd := headLen + mp4SplitBlock - 1
+	got := readMP4ProxyRange(t, base+mp4SplitVideo, headLen, wantEnd)
+	if !bytes.Equal(got, data[headLen:wantEnd+1]) {
+		t.Fatal("block resumed after stalled headRest returned wrong bytes")
+	}
+	if route.mp4.failed.Load() {
+		t.Fatal("stalled headRest should resume cleanly via Range without failing split")
+	}
+	if rangeHits.Load() < 1 {
+		t.Fatal("expected fallback Range request after headRest timed out")
+	}
+}
+
 func openMP4SplitTestRoute(t *testing.T, cdn *httptest.Server) (string, *proxyRoute) {
 	t.Helper()
 	old := splitAudioSupported

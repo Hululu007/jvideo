@@ -581,7 +581,10 @@ func (l *Live) WaitReady() (int, int, error) {
 
 // Player returns nil on macOS, where Live presents through AVPlayerLayer or
 // AVPlayerItemVideoOutput rather than mygo/ui/video.
-func (l *Live) Player() *ui.VideoPlayer { return nil }
+func (l *Live) Player() *ui.VideoPlayer        { return nil }
+func (l *Live) StandbyPlayer() *ui.VideoPlayer { return nil }
+func (l *Live) Restoring() bool                { return false }
+func (l *Live) RestoreErr() error              { return nil }
 func (l *Live) Sync() {
 	l.mu.Lock()
 	need := !l.closed && l.normEnabled && ((!l.tapDone && !l.hls) || (l.tap != nil && l.tap.active.Load() != l.tapApplied))

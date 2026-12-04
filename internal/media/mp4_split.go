@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -16,11 +17,20 @@ import (
 )
 
 const (
-	mp4SplitVideo   = "video-only.mp4"
-	mp4SplitAudio   = "audio-source.mp4"
-	mp4SplitBlock   = 2 << 20
-	mp4SplitKeep    = 8 // blocks held, 16 MiB, so a file of any size splits (#78)
-	mp4SplitMaxHead = 2 << 20
+	mp4SplitVideo         = "video-only.mp4"
+	mp4SplitAudio         = "audio-source.mp4"
+	mp4SplitBlock         = 2 << 20
+	mp4SplitKeep          = 12 // blocks held, 24 MiB, so long 1080P lookahead stays shared (#78)
+	mp4SplitMaxHead       = 2 << 20
+	mp4SplitFetchAttempts = 3
+)
+
+var (
+	mp4SplitRetryBackoff = []time.Duration{
+		200 * time.Millisecond,
+		600 * time.Millisecond,
+	}
+	mp4SplitBlockTimeout = 25 * time.Second
 )
 
 // mp4Split holds one copy of the compressed bytes for both Media Foundation
@@ -28,15 +38,20 @@ const (
 // Only touched blocks are fetched; the least recently read go past
 // mp4SplitKeep, and a reader that comes back to one fetches it again.
 type mp4Split struct {
-	route     *proxyRoute
-	videoHead []byte
-	playCtx   context.Context
-	stopSplit context.CancelFunc
-	active    atomic.Bool
-	failed    atomic.Bool
-	mu        sync.Mutex
-	blocks    map[int64]*mp4Block
-	recent    []int64 // the indexes in blocks, least recently read first
+	route           *proxyRoute
+	videoHead       []byte
+	playCtx         context.Context
+	stopSplit       context.CancelFunc
+	retryBackoff    []time.Duration
+	blockTimeout    time.Duration
+	active          atomic.Bool
+	failed          atomic.Bool
+	bypassHeadCache atomic.Bool
+	mu              sync.Mutex
+	blocks          map[int64]*mp4Block
+	recent          []int64 // the indexes in blocks, least recently read first
+	audioBlock      int64   // last block index requested by mp4SplitAudio, -1 if none
+	videoBlock      int64   // last block index requested by mp4SplitVideo, -1 if none
 }
 
 type mp4Block struct {
@@ -94,7 +109,25 @@ func newMP4Split(r *proxyRoute) *mp4Split {
 	videoHead := bytes.Clone(r.headData)
 	copy(videoHead[patch.offset:], patch.data)
 	ctx, cancel := context.WithCancel(r.ctx)
-	return &mp4Split{route: r, videoHead: videoHead, playCtx: ctx, stopSplit: cancel, blocks: map[int64]*mp4Block{}}
+	return &mp4Split{
+		route:        r,
+		videoHead:    videoHead,
+		playCtx:      ctx,
+		stopSplit:    cancel,
+		retryBackoff: slices.Clone(mp4SplitRetryBackoff),
+		blockTimeout: mp4SplitBlockTimeout,
+		blocks:       map[int64]*mp4Block{},
+		audioBlock:   -1,
+		videoBlock:   -1,
+	}
+}
+
+func (s *mp4Split) stop() {
+	s.stopSplit()
+	s.mu.Lock()
+	clear(s.blocks)
+	s.recent = nil
+	s.mu.Unlock()
 }
 
 // Only fast-start, non-fragmented files with one video and one AAC track
@@ -253,7 +286,7 @@ func (s *mp4Split) serve(w http.ResponseWriter, r *http.Request, leaf string) bo
 		head = s.videoHead
 	case mp4SplitAudio:
 	case "stream.mp4":
-		if s.failed.Load() {
+		if s.failed.Load() || s.playCtx.Err() != nil {
 			return false // restore the unmodified proxy's recovery path
 		}
 	default:
@@ -303,7 +336,7 @@ func (s *mp4Split) serve(w http.ResponseWriter, r *http.Request, leaf string) bo
 	for start <= end && ctx.Err() == nil {
 		index := (start - headLen) / mp4SplitBlock
 		from := headLen + index*mp4SplitBlock
-		block := s.block(index, from, min(from+mp4SplitBlock, total)-1)
+		block := s.block(leaf, index, from, min(from+mp4SplitBlock, total)-1)
 		if block == nil {
 			break
 		}
@@ -320,10 +353,16 @@ func (s *mp4Split) serve(w http.ResponseWriter, r *http.Request, leaf string) bo
 	return true
 }
 
-func (s *mp4Split) block(index, from, end int64) *mp4Block {
+func (s *mp4Split) block(leaf string, index, from, end int64) *mp4Block {
 	s.mu.Lock()
+	switch leaf {
+	case mp4SplitAudio:
+		s.audioBlock = index
+	case mp4SplitVideo:
+		s.videoBlock = index
+	}
 	block := s.blocks[index]
-	if block == nil && !s.failed.Load() {
+	if block == nil && !s.failed.Load() && s.playCtx.Err() == nil {
 		block = &mp4Block{data: make([]byte, end-from+1), changed: make(chan struct{})}
 		s.blocks[index] = block
 		go s.fetchBlock(block, from, end)
@@ -331,13 +370,50 @@ func (s *mp4Split) block(index, from, end int64) *mp4Block {
 	if block != nil {
 		s.recent = append(slices.DeleteFunc(s.recent, func(i int64) bool { return i == index }), index)
 		if len(s.recent) > mp4SplitKeep {
-			delete(s.blocks, s.recent[0])
-			s.recent = s.recent[1:]
+			evict := s.pickEvictLocked(index)
+			delete(s.blocks, s.recent[evict])
+			s.recent = append(s.recent[:evict], s.recent[evict+1:]...)
 		}
 	}
 	s.mu.Unlock()
 	return block
 }
+
+// pickEvictLocked chooses which entry in s.recent to drop when over mp4SplitKeep.
+// It prefers blocks already passed by both readers, and avoids evicting the
+// slower audio reader's active window while video buffers ahead.
+func (s *mp4Split) pickEvictLocked(current int64) int {
+	if s.audioBlock >= 0 && s.videoBlock >= 0 {
+		behind := min(s.audioBlock, s.videoBlock)
+		for i, idx := range s.recent {
+			if idx != current && idx < behind {
+				return i
+			}
+		}
+	}
+	if s.audioBlock >= 0 {
+		for i, idx := range s.recent {
+			if idx != current && (idx < s.audioBlock || idx > s.audioBlock+2) {
+				return i
+			}
+		}
+	}
+	for i, idx := range s.recent {
+		if idx != current {
+			return i
+		}
+	}
+	return 0
+}
+
+type mp4RangeError struct {
+	err             error
+	retryable       bool
+	bypassHeadCache bool
+}
+
+func (e *mp4RangeError) Error() string { return e.err.Error() }
+func (e *mp4RangeError) Unwrap() error { return e.err }
 
 func (s *mp4Split) fetchBlock(block *mp4Block, from, end int64) {
 	defer func() {
@@ -349,32 +425,71 @@ func (s *mp4Split) fetchBlock(block *mp4Block, from, end int64) {
 	offset := 0
 	if from == int64(len(s.route.headData)) {
 		if rest := s.route.takeHeadRest(); rest != nil {
-			timer := time.AfterFunc(15*time.Second, func() { rest.Close() })
+			restCtx, restCancel := context.WithTimeout(s.playCtx, s.blockTimeout)
+			stop := context.AfterFunc(restCtx, func() { rest.Close() })
 			offset, _ = block.fill(rest, 0)
-			timer.Stop()
+			stop()
+			restCancel()
 			rest.Close()
 			if offset == len(block.data) {
 				return
 			}
 		}
 	}
-	ctx, cancel := context.WithTimeout(s.route.ctx, 15*time.Second)
-	defer cancel()
-	body, err := s.route.openMP4Range(ctx, from+int64(offset), end)
-	if err == nil {
-		_, err = block.fill(body, offset)
+	blockCtx, blockCancel := context.WithTimeout(s.playCtx, s.blockTimeout)
+	defer blockCancel()
+	var lastErr error
+	for attempt := 0; attempt < mp4SplitFetchAttempts; attempt++ {
+		if blockCtx.Err() != nil {
+			lastErr = blockCtx.Err()
+			break
+		}
+		if attempt > 0 && len(s.retryBackoff) > 0 {
+			backoff := s.retryBackoff[min(attempt-1, len(s.retryBackoff)-1)]
+			if backoff > 0 {
+				t := time.NewTimer(backoff)
+				select {
+				case <-t.C:
+				case <-blockCtx.Done():
+					t.Stop()
+					lastErr = blockCtx.Err()
+					goto done
+				}
+			}
+		}
+		body, err := s.route.openMP4Range(blockCtx, from+int64(offset), end)
+		if err != nil {
+			lastErr = err
+			var re *mp4RangeError
+			if errors.As(err, &re) {
+				if re.bypassHeadCache {
+					s.bypassHeadCache.Store(true)
+				}
+				if !re.retryable {
+					break
+				}
+			}
+			continue
+		}
+		offset, err = block.fill(body, offset)
 		body.Close()
+		if err == nil {
+			return
+		}
+		lastErr = err
 	}
-	if err != nil {
-		s.failed.Store(true)
-		VideoDiagf("split MP4 range: %v", err)
+done:
+	if s.playCtx.Err() != nil {
+		return
 	}
+	s.failed.Store(true)
+	VideoDiagf("split MP4 range: %v", lastErr)
 }
 
 func (r *proxyRoute) openMP4Range(ctx context.Context, from, end int64) (io.ReadCloser, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.source, nil)
 	if err != nil {
-		return nil, err
+		return nil, &mp4RangeError{err: err}
 	}
 	for k, v := range r.headers {
 		req.Header.Set(k, v)
@@ -386,12 +501,51 @@ func (r *proxyRoute) openMP4Range(ctx context.Context, from, end int64) (io.Read
 	}
 	resp, err := fetch(r.client, req)
 	if err != nil {
-		return nil, err
+		return nil, &mp4RangeError{err: err, retryable: ctx.Err() == nil}
 	}
-	want := fmt.Sprintf("bytes %d-%d/%d", from, end, r.headTotal)
-	if resp.StatusCode != http.StatusPartialContent || resp.Header.Get("Content-Range") != want || resp.Header.Get("Content-Encoding") != "" {
+	if resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500 {
 		resp.Body.Close()
-		return nil, fmt.Errorf("media: expected %s, got HTTP %d %q", want, resp.StatusCode, resp.Header.Get("Content-Range"))
+		return nil, &mp4RangeError{
+			err:       fmt.Errorf("media: transient HTTP %d for bytes %d-%d", resp.StatusCode, from, end),
+			retryable: true,
+		}
+	}
+	if resp.StatusCode == http.StatusOK {
+		resp.Body.Close()
+		return nil, &mp4RangeError{
+			err:             fmt.Errorf("media: expected bytes %d-%d/%d, got HTTP 200", from, end, r.headTotal),
+			bypassHeadCache: true,
+		}
+	}
+	if respETag := resp.Header.Get("ETag"); r.headETag != "" && respETag != "" &&
+		!strings.HasPrefix(r.headETag, "W/") && !strings.HasPrefix(respETag, "W/") &&
+		respETag != r.headETag {
+		resp.Body.Close()
+		return nil, &mp4RangeError{
+			err:             fmt.Errorf("media: source ETag changed from %q to %q", r.headETag, respETag),
+			bypassHeadCache: true,
+		}
+	}
+	cr := resp.Header.Get("Content-Range")
+	if resp.StatusCode != http.StatusPartialContent || resp.Header.Get("Content-Encoding") != "" || !validMP4BlockRange(cr, from, end, r.headTotal) {
+		resp.Body.Close()
+		return nil, &mp4RangeError{
+			err:             fmt.Errorf("media: expected bytes %d-%d/%d, got HTTP %d %q", from, end, r.headTotal, resp.StatusCode, cr),
+			bypassHeadCache: true,
+		}
 	}
 	return resp.Body, nil
+}
+
+// validMP4BlockRange checks that a 206 Content-Range starts at wantStart, covers
+// at least through wantEnd, and matches wantTotal when the total is present.
+func validMP4BlockRange(cr string, wantStart, wantEnd, wantTotal int64) bool {
+	if !validTailContentRange(cr, wantStart, wantTotal) {
+		return false
+	}
+	spec := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(cr), "bytes "))
+	rangePart, _, _ := strings.Cut(spec, "/")
+	_, endStr, _ := strings.Cut(rangePart, "-")
+	last, err := strconv.ParseInt(strings.TrimSpace(endStr), 10, 64)
+	return err == nil && last >= wantEnd
 }

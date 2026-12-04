@@ -1094,6 +1094,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if !a.switchStream(s) {
 			a.playbackStatus(c, s)
 		}
+		if s.live != nil && s.live.Restoring() && !a.paused && !a.listen && !a.pipOn {
+			seekSpinner(c, "dy-restore-wait")
+		}
 		albumNavHovered := false
 		if s.v.IsAlbum() && !a.listen && !a.pipOn {
 			albumNavHovered = a.albumNav(c, s, bounds.H, alpha, wantControls)

@@ -93,6 +93,14 @@ func (p *streamPlayer) Err() error {
 		return p.err
 	}
 	if p.engine != nil {
+		if p.live != nil {
+			if p.live.Restoring() {
+				return nil
+			}
+			if err := p.live.RestoreErr(); err != nil {
+				return err
+			}
+		}
 		return p.engine.Err()
 	}
 	return nil
@@ -281,6 +289,12 @@ func video(c *ui.Context, p videoPlayer) ui.Element {
 		if s.engine != nil {
 			s.syncEngine()
 			element := ui.Video(c, s.engine)
+			if standby := s.live.StandbyPlayer(); standby != nil {
+				ui.Video(c.Key("mp4-restore-standby"), standby).Absolute().Size(1, 1).Opacity(0).PassThrough()
+				c.After(100 * time.Millisecond)
+			} else if s.live.Restoring() {
+				c.After(30 * time.Millisecond)
+			}
 			s.watch(c.Now(), c.Preferences().ReduceMotion)
 			if s.room && !s.paused {
 				c.After(500 * time.Millisecond) // MF can stop waking the window on a stall.
