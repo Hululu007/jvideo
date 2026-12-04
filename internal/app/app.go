@@ -3309,6 +3309,10 @@ func Run() error {
 			BackgroundColor:      onOff(a.theme == "dark" || a.theme == "" && mygo.Theme.IsDark(), darkPal.bgHex, lightPal.bgHex),
 			Content:              ui.View(a.view),
 		})
+		// loadSettings ran before the window, when applyThemeSource could not
+		// reach the native parts: without this, Windows' caption buttons are
+		// drawn for the system's appearance, black on a dark page (#57, #59).
+		a.applyThemeSource()
 		stopReleases := a.hgWatchReleases()
 		if os.Getenv("DY_LIVE_WRITE") == "" {
 			_ = a.syncBossKey()
