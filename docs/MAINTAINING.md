@@ -1,0 +1,102 @@
+# Jvideo 维护手册
+
+Jvideo 由本仓库独立维护。它在 2026-12-03 从 [margbug01/MyDouyin](https://github.com/margbug01/MyDouyin)
+（上游提交 `fe89f6b`，约 0.2.67）整包拷出，两边**没有共同的 git 历史**。上游仍然非常活跃，
+抖音、红果、B 站的接口变化通常会先在上游修好，所以上游是我们的**情报源**：看它改了什么，按需移植过来。
+
+## 代码地图
+
+| 目录 | 内容 | 和上游的关系 |
+| --- | --- | --- |
+| `internal/sign` | 抖音 `a_bogus` 签名 | 与上游保持一致，最值得跟 |
+| `internal/dy` / `internal/hg` / `internal/bili` | 抖音 / 红果 / B 站接口客户端 | 尽量保持上游的文件和函数结构，方便移植 |
+| `internal/media` | 播放引擎（DASH/HLS 混流、解密、本地代理） | 只跟和这三个平台有关的修复，YouTube 相关的跳过 |
+| `internal/netease` | 网易云音乐 | Jvideo 独有，上游没有 |
+| `internal/app` | 界面与交互 | 已与上游大幅分化，只挑修复移植 |
+| `internal/installer`、`cmd/jvideo-setup` | Windows 安装器 | Jvideo 独有 |
+
+## 上游雷达
+
+`.github/workflows/upstream-radar.yml` 每 30 分钟运行 `scripts/upstream_radar.py`，结果写进标签为
+`upstream-radar` 的常驻 Issue。有新内容时会在 Issue 下发一条评论，GitHub 会推送通知。
+
+| 分组 | 含义 | 建议 |
+| --- | --- | --- |
+| 🚨 P0 | 碰到签名或 `go.mod`，或提交信息里有签名 / 风控 / 拒播 / 失效 / 412 等字样；红果依赖升级 | 当天处理 |
+| 📦 依赖与热配置 | 上游升级了 `mygo`，或红果热配置发布新 revision | 跑 `scripts/sync-dep.sh`，或检查默认值 |
+| 🔧 P1 | 与 Jvideo 相关的 bug 修复 | 每天或每几天批量同步 |
+| ✨ P2 | 新功能、性能优化 | 按需挑选 |
+| 👀 Issue 预警 | 上游有人报"播放失败 / 登录不了"等 | 平台可能改了接口，等上游修复提交出来 |
+
+会被自动过滤掉的：YouTube、TikTok、TV、Android、companion 等 Jvideo 没有的模块，纯文档、测试和发版提交。
+处理完一项就在 Issue 里**勾掉**，下次运行会把它移到底部「已处理」。
+
+雷达的游标（上游已看到哪个提交）保存在 Issue 正文开头的 `radar-state` 注释里。想重新从某个提交开始扫描，
+关掉这个 Issue 再手动运行一次 workflow 即可（会从 `BASELINE_SHA` 重新开始），或者编辑注释里的 `mydouyin_sha`。
+
+可选：在仓库 Secrets 里设置 `T3_RADAR_WEBHOOK`，出现新的 P0 时雷达会把条目 POST 给 T3，触发自动移植。
+
+## 移植一条上游修复
+
+```sh
+# 1. 取上游这个提交的补丁
+gh api repos/margbug01/MyDouyin/commits/<sha> -H 'Accept: application/vnd.github.diff' > "$TMPDIR/up.diff"
+
+# 2. 平台层目录基本同构，先试三方合并直接套用（只取需要的目录）
+git apply -3 --include='internal/hg/*' --include='internal/sign/*' "$TMPDIR/up.diff"
+
+# 3. 套不上的部分对照补丁手工改；internal/app 基本都要手工改
+go vet ./... && go test ./internal/...
+```
+
+一个 PR 可以带多条修复。PR 描述里列出移植了哪些上游提交（带短 SHA），跳过的写明原因，然后在雷达 Issue 里勾掉。
+
+## 依赖 fork
+
+`go.mod` 里两条 `replace` 指向 Jvideo 自己的 fork，**不依赖 margbug01 的任何仓库**：
+
+| 依赖 | Jvideo fork（`jvideo` 分支） | 原作者 | 上游补丁来源 |
+| --- | --- | --- | --- |
+| `github.com/egoist/mygo` | [deepfry666/mygo](https://github.com/deepfry666/mygo) | egoist/mygo（MIT） | margbug01/mygo |
+| `github.com/beilunyang/openhongguo` | [deepfry666/openhongguo](https://github.com/deepfry666/openhongguo) | beilunyang/openhongguo（Apache-2.0） | margbug01/openhongguo `mydouyin` 分支 |
+
+fork 和原作者、margbug01 的仓库在同一个 GitHub fork 网络里，提交可以直接互通：
+
+```sh
+./scripts/sync-dep.sh openhongguo            # 跟到上游 MyDouyin go.mod 里正在用的版本
+./scripts/sync-dep.sh mygo <commit-sha>      # 跟到任意提交（例如原作者 egoist/mygo 的 main）
+./scripts/sync-dep.sh mygo --dry-run         # 只看会发生什么
+```
+
+脚本只调 GitHub API，不 clone：能快进就快进 fork 的 `jvideo` 分支，分叉了就生成合并提交，冲突时会打印手工步骤。
+完成后改好 `go.mod` / `go.sum` 并编译，跑完测试再提交。
+
+## 红果播放热配置
+
+`internal/hg/playback_config.go` 每 6 小时从上游作者的服务器读取一份 Ed25519 签名的播放配置
+（`https://dl.imclawd.tech/mydouyin/hg-playback.json`，控制红果播放走哪些接口路由、版本号和设备标志），
+验签失败或拿不到时用代码里的内置默认值。这是目前唯一还在运行时访问上游设施的地方。
+雷达会在它发布新 revision 时提醒，届时检查内置默认值要不要跟着改。
+
+## 发版
+
+1. 同步三处版本号：`mygo.json`、`CHANGELOG.md`（新增 `## [X.Y.Z]`）、`README.md` 下载链接。`release.yml` 会校验三处一致。
+2. 合并到 `main`，打 tag `vX.Y.Z` 并推送。
+3. GitHub Actions 自动构建 macOS 双架构 DMG 和 Windows 安装包，发 GitHub Release，再通过 SSH 推到国内镜像
+   `download.imfourj.cn`，应用内更新随即可见。
+4. 官网版本信息由 `pages.yml` 自动更新；国内官网用 `./scripts/deploy-website.sh` 发布。
+
+国内镜像依赖仓库 Secrets `JVIDEO_MIRROR_HOST`、`JVIDEO_MIRROR_SSH_KEY`、`JVIDEO_MIRROR_SSH_KNOWN_HOSTS`，
+以及服务器上的 `publish-stable` 命令（**不在本仓库**，换服务器时需要另外备份和迁移）。
+
+## 许可证
+
+Jvideo 以 Apache-2.0 发布。`LICENSE` 里的 `Copyright 2026 margbug01`、`internal/sign` 注明的
+Evil0ctal/Douyin_TikTok_Download_API 出处、两个依赖 fork 里原作者的 LICENSE 都**必须保留**；可以追加自己的版权行。
+
+## 定期事项
+
+- **平台接口坏了**：先看雷达里上游有没有修 → 移植 → 发 `0.x.y` 补丁版。
+- **每月**：清一遍雷达里的 P1/P2；跟一次 `egoist/mygo` 的新版本（可选）。
+- **每年**：续阿里云 VPS 与 `imfourj.cn` 域名，确认 Let's Encrypt 自动续期正常。
+- 仓库连续 60 天没有提交时，GitHub 会自动停用定时 workflow（雷达、官网每日刷新），需要到 Actions 页面重新启用。

@@ -10,3 +10,9 @@
 - 如需清理构建缓存释放磁盘空间，运行 `./scripts/build-release.sh --prune-only --keep 0`。
 - Windows 播放直接使用系统原生 Media Foundation（`mygo/ui/video` + 内存回环代理），无需打包或缓存任何 FFmpeg 可执行文件与 DLL。
 - 测试和一次性验证脚本使用 `t.TempDir()` 或 `$TMPDIR` 并在结束时清理。
+
+## 上游同步
+
+- 上游 `margbug01/MyDouyin` 只是情报源，没有共同 git 历史；同步流程、依赖 fork 与发版步骤见 `docs/MAINTAINING.md`。
+- `mygo` / `openhongguo` 通过 `go.mod` 的 `replace` 指向 `deepfry666/*` 的 `jvideo` 分支，更新一律用 `./scripts/sync-dep.sh`，不要改回 margbug01 的仓库。
+- 移植上游修复时保持 `internal/{sign,dy,hg,bili,media}` 的文件与函数结构接近上游，PR 描述列出移植的上游短 SHA，并在 `upstream-radar` Issue 勾掉对应条目。
