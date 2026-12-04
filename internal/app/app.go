@@ -347,6 +347,7 @@ type app struct {
 	portraitPrevBounds  mygo.Rectangle // main window bounds before entering portrait
 	portraitPrevMax     bool           // whether main window was maximized before entering portrait
 	portraitBounds      mygo.Rectangle // last user-positioned portrait bounds in this session
+	portraitSavedWork   mygo.Rectangle // display work area when portraitBounds was saved
 	portraitRestoring   bool           // waiting for restored bounds after leaving portrait
 	topLeftEnd  float32 // the top bar's left group's right edge, as laid out last (searchField)
 	topRightX   float32 // the top-right buttons' left edge, as laid out last
@@ -1074,18 +1075,24 @@ func (a *app) setPipMode(on, inactive bool) {
 	if a.win == nil { // a test's view
 		return
 	}
-	a.pip = mygo.NewWindow(mygo.WindowOptions{
+	pipWork := workAreaFor(a.win.Bounds())
+	pipRect := pipDefaultRect(pipWork, a.fitZoom())
+	opts := mygo.WindowOptions{
 		Title:           "Jvideo 小窗",
-		Width:           480,
-		Height:          270,
-		MinWidth:        240,
-		MinHeight:       135,
+		Width:           pipRect.Width,
+		Height:          pipRect.Height,
+		MinWidth:        pipMinW,
+		MinHeight:       pipMinH,
 		StateKey:        "pip",
 		Frameless:       true,
 		Hidden:          inactive,
 		BackgroundColor: "#000000",
 		Content:         ui.View(a.pipView),
-	})
+	}
+	if pipWork.Width > 0 && pipWork.Height > 0 {
+		opts.Position = &mygo.Point{X: pipRect.X, Y: pipRect.Y}
+	}
+	a.pip = mygo.NewWindow(opts)
 	a.pip.SetAlwaysOnTop(true)
 	a.pip.SetOpacity(1 - a.seeThrough)
 	if inactive {
