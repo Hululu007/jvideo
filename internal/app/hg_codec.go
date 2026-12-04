@@ -60,7 +60,9 @@ func (a *app) startHEVCInstall(openStoreOnFail bool, onInstalled func()) {
 	a.hevc = hevcFix{state: hevcFixInstalling}
 	install := a.installHEVCExt
 	if install == nil {
-		install = media.InstallHEVC
+		install = func(ctx context.Context, progress func(int)) (bool, error) {
+			return media.InstallHEVC(ctx, false, progress)
+		}
 	}
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 11*time.Minute)

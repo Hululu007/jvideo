@@ -421,7 +421,7 @@ func (windowsPlatform) EnsureResource(ctx context.Context, id string, report fun
 		if media.HasHEVCDecoder() {
 			return true, nil
 		}
-		already, err := media.InstallHEVC(ctx, func(pct int) {
+		already, err := media.InstallHEVC(ctx, false, func(pct int) {
 			if report != nil {
 				report(fmt.Sprintf("正在下载并安装微软免费 HEVC 视频扩展… %d%%", pct))
 			}

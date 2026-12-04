@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 )
 
-func buildDASHMuxedInit(vInit []byte, vMeta *InitTrackMeta, aInit []byte, aMeta *InitTrackMeta, fallbackW, fallbackH int) ([]byte, error) {
+// buildDASHMuxedInit is the init of one fMP4 holding both tracks. A file,
+// unlike a stream, says its duration, when dur is given: Media Foundation
+// reads none from its fragments.
+func buildDASHMuxedInit(vInit []byte, vMeta *InitTrackMeta, aInit []byte, aMeta *InitTrackMeta, fallbackW, fallbackH int, dur time.Duration) ([]byte, error) {
 	if vMeta == nil || vMeta.Timescale == 0 || len(vInit) == 0 {
 		return nil, errors.New("media: missing video init data for muxed fMP4")
 	}
@@ -100,6 +104,11 @@ func buildDASHMuxedInit(vInit []byte, vMeta *InitTrackMeta, aInit []byte, aMeta 
 	mvhd := buildMVHD(vMeta.Timescale, nextTrackID)
 
 	var mvexBody bytes.Buffer
+	if dur > 0 {
+		ticks := uint32(min(dur.Seconds()*float64(vMeta.Timescale), math.MaxUint32))
+		binary.BigEndian.PutUint32(mvhd[24:], ticks) // after mvhd's header, version, creation, modification and timescale
+		mvexBody.Write(buildMP4FullBox("mehd", 0, 0, binary.BigEndian.AppendUint32(nil, ticks)))
+	}
 	mvexBody.Write(buildTREX(1, 0, 0, 0))
 	if hasAudio {
 		mvexBody.Write(buildTREX(2, 0, 0, 0x02000000))

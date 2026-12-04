@@ -44,6 +44,13 @@ func (l *Live) applyVolumeLocked() {
 	l.appliedVol = l.leveler.EffectiveVolume(l.userVol, l.normEnabled)
 	l.lastEffVol.Store(math.Float64bits(l.appliedVol))
 	l.vp.SetVolume(l.appliedVol)
+	if l.split != nil && l.split.p != nil {
+		v := l.appliedVol
+		if l.muted {
+			v = 0
+		}
+		l.split.p.SetVolume(v)
+	}
 	l.syncMeterLocked()
 }
 

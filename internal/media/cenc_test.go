@@ -6,13 +6,16 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -789,6 +792,7 @@ func assertProxyDecryptMatches(t *testing.T, encMP4, wantMP4, key []byte) {
 }
 
 func TestCENCProgressiveVariants(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef")
 	cases := []struct {
 		name string
@@ -808,6 +812,7 @@ func TestCENCProgressiveVariants(t *testing.T) {
 }
 
 func TestCENCFragmentedMP4(t *testing.T) {
+	t.Parallel()
 	key := []byte("fedcba9876543210")
 	cases := []struct {
 		name       string
@@ -865,6 +870,7 @@ func TestCENCFragmentedMP4(t *testing.T) {
 }
 
 func TestCENCValidationErrors(t *testing.T) {
+	t.Parallel()
 	key := []byte("0123456789abcdef")
 
 	// Invalid key lengths must fail immediately.
@@ -919,9 +925,17 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 
 	vOff := mdatDataStart
 	vEntries := make([]sencEntry, vSamples)
+	vps, _ := hex.DecodeString("40010c02ffff016000000300000300000300000300ba00008824416048")
+	at := (32 << 10) - int(vOff) - 10
+	levelByte := at + 4 + bytes.IndexByte(vps, 186)
 	for i := range vSamples {
 		sample := bytes.Repeat([]byte{byte(0x10 + i)}, vSize)
-		clearMdat.Write(sample)
+		// Put a repeated VPS across the proxy's first 32 KiB write boundary.
+		binary.BigEndian.PutUint32(sample, uint32(at-4))
+		binary.BigEndian.PutUint32(sample[at:], uint32(len(vps)))
+		copy(sample[at+4:], vps)
+		next := at + 4 + len(vps)
+		binary.BigEndian.PutUint32(sample[next:], uint32(len(sample)-next-4))
 		var iv [16]byte
 		binary.BigEndian.PutUint64(iv[0:8], uint64(0x11110000+i))
 		vEntries[i] = sencEntry{
@@ -934,6 +948,8 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 		enc := append([]byte(nil), sample...)
 		encryptSampleInPlace(block, enc, vEntries[i])
 		encMdat.Write(enc)
+		sample[levelByte] = 153
+		clearMdat.Write(sample)
 	}
 
 	aOff := mdatDataStart + uint64(clearMdat.Len())
@@ -1005,10 +1021,31 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 		return fb
 	}
 
-	makeVis := func(typ string, extra []byte) []byte {
-		body := make([]byte, 78+len(extra))
-		copy(body[78:], extra)
+	makeVis := func(typ string, extra ...[]byte) []byte {
+		body := make([]byte, 78)
+		binary.BigEndian.PutUint16(body[24:], 1080)
+		binary.BigEndian.PutUint16(body[26:], 1920)
+		for _, e := range extra {
+			body = append(body, e...)
+		}
 		return makeBox(typ, body)
+	}
+	// 红果's parameter sets (#52): 1080p HEVC that declares Level 6.2
+	// (0xba) in its hvcC, VPS and SPS. Served, it declares 5.1 (153).
+	sps, _ := hex.DecodeString("420103016000000300000300000300000300ba0000a003c08010e596209105c9224413342111111111847f13872feffd7f367e5ffafe650f92feffd7f367e5ffafe3384020e6a020202080000003008000000f04")
+	pps, _ := hex.DecodeString("4401c1253c0ec9")
+	hvcC := func(level byte) []byte {
+		cfg, _ := hex.DecodeString("010160000000000000000000baf000fcfdf8f800001703")
+		cfg[12] = level
+		for _, a := range []struct {
+			typ byte
+			nal []byte
+		}{{32, vps}, {33, sps}, {34, pps}} {
+			nal := bytes.Replace(a.nal, []byte{0xba}, []byte{level}, 1)
+			cfg = append(cfg, 0x80|a.typ, 0, 1, byte(len(nal)>>8), byte(len(nal)))
+			cfg = append(cfg, nal...)
+		}
+		return makeBox("hvcC", cfg)
 	}
 	makeAud := func(typ string, extra []byte) []byte {
 		body := make([]byte, 28+len(extra))
@@ -1020,10 +1057,10 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 		var body bytes.Buffer
 		body.Write(makeFullBox("mvhd", 0, 0, make([]byte, 96)))
 		if expected {
-			body.Write(makeTrak(1, makeVis("hvc1", toFree(vSinf)), makeStsz(vSamples, vSize), makeStsc(vSamples), makeStco(vOff), toFree(vSenc)))
+			body.Write(makeTrak(1, makeVis("hvc1", hvcC(153), toFree(vSinf)), makeStsz(vSamples, vSize), makeStsc(vSamples), makeStco(vOff), toFree(vSenc)))
 			body.Write(makeTrak(2, makeAud("mp4a", toFree(aSinf)), makeStsz(aSamples, aSize), makeStsc(aSamples), makeStco(aOff), toFree(aSenc)))
 		} else {
-			body.Write(makeTrak(1, makeVis("encv", vSinf), makeStsz(vSamples, vSize), makeStsc(vSamples), makeStco(vOff), vSenc))
+			body.Write(makeTrak(1, makeVis("encv", hvcC(0xba), vSinf), makeStsz(vSamples, vSize), makeStsc(vSamples), makeStco(vOff), vSenc))
 			body.Write(makeTrak(2, makeAud("enca", aSinf), makeStsz(aSamples, aSize), makeStsc(aSamples), makeStco(aOff), aSenc))
 		}
 		body.Write(makeTrak(3, makeAud("mp4a", nil), makeStsz(cSamples, cSize), makeStsc(cSamples), makeStco(cOff), nil))
@@ -1047,15 +1084,30 @@ func TestCENCLargeMultiTrackStreaming(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	_, rel, err := localProxy.registerOptions(context.Background(), srv.URL+"/big.mp4", StreamOptions{DecryptKey: key}, true)
+	var diag lockedBuffer
+	wasOn := videoDiag.on.Swap(false)
+	t.Cleanup(func() { videoDiag.on.Store(wasOn) })
+	prev := log.Writer()
+	log.SetOutput(&diag)
+	t.Cleanup(func() { log.SetOutput(prev) })
+	proxyURL, rel, err := localProxy.registerOptions(context.Background(), srv.URL+"/big.mp4", StreamOptions{DecryptKey: key}, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel()
+	localProxy.routeOf(proxyURL).logMFPlaybackFailure("video: Media Foundation could not play the video (error 4, 0xc00d36b4)")
+	defer rel()
+	if got := diag.String(); !strings.HasSuffix(got, `MF playback failure: entry="hvc1" size=1080x1920 general_level_idc=186->153 rewrite=true decoder_input_subtype=unobserved (IMFMediaEngine) error=video: Media Foundation could not play the video (error 4, 0xc00d36b4)`+"\n") {
+		t.Fatalf("failure diagnostic = %q", got)
+	}
 	if got := bytesServed.Load(); got >= int64(encMP4.Len()/2) {
 		t.Fatalf("registration downloaded too much data: %d / %d bytes", got, encMP4.Len())
 	}
 
+	// Seek straight to the level byte past the cached probe, without the NAL header.
+	pos := int(vOff) + (vSamples-1)*vSize + levelByte
+	if code, got := httpGetRange(t, proxyURL, fmt.Sprintf("%d-%d", pos, pos)); code != http.StatusPartialContent || !bytes.Equal(got, []byte{153}) {
+		t.Fatalf("single-byte seek returned HTTP %d, body %x", code, got)
+	}
 	assertProxyDecryptMatches(t, encMP4.Bytes(), wantMP4.Bytes(), key)
 }
 
@@ -1071,6 +1123,10 @@ func (w *countingResponseWriter) Write(p []byte) (int, error) {
 }
 
 func TestCENCAVFoundationPlayback(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("AVFoundation playback test runs on macOS")
 	}

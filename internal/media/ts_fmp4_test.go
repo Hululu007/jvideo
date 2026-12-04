@@ -44,9 +44,9 @@ func buildSyntheticHEVCSPS() []byte {
 	writeBits(1, 1) // sps_temporal_id_nesting_flag
 
 	// profile_tier_level
-	writeBits(0, 2)          // general_profile_space
-	writeBits(0, 1)          // general_tier_flag
-	writeBits(1, 5)          // general_profile_idc = Main (1)
+	writeBits(0, 2)           // general_profile_space
+	writeBits(0, 1)           // general_tier_flag
+	writeBits(1, 5)           // general_profile_idc = Main (1)
 	writeBits(0x60000000, 32) // general_profile_compatibility_flags
 	writeBits(0xB00000000000, 48)
 	writeBits(93, 8) // general_level_idc = 3.1 (93)
@@ -153,7 +153,7 @@ func buildSyntheticADTSFrame(rawPayload []byte) []byte {
 	frameLen := 7 + len(rawPayload)
 	hdr := [7]byte{
 		0xFF, 0xF1, // syncword + MPEG-4 + Layer 0 + no CRC
-		(1 << 6) | (3 << 2) | 0, // AAC-LC (profile=1), 48kHz (freqIdx=3), chan high bit=0
+		(1 << 6) | (3 << 2) | 0,              // AAC-LC (profile=1), 48kHz (freqIdx=3), chan high bit=0
 		(2 << 6) | byte((frameLen>>11)&0x03), // stereo (chan=2) + frameLen[12:11]
 		byte((frameLen >> 3) & 0xFF),
 		byte(((frameLen & 0x07) << 5) | 0x1F),
@@ -235,6 +235,7 @@ func buildSyntheticTS(videoStreamType byte) []byte {
 }
 
 func TestParseHEVCSPSAndBuildHVCC(t *testing.T) {
+	t.Parallel()
 	sps := buildSyntheticHEVCSPS()
 	info, err := parseHEVCSPS(sps)
 	if err != nil {
@@ -252,6 +253,7 @@ func TestParseHEVCSPSAndBuildHVCC(t *testing.T) {
 }
 
 func TestProbeAndRemuxSyntheticHEVCTS(t *testing.T) {
+	t.Parallel()
 	// H.264 TS must NOT trigger HEVC remux.
 	h264TS := buildSyntheticTS(tsStreamAVC)
 	plan, hasHEVC, err := probeTSHasHEVC(h264TS)
@@ -336,6 +338,10 @@ func generateFFmpegHEVCHLS(t *testing.T, dir string) string {
 }
 
 func TestRemuxFFmpegHEVCToFMP4AndFFprobe(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	dir := t.TempDir()
 	generateFFmpegHEVCHLS(t, dir)
 
@@ -422,6 +428,10 @@ func TestRemuxFFmpegHEVCToFMP4AndFFprobe(t *testing.T) {
 }
 
 func TestProxyRemuxHEVCHLSAndAVFoundationWaitReady(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	if runtime.GOOS != "darwin" {
 		t.Skip("AVFoundation test only runs on darwin")
 	}
@@ -477,6 +487,10 @@ func TestProxyRemuxHEVCHLSAndAVFoundationWaitReady(t *testing.T) {
 
 // The colour description in an HEVC SPS's VUI reaches init.mp4 as colr.
 func TestTSHEVCColourFromVUIReachesInit(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
 	ffmpegPath, err := exec.LookPath("ffmpeg")
 	if err != nil {
 		t.Skip("ffmpeg not found in PATH")
@@ -515,6 +529,62 @@ func TestTSHEVCColourFromVUIReachesInit(t *testing.T) {
 		}
 		if i < 0 || !bytes.Equal(plan.initMP4[i+4:i+4+len(tc.colr)], tc.colr) {
 			t.Fatalf("%s: colr = %q, want %q", tc.name, plan.initMP4[max(i, 0):max(i, 0)+15], tc.colr)
+		}
+	}
+}
+
+// HEVC that declares Level 6.2 (#52) declares 5.1 in the init Media
+// Foundation reads, when its picture is no larger than 1080p; a larger one
+// keeps what it declares.
+func TestTSHEVCLevelDeclaredForPicture(t *testing.T) {
+	t.Parallel()
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		t.Skip("ffmpeg not found in PATH")
+	}
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		size string
+		want byte
+	}{
+		{"1920x1080", 153},
+		{"1080x1920", 153},
+		{"2560x1440", 186},
+	} {
+		out := filepath.Join(dir, "v.ts")
+		args := []string{"-y", "-f", "lavfi", "-i", "testsrc2=size=" + tc.size + ":rate=25:duration=0.2", "-c:v", "libx265", "-preset", "ultrafast",
+			"-x265-params", "log-level=error:level-idc=6.2", "-f", "mpegts", out}
+		if b, err := exec.Command(ffmpegPath, args...).CombinedOutput(); err != nil {
+			t.Fatalf("%s: ffmpeg: %v\n%s", tc.size, err, b)
+		}
+		data, _ := os.ReadFile(out)
+		plan, hasHEVC, err := probeTSHasHEVC(data[:min(len(data), tsProbeMaxBytes)])
+		if err != nil || !hasHEVC {
+			t.Fatalf("%s: probe: hevc=%v err=%v", tc.size, hasHEVC, err)
+		}
+		i := bytes.Index(plan.initMP4, []byte("hvcC"))
+		if i < 4 {
+			t.Fatalf("%s: no hvcC in init", tc.size)
+		}
+		cfg := plan.initMP4[i+4 : i-4+int(binary.BigEndian.Uint32(plan.initMP4[i-4:]))]
+		levels := []byte{cfg[12]}
+		for p, n := 23, int(cfg[22]); n > 0; n-- {
+			typ, size := cfg[p]&0x3f, int(binary.BigEndian.Uint16(cfg[p+3:]))
+			nal := cfg[p+5 : p+5+size]
+			switch typ {
+			case 32:
+				levels = append(levels, removeEmulationPrevention(nal[2:])[4+11])
+			case 33:
+				info, err := parseHEVCSPS(nal)
+				if err != nil {
+					t.Fatal(err)
+				}
+				levels = append(levels, info.levelIDC)
+			}
+			p += 5 + size
+		}
+		if !bytes.Equal(levels, []byte{tc.want, tc.want, tc.want}) {
+			t.Fatalf("%s: hvcC, VPS, SPS levels = %v, want %d", tc.size, levels, tc.want)
 		}
 	}
 }

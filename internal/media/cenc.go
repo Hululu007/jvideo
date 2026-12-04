@@ -1,6 +1,8 @@
 package media
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -73,6 +75,7 @@ type cachedBlock struct {
 type trackEncInfo struct {
 	protected       bool
 	perSampleIVSize uint8
+	hevcLengthBytes int // nonzero when hvcC was lowered for this description
 	hasConstIV      bool
 	constIV         [16]byte
 }
@@ -123,10 +126,12 @@ type cencPlan struct {
 	block     cipher.Block
 	totalSize int64
 
-	cached []cachedBlock
+	cached   []cachedBlock
+	hevcDiag strings.Builder // sample descriptions, filled while parsing moov
 
 	// Immutable for progressive MP4s; guarded by fragMu when fragmented is true.
 	fragmented bool
+	lowerHEVC  bool
 	tracks     map[uint32]*trackMeta
 
 	fragStart   uint64
@@ -134,6 +139,7 @@ type cencPlan struct {
 	fragScanPos uint64
 	parsedMoofs map[uint64]bool
 	sidx        []sidxEntry
+	hevcSamples []hevcSample
 	spans       []cencSpan
 	patches     []bytePatch
 }
@@ -516,7 +522,7 @@ func parseBoxHeader(buf []byte, offset, parentEnd uint64) (mp4Box, error) {
 		copy(uuid[:], buf[hdrSize:hdrSize+16])
 		hdrSize += 16
 	}
-	if size < hdrSize || offset+size > parentEnd {
+	if size < hdrSize || offset > parentEnd || size > parentEnd-offset {
 		return mp4Box{}, fmt.Errorf("box %q bounds invalid (offset=%d size=%d parentEnd=%d)", string(typ[:]), offset, size, parentEnd)
 	}
 	return mp4Box{
@@ -927,11 +933,27 @@ func (p *cencPlan) parseStsd(moovBuf []byte, moovOffset uint64, stsd mp4Box) ([]
 			return nil, err
 		}
 		infos[i] = encInfo
-		// Patch encv/enca -> original format (avc1/hvc1/mp4a/...) and sinf -> free.
+		// Patch encv/enca -> original format (avc1/hvc1/mp4a/...), an HEVC
+		// level above what the picture needs -> one it does (hevc_level.go)
+		// and sinf -> free, in file order, as applyBytePatches searches them.
 		fmtCopy := make([]byte, 4)
 		copy(fmtCopy, origFmt[:])
 		p.patches = append(p.patches, bytePatch{offset: entry.offset + 4, data: fmtCopy})
-		p.patches = append(p.patches, makeFreePatches(*sinfBox)...)
+		for _, c := range children {
+			switch {
+			case c.typ == fourCC("hvcC"):
+				orig := c.payload(moovBuf, moovOffset)
+				cfg := bytes.Clone(orig)
+				p.hevcDiag.WriteString(lowerEntryHEVCLevel(cfg, ePayload, origFmt))
+				if !bytes.Equal(cfg, orig) {
+					infos[i].hevcLengthBytes = int(cfg[21]&3) + 1
+					p.lowerHEVC = true
+					p.patches = append(p.patches, bytePatch{offset: c.payloadOffset(), data: cfg})
+				}
+			case c.offset == sinfBox.offset:
+				p.patches = append(p.patches, makeFreePatches(*sinfBox)...)
+			}
+		}
 	}
 	return infos, nil
 }
@@ -1414,6 +1436,9 @@ func (p *cencPlan) appendSampleSpans(tm *trackMeta, samples []sampleLoc, entries
 		if !enc.protected {
 			continue
 		}
+		if enc.hevcLengthBytes != 0 {
+			p.hevcSamples = append(p.hevcSamples, hevcSample{s.offset, s.offset + s.size, enc.hevcLengthBytes})
+		}
 		var entry sencEntry
 		if i < len(entries) {
 			entry = entries[i]
@@ -1511,6 +1536,7 @@ func (p *cencPlan) parseSIDX(buf []byte, box mp4Box) {
 }
 
 func (p *cencPlan) sortIndexLocked() {
+	slices.SortFunc(p.hevcSamples, func(a, b hevcSample) int { return cmp.Compare(a.start, b.start) })
 	slices.SortFunc(p.spans, func(a, b cencSpan) int {
 		if a.fileStart < b.fileStart {
 			return -1
@@ -1531,15 +1557,14 @@ func (p *cencPlan) sortIndexLocked() {
 	})
 }
 
-// ensureRange indexes any moofs covering the next output chunk. Headers and
-// moofs wholly contained in the chunk need no separate upstream request.
-func (p *cencPlan) ensureRange(ctx context.Context, start uint64, chunk []byte) error {
-	end := start + uint64(len(chunk))
+// ensureRange indexes any moofs covering [start, end). Headers and moofs wholly
+// contained in chunk need no separate upstream request.
+func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64, chunk []byte) error {
 	if end <= p.fragStart {
 		return nil
 	}
 	inline := func(offset, size uint64) []byte {
-		if offset < start || offset >= end || size > end-offset {
+		if len(chunk) == 0 || offset < start || offset >= end || size > end-offset {
 			return nil
 		}
 		return chunk[offset-start : offset-start+size]
@@ -1843,6 +1868,41 @@ func (p *cencPlan) parseTrafLocked(ctx context.Context, moofBuf []byte, moofOffs
 	return cursor, nil
 }
 
+// hevcCursor selects the samples intersecting this request. Fragment indices
+// can change as another request parses a moof; a progressive index is immutable.
+func (p *cencPlan) hevcCursor(start, end uint64) hevcSampleCursor {
+	if p.fragmented {
+		p.fragMu.RLock()
+		defer p.fragMu.RUnlock()
+	}
+	i := sort.Search(len(p.hevcSamples), func(i int) bool { return p.hevcSamples[i].end > start })
+	samples := p.hevcSamples[i:]
+	j := sort.Search(len(samples), func(i int) bool { return samples[i].start >= end })
+	samples = samples[:j]
+	if p.fragmented {
+		samples = slices.Clone(samples)
+	}
+	return hevcSampleCursor{samples: samples}
+}
+
+func (p *cencPlan) extendHEVCCursor(cursor *hevcSampleCursor, synced *uint64, start, end uint64) {
+	if !p.lowerHEVC {
+		return
+	}
+	p.fragMu.RLock()
+	defer p.fragMu.RUnlock()
+	from := max(*synced, start)
+	i := sort.Search(len(p.hevcSamples), func(i int) bool { return p.hevcSamples[i].end > from })
+	for ; i < len(p.hevcSamples) && p.hevcSamples[i].start < end; i++ {
+		s := p.hevcSamples[i]
+		if s.end <= *synced {
+			continue
+		}
+		cursor.samples = append(cursor.samples, s)
+		*synced = s.end
+	}
+}
+
 // transformChunk applies header patches and AES-128-CTR decryption in place to buf representing [fileOffset, fileOffset+len(buf)).
 func (p *cencPlan) transformChunk(buf []byte, fileOffset uint64) {
 	if len(buf) == 0 {
@@ -2021,30 +2081,60 @@ func (p *cencPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	pos := start
-	var buf [32 << 10]byte
+	var (
+		cursor     hevcSampleCursor
+		hevcSynced uint64
+	)
+	if p.lowerHEVC {
+		if p.fragmented && uint64(start) >= p.fragStart {
+			if err := p.ensureRange(ctx, uint64(start), uint64(start)+1, nil); err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+		}
+		cursor = p.hevcCursor(uint64(start), uint64(end+1))
+		if len(cursor.samples) > 0 {
+			hevcSynced = cursor.samples[len(cursor.samples)-1].end
+		}
+	}
+	pos := uint64(start)
+	if len(cursor.samples) > 0 {
+		pos = min(pos, cursor.samples[0].start)
+	}
+	var (
+		buf         [32 << 10]byte
+		headersSent bool
+	)
 	fail := func(err error) {
-		if pos == start {
+		if !headersSent {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 		}
 	}
 	writeChunk := func(chunk []byte) bool {
+		chunkEnd := pos + uint64(len(chunk))
 		if p.fragmented {
-			if err := p.ensureRange(ctx, uint64(pos), chunk); err != nil {
+			if err := p.ensureRange(ctx, pos, chunkEnd, chunk); err != nil {
 				fail(err)
 				return false
 			}
+			p.extendHEVCCursor(&cursor, &hevcSynced, pos, chunkEnd)
 		}
-		first := pos == start
+		p.transformChunk(chunk, pos)
+		cursor.lower(chunk, pos)
+		skip := min(uint64(len(chunk)), max(pos, uint64(start))-pos)
+		pos = chunkEnd
+		if skip == uint64(len(chunk)) {
+			return true
+		}
+		first := !headersSent
 		if first {
+			headersSent = true
 			writeHeaders()
 		}
-		p.transformChunk(chunk, uint64(pos))
-		if _, err := w.Write(chunk); err != nil {
+		if _, err := w.Write(chunk[skip:]); err != nil {
 			return false
 		}
-		pos += int64(len(chunk))
-		if first && p.fragmented && pos <= end {
+		if first && p.fragmented && pos <= uint64(end) {
 			if fl, ok := w.(http.Flusher); ok {
 				fl.Flush()
 			}
@@ -2053,11 +2143,11 @@ func (p *cencPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 	}
 
 	// The init prefix is ready before any fragment has to be indexed.
-	prefix := p.lookupCachedPrefix(uint64(start), uint64(reqLen))
+	prefix := p.lookupCachedPrefix(pos, uint64(end+1)-pos)
 	for len(prefix) > 0 {
 		n := min(len(buf), len(prefix))
-		if p.fragmented && uint64(pos) < p.fragStart {
-			n = int(min(uint64(n), p.fragStart-uint64(pos)))
+		if p.fragmented && pos < p.fragStart {
+			n = int(min(uint64(n), p.fragStart-pos))
 		}
 		copy(buf[:n], prefix[:n])
 		if !writeChunk(buf[:n]) {
@@ -2065,10 +2155,10 @@ func (p *cencPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		}
 		prefix = prefix[n:]
 	}
-	if pos > end {
+	if pos > uint64(end) {
 		return
 	}
-	if pos > start && !p.fragmented {
+	if headersSent && !p.fragmented {
 		if fl, ok := w.(http.Flusher); ok {
 			fl.Flush()
 		}
@@ -2094,13 +2184,13 @@ func (p *cencPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		return
 	}
 	if resp.StatusCode == http.StatusOK && pos > 0 {
-		if _, err := io.CopyN(io.Discard, resp.Body, pos); err != nil {
+		if _, err := io.CopyN(io.Discard, resp.Body, int64(pos)); err != nil {
 			fail(err)
 			return
 		}
 	}
-	for pos <= end {
-		n, err := resp.Body.Read(buf[:min(int64(len(buf)), end-pos+1)])
+	for pos <= uint64(end) {
+		n, err := resp.Body.Read(buf[:min(uint64(len(buf)), uint64(end)-pos+1)])
 		if n > 0 && !writeChunk(buf[:n]) {
 			return
 		}
