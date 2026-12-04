@@ -24,6 +24,12 @@ const (
 	hgCloudHistoryCap     = 2000
 	hgWebLoginURL         = "https://hongguoduanju.com/"
 	hgWebCookieDomain     = "hongguoduanju.com"
+
+	hgWebLoginScrollableDialog = `document.addEventListener("DOMContentLoaded", () => {
+	const style = document.createElement("style");
+	style.textContent = '[role="dialog"]{overflow-x:hidden!important;overflow-y:auto!important;overscroll-behavior:contain}';
+	document.head.appendChild(style);
+});`
 )
 
 var (
@@ -937,8 +943,9 @@ func (a *app) hgStartWebLogin() {
 	}
 
 	live := func() bool { return a.hg == h && au.webGen == gen && au.loginOpen && au.webMode }
+	signedIn := au.signedIn
 	go func() {
-		if clearCookies != nil && !au.signedIn {
+		if clearCookies != nil && !signedIn {
 			clearCookies()
 		}
 		var prevSig string
@@ -953,7 +960,7 @@ func (a *app) hgStartWebLogin() {
 				}
 				v, err := a.win.NewWebView(mygo.WebViewOptions{
 					URL:  hgWebLoginURL,
-					Page: mygo.PageOptions{UserAgentSuffix: safariUA},
+					Page: mygo.PageOptions{UserAgentSuffix: safariUA, PreloadScript: hgWebLoginScrollableDialog},
 				})
 				if err != nil {
 					openErr = err
