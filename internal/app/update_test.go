@@ -393,6 +393,197 @@ func TestReleaseUpdaterChecksGitHubWhenMirrorIsBehind(t *testing.T) {
 	}
 }
 
+func TestParseChangelogAndMarkdownNotes(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	if err != nil {
+		t.Fatalf("read repo CHANGELOG.md: %v", err)
+	}
+	releases := parseChangelog(string(raw))
+	if len(releases) < 4 {
+		t.Fatalf("expected at least 4 Jvideo releases, got %d", len(releases))
+	}
+	if releases[0].Version != "0.2.2" {
+		t.Fatalf("expected newest release 0.2.2, got %q", releases[0].Version)
+	}
+	for _, rel := range releases {
+		if rel.Version == "0.2.67" || rel.Version == "0.2.66" {
+			t.Fatalf("upstream MyDouyin version %s leaked into Jvideo changelog", rel.Version)
+		}
+		if len(rel.Items) == 0 {
+			t.Fatalf("release %s has no items", rel.Version)
+		}
+		for _, item := range rel.Items {
+			for _, field := range []string{item.Lead, item.Text} {
+				if strings.Contains(field, "**") || strings.Contains(field, "`") || strings.Contains(field, "](") {
+					t.Fatalf("uncleaned markdown in %s: %+v", rel.Version, item)
+				}
+			}
+		}
+	}
+	if releases[0].Items[0].Lead != "抖音下载体验" {
+		t.Fatalf("expected first lead 抖音下载体验, got %+v", releases[0].Items[0])
+	}
+	if releases[1].Version != "0.2.1" || releases[1].Items[0].Lead != "更新与安装" {
+		t.Fatalf("expected 0.2.1 period-separated lead 更新与安装, got %+v", releases[1])
+	}
+}
+
+func TestUpdateDialogMarkdownRendering(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	a.upd.found = &release{
+		Version: "0.2.3",
+		Notes:   "- **抖音下载体验**：支持自定义目录与 `下载确认`\n- 评论图片支持点击查看大图",
+		install: func(context.Context, func(int64, int64)) error { return nil },
+	}
+	a.upd.dialogOpen = true
+	tt := newTester(a)
+	tt.Frame()
+
+	if !tt.HasText("抖音下载体验") || !tt.HasText("支持自定义目录与 下载确认") || !tt.HasText("评论图片支持点击查看大图") {
+		t.Fatalf("expected cleaned markdown items in update dialog: %q", tt.Texts())
+	}
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "**") || strings.Contains(txt, "`") {
+			t.Fatalf("found raw markdown marker in dialog text: %q", txt)
+		}
+	}
+}
+
+func TestUpdateSettingsChangelogAndExpand(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "CHANGELOG.md"))
+	if err != nil {
+		t.Fatalf("read repo CHANGELOG.md: %v", err)
+	}
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	a.upd.appVersion = func() string { return "0.2.2" }
+	a.upd.changelog = parseChangelog(string(raw))
+	a.upd.found = &release{
+		Version: "0.3.0",
+		Notes:   "- **更新日志展示**：设置页支持查看每个版本的更新内容",
+		install: func(context.Context, func(int64, int64)) error { return nil },
+	}
+
+	tt := newTester(a)
+	a.openSettings(settingsUpdate)
+	tt.Frame()
+
+	if !tt.HasText("新版本 v0.3.0 更新内容") || !tt.HasText("更新日志展示") {
+		t.Fatalf("missing found release notes in settings: %q", tt.Texts())
+	}
+	if !tt.HasText("当前版本") || !tt.HasText("抖音下载体验") {
+		t.Fatalf("expected current version 0.2.2 expanded by default: %q", tt.Texts())
+	}
+	if tt.HasText("Windows 卸载") {
+		t.Fatalf("expected older version 0.2.1 collapsed by default: %q", tt.Texts())
+	}
+
+	tvClickScrolled(t, a, tt, "版本 v0.2.1 更新内容")
+	tt.Frame()
+	if !tt.HasText("Windows 卸载") {
+		t.Fatalf("expected clicking v0.2.1 header to expand its notes: %q", tt.Texts())
+	}
+
+	tvClickScrolled(t, a, tt, "版本 v0.2.1 更新内容")
+	tt.Frame()
+	if tt.HasText("Windows 卸载") {
+		t.Fatalf("expected clicking v0.2.1 header again to collapse its notes: %q", tt.Texts())
+	}
+}
+
+func TestWhatsNewDialogAfterUpgrade(t *testing.T) {
+	changelog := parseChangelog(`# 更新说明
+
+## [0.2.3]
+
+- **更新内容提示**：升级后首次启动自动展示本次更新亮点。
+
+## [0.2.2]
+
+- **抖音下载体验**：支持自定义下载目录与下载前确认。
+`)
+
+	// 1. Fresh install: no settings file -> do not interrupt user, record version.
+	freshFile := filepath.Join(t.TempDir(), "settings.json")
+	fresh := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	fresh.upd.appVersion = func() string { return "0.2.2" }
+	fresh.upd.changelog = changelog
+	fresh.loadSettings(freshFile)
+	if fresh.upd.whatsNewOpen {
+		t.Fatal("fresh install should not open whatsNewDialog")
+	}
+	if fresh.upd.lastSeenVersion != "0.2.2" {
+		t.Fatalf("expected lastSeenVersion 0.2.2 on fresh install, got %q", fresh.upd.lastSeenVersion)
+	}
+
+	// 2. Existing legacy settings without lastSeenVersion -> open whatsNewDialog once.
+	legacyFile := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(legacyFile, []byte(`{"danmaku":true,"volume":1,"playbackSpeed":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upgraded := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	upgraded.upd.appVersion = func() string { return "0.2.2" }
+	upgraded.upd.changelog = changelog
+	upgraded.loadSettings(legacyFile)
+	if !upgraded.upd.whatsNewOpen {
+		t.Fatal("expected whatsNewDialog to open when upgrading from legacy settings")
+	}
+
+	tt := newTester(upgraded)
+	tt.Frame()
+	if !upgraded.mainVideo.off {
+		t.Fatal("expected whatsNewDialog to hide native video")
+	}
+	if !tt.HasText("已更新至 v0.2.2") || !tt.HasText("抖音下载体验") {
+		t.Fatalf("whatsNewDialog missing version or notes: %q", tt.Texts())
+	}
+	if err := tt.Click("知道了"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if upgraded.upd.whatsNewOpen {
+		t.Fatal("clicking 知道了 should close whatsNewDialog")
+	}
+
+	// 3. Same version relaunch -> does not reopen.
+	same := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	same.upd.appVersion = func() string { return "0.2.2" }
+	same.upd.changelog = changelog
+	same.loadSettings(legacyFile)
+	if same.upd.whatsNewOpen {
+		t.Fatal("same version relaunch should not reopen whatsNewDialog")
+	}
+
+	// 4. Downgrade -> does not open.
+	down := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	down.upd.appVersion = func() string { return "0.2.1" }
+	down.upd.changelog = changelog
+	down.loadSettings(legacyFile)
+	if down.upd.whatsNewOpen {
+		t.Fatal("downgrade should not open whatsNewDialog")
+	}
+
+	// 5. Upgrade to 0.2.3 -> opens and "查看历史更新" jumps to settingsUpdate.
+	next := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	next.upd.appVersion = func() string { return "0.2.3" }
+	next.upd.changelog = changelog
+	next.loadSettings(legacyFile)
+	if !next.upd.whatsNewOpen {
+		t.Fatal("expected whatsNewDialog to open on upgrade 0.2.2 -> 0.2.3")
+	}
+	ttNext := newTester(next)
+	ttNext.Frame()
+	if !ttNext.HasText("已更新至 v0.2.3") || !ttNext.HasText("更新内容提示") {
+		t.Fatalf("missing 0.2.3 whatsNewDialog text: %q", ttNext.Texts())
+	}
+	if err := ttNext.Click("查看历史更新"); err != nil {
+		t.Fatal(err)
+	}
+	ttNext.Frame()
+	if next.upd.whatsNewOpen || !next.settingsOpen || next.settingsPage != settingsUpdate {
+		t.Fatalf("expected jump to settingsUpdate: whatsNew=%v settings=%v page=%v", next.upd.whatsNewOpen, next.settingsOpen, next.settingsPage)
+	}
+}
+
 func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 	installerName := "jvideo-setup-0.3.0-amd64.exe"
 	githubPayload := []byte("github-verified-installer-binary-0.3.0")

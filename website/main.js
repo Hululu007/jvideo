@@ -24,7 +24,7 @@ function once(el, ratio, run, margin = "0px") {
   io.observe(el);
 }
 if (motion) {
-  for (const list of $$(".details ul, .qa, .native dl")) [...list.children].forEach((el, i) => el.style.setProperty("--i", i % 3));
+  for (const list of $$(".details ul, .qa, .rel-history, .native dl")) [...list.children].forEach((el, i) => el.style.setProperty("--i", i % 3));
   const reveal = (el) => once(el, .05, () => el.classList.add("in"), "0px 0px -12% 0px");
   $$("[data-r], .native dl").forEach(reveal);
   $$("[data-lines]").forEach((h) => { if (!h.closest(".hero")) reveal(h); });
@@ -322,6 +322,139 @@ copy.addEventListener("click", async () => {
 });
 
 /* ---------- 主站同源提供 latest.json，发新版后页面自动跟上；取不到就保留页面里的版本 ---------- */
+function parseReleaseBody(body) {
+  const intro = [];
+  const items = [];
+  for (const raw of String(body || "").replace(/\r\n/g, "\n").split("\n")) {
+    const line = raw.trim();
+    if (!line || line.startsWith("#")) continue;
+    if (/^[-*•]\s+/.test(line)) {
+      const text = line.replace(/^[-*•]\s+/, "").trim();
+      const m = text.match(/^\*\*([^*]+)\*\*\s*[：:。.—-]?\s*(.*)$/);
+      if (m) {
+        const lead = m[1].replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[`_*]/g, "").trim();
+        const rest = m[2].trim();
+        if (lead && rest) { items.push({ lead, text: rest }); continue; }
+      }
+      items.push({ lead: "", text });
+    } else if (!items.length) {
+      intro.push(line);
+    }
+  }
+  return { intro: intro.join("\n").trim(), items };
+}
+
+function appendInlineMarkdown(parent, text) {
+  const re = /\[([^\]]+)\]\((https:\/\/[^)\s]+)\)|`([^`]+)`/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    if (m.index > last) parent.append(text.slice(last, m.index).replace(/\*\*|__/g, ""));
+    if (m[1] && m[2]) {
+      const a = document.createElement("a");
+      a.href = m[2];
+      a.rel = "noopener";
+      a.textContent = m[1];
+      parent.append(a);
+    } else if (m[3]) {
+      const code = document.createElement("code");
+      code.textContent = m[3];
+      parent.append(code);
+    }
+    last = re.lastIndex;
+  }
+  if (last < text.length) parent.append(text.slice(last).replace(/\*\*|__/g, ""));
+}
+
+function renderReleaseItems(ul, items) {
+  ul.replaceChildren();
+  for (const item of items) {
+    const li = document.createElement("li");
+    if (item.lead) {
+      const strong = document.createElement("strong");
+      strong.textContent = item.lead;
+      const sep = document.createElement("span");
+      sep.className = "rel-sep";
+      sep.textContent = "：";
+      li.append(strong, sep);
+    }
+    appendInlineMarkdown(li, item.text);
+    ul.append(li);
+  }
+}
+
+function syncLatestChangelog(version, body) {
+  const parsed = parseReleaseBody(body);
+  if (!parsed.items.length && !parsed.intro) return;
+  const verEl = $("[data-latest-ver]");
+  const introEl = $("[data-latest-intro]");
+  const listEl = $("[data-latest-list]");
+  const historyEl = $("[data-history-list]");
+  if (!verEl || !listEl) return;
+
+  const prevVer = verEl.textContent.trim();
+  if (prevVer && prevVer !== version && historyEl && !historyEl.querySelector(`[data-ver-entry="${CSS.escape(prevVer)}"]`)) {
+    const det = document.createElement("details");
+    det.className = "rel-old in";
+    det.dataset.verEntry = prevVer;
+    const sum = document.createElement("summary");
+    const titleWrap = document.createElement("span");
+    titleWrap.className = "rel-old-title";
+    const vSpan = document.createElement("span");
+    vSpan.className = "rel-ver";
+    vSpan.textContent = `v${prevVer}`;
+    titleWrap.append(vSpan);
+    const leads = [...listEl.querySelectorAll("li > strong")].map((el) => el.textContent.trim()).filter(Boolean).slice(0, 4);
+    if (leads.length) {
+      const prev = document.createElement("span");
+      prev.className = "rel-preview";
+      prev.textContent = leads.join(" · ");
+      titleWrap.append(prev);
+    }
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("width", "20");
+    svg.setAttribute("height", "20");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M5 12h14M12 5v14");
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "2");
+    path.setAttribute("stroke-linecap", "round");
+    svg.append(path);
+    sum.append(titleWrap, svg);
+
+    const bodyDiv = document.createElement("div");
+    bodyDiv.className = "rel-old-body";
+    if (introEl && !introEl.hidden && introEl.textContent.trim()) {
+      const p = document.createElement("p");
+      p.className = "rel-intro";
+      p.append(...[...introEl.childNodes].map((n) => n.cloneNode(true)));
+      bodyDiv.append(p);
+    }
+    const oldList = document.createElement("ul");
+    oldList.className = "rel-list";
+    oldList.append(...[...listEl.childNodes].map((n) => n.cloneNode(true)));
+    bodyDiv.append(oldList);
+    det.append(sum, bodyDiv);
+    historyEl.prepend(det);
+  }
+
+  verEl.textContent = version;
+  if (introEl) {
+    introEl.replaceChildren();
+    if (parsed.intro) {
+      appendInlineMarkdown(introEl, parsed.intro);
+      introEl.hidden = false;
+    } else {
+      introEl.hidden = true;
+    }
+  }
+  renderReleaseItems(listEl, parsed.items);
+  measure();
+  tick();
+}
+
 (async () => {
   const get = async (url) => {
     const r = await fetch(url);
@@ -342,6 +475,7 @@ copy.addEventListener("click", async () => {
     fill("[data-ver]", version);
     fill("[data-size]", `${Math.round(asset.size / 1e6)} MB`);
     fill("[data-sha]", sha);
+    syncLatestChangelog(version, latest.body);
     root.dataset.version = version;
   } catch { /* 保留现有版本 */ }
 })();
