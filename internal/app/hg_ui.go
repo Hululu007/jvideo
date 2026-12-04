@@ -618,9 +618,7 @@ func (a *app) hgFilterView(c *ui.Context, h *hgApp) {
 				}
 				selectedVal := h.filterSelected[row.Key]
 				ui.Row(c.Key("frow:" + row.Key)).Gap(10).AlignItems(ui.Center).Children(func() {
-					if row.Name != "" {
-						ui.Text(c, row.Name).FontSize(12.5).FontWeight(600).TextColor(pal.faint).Width(46).SingleLine()
-					}
+					// No name before the row: its first pill, 全部主题, names it (#55).
 					ui.ScrollHorizontal(c.Key("fopts:"+row.Key)).Grow(1).Height(30+barGutter).Padding(0, 0, barGutter, 0).Gap(6).AlignItems(ui.Center).Children(func() {
 						for _, opt := range row.Options {
 							on := opt.Value == selectedVal
