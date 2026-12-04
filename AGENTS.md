@@ -11,6 +11,10 @@
 - Windows 播放直接使用系统原生 Media Foundation（`mygo/ui/video` + 内存回环代理），无需打包或缓存任何 FFmpeg 可执行文件与 DLL。
 - 测试和一次性验证脚本使用 `t.TempDir()` 或 `$TMPDIR` 并在结束时清理。
 
+## 开发与 PR 规范
+
+- 新增或修改功能并在本地测试通过后，默认主动提交改动、推送分支并创建 PR（无需等待用户额外催促）。
+
 ## 上游同步
 
 - 上游 `margbug01/MyDouyin` 只是情报源，没有共同 git 历史；同步流程、依赖 fork 与发版步骤见 `docs/MAINTAINING.md`。

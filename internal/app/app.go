@@ -324,6 +324,7 @@ type app struct {
 	fwd                 forward       // → held down (shortcuts.go)
 	autoNext            bool          // 连播: the next video once one ends, rather than again
 	skipLive            bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
+	autoHideHUD         bool          // 自动隐藏界面: auto-hide Douyin stage controls/caption/rail when pointer is idle
 	loudnessNorm        bool          // 音量均衡: level every stream's loudness
 	dmOff               bool          // bullet comments hidden
 	dmStyle             danmakuStyle  // bullet-comment speed, font size, stroke, opacity

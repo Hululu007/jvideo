@@ -7,13 +7,103 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
+func TestControlsStayVisibleByDefault(t *testing.T) {
+	p := stub("推荐", 2)
+	p.list[0].v.Duration = 60 * time.Second
+	p.list[0].v.Desc = "第一条长视频标题"
+	p.list[1].v.Duration = 60 * time.Second
+	p.list[1].v.Desc = "第二条长视频标题"
+	a := withRoots(&app{pages: []*page{p}})
+	tt := newTester(a)
+
+	settle := func(d time.Duration) {
+		tt.Advance(d)
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+	}
+	assertVisible := func(ctx, desc string) {
+		t.Helper()
+		if _, ok := tt.Find("进度"); !ok {
+			t.Fatalf("%s: controls bar should stay visible", ctx)
+		}
+		if _, ok := tt.Find("@作者"); !ok {
+			t.Fatalf("%s: author caption should stay visible", ctx)
+		}
+		if !tt.HasText(desc) {
+			t.Fatalf("%s: description %q should stay visible", ctx, desc)
+		}
+		if _, ok := tt.Find("听抖音"); !ok {
+			t.Fatalf("%s: rail should stay visible", ctx)
+		}
+		if tt.Cursor() == ui.CursorNone {
+			t.Fatalf("%s: cursor should stay visible", ctx)
+		}
+	}
+
+	tt.Frame()
+	bar, ok := tt.Find("进度")
+	if !ok {
+		t.Fatal("controls should show initially")
+	}
+	assertVisible("initial load", "第一条长视频标题")
+
+	// Idle while playing with pointer stationary over the video keeps all overlays and cursor visible.
+	videoX, videoY := bar.X+bar.W/2, bar.Y-200
+	tt.Move(videoX, videoY)
+	settle(controlsHideAfter + 500*time.Millisecond)
+	assertVisible("idle over video", "第一条长视频标题")
+
+	// Moving pointer off the stage also keeps all overlays visible.
+	tt.Move(10, 10)
+	settle(controlsHideAfter + 500*time.Millisecond)
+	assertVisible("pointer off stage", "第一条长视频标题")
+
+	// Switching videos and idling keeps all overlays visible.
+	a.step(1)
+	tt.Frame()
+	settle(controlsHideAfter + 500*time.Millisecond)
+	assertVisible("idle after video switch", "第二条长视频标题")
+
+	// Enabling 清屏 still hides caption/rail and auto-hides the bottom controls bar when idle.
+	a.clear = true
+	tt.Move(videoX, videoY)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("进度"); !ok {
+		t.Fatal("清屏: moving pointer should reveal controls")
+	}
+	if _, ok := tt.Find("@作者"); ok {
+		t.Fatal("清屏: author caption should stay hidden")
+	}
+	if tt.HasText("第二条长视频标题") {
+		t.Fatal("清屏: description should stay hidden")
+	}
+	if _, ok := tt.Find("听抖音"); ok {
+		t.Fatal("清屏: rail should stay hidden")
+	}
+	settle(controlsHideAfter + 300*time.Millisecond)
+	if _, ok := tt.Find("进度"); ok {
+		t.Fatal("清屏 idle: controls bar should auto-hide")
+	}
+	if tt.Cursor() != ui.CursorNone {
+		t.Fatalf("清屏 idle: cursor should hide (CursorNone), got %v", tt.Cursor())
+	}
+
+	// Exiting 清屏 immediately restores all overlays.
+	a.clear = false
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	assertVisible("exit 清屏", "第二条长视频标题")
+}
+
 func TestControlsAutoHideAndHoverReveal(t *testing.T) {
 	p := stub("推荐", 2)
 	p.list[0].v.Duration = 60 * time.Second
 	p.list[0].v.Desc = "第一条测试视频"
 	p.list[1].v.Duration = 60 * time.Second
 	p.list[1].v.Desc = "第二条测试视频"
-	a := withRoots(&app{pages: []*page{p}})
+	a := withRoots(&app{pages: []*page{p}, autoHideHUD: true})
 	tt := newTester(a)
 
 	settle := func(d time.Duration) {
