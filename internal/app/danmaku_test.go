@@ -8,6 +8,8 @@ import (
 	"douyin/internal/bili"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestDanmakuFieldPruneBounded(t *testing.T) {
@@ -146,44 +148,100 @@ func TestDanmakuClearCanvasesOnModeSwitchAndStop(t *testing.T) {
 	assertCleared("hgStopPlayer")
 }
 
+// delayedSeekPlayer keeps the pre-seek clock visible until the test completes the seek.
+type delayedSeekPlayer struct{ fakeHGVideoPlayer }
+
+func (p *delayedSeekPlayer) Seek(target time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.seeks = append(p.seeks, target)
+	p.seeking = true
+}
+
+func (p *delayedSeekPlayer) completeSeek() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.pos = p.seeks[len(p.seeks)-1]
+	p.seeking = false
+}
+
 func TestLongVideoReplayResetsDanmakuLanes(t *testing.T) {
-	opening := []dy.Danmaku{{At: 1 * time.Second, Text: "片头弹幕"}}
-	ending := make([]dy.Danmaku, 600)
-	for i := range ending {
-		ending[i] = dy.Danmaku{
-			At:   10*time.Minute + time.Duration(i)*200*time.Millisecond,
-			Text: fmt.Sprintf("片尾弹幕-%d", i),
-		}
-	}
-	list := append(append([]dy.Danmaku(nil), opening...), ending...)
-
-	// Bilibili replay after finishing.
-	bp := &biliPlayer{
-		video:    bili.Video{BVID: "BV1replay"},
-		pl:       players{vp: &fakeHGVideoPlayer{dur: 12 * time.Minute, pos: 12 * time.Minute}},
-		finished: true,
-	}
-	a := withRoots(&app{mode: modeBili, pages: []*page{stub("feed", 1)}, bili: &biliApp{player: bp}})
-	// Simulate pruned field whose laneUntil sits near the end of the video.
-	if flying, _ := flyDanmakuIn(a, &bp.dm, list, sameDanmaku, 12*time.Minute, 1280, 720, 8*time.Second, dmPointer{}); len(flying) == 0 {
-		t.Fatal("expected ending danmaku to fly")
-	}
-	a.biliTogglePlay()
-	if flying, _ := flyDanmakuIn(a, &bp.dm, list, sameDanmaku, 2*time.Second, 1280, 720, 8*time.Second, dmPointer{}); len(flying) == 0 || flying[0].d.Text != "片头弹幕" {
-		t.Fatalf("bili replay opening danmaku missing: %+v", flying)
+	const end = 12 * time.Minute
+	opening := dy.Danmaku{At: time.Second, Text: "片头弹幕"}
+	comments := []dy.Danmaku{opening}
+	for i := range dmLanesMax {
+		comments = append(comments, dy.Danmaku{At: end - time.Second, Text: fmt.Sprintf("片尾弹幕-%d", i)})
 	}
 
-	// Hongguo replay after finishing.
-	hp := &hgPlayer{
-		episodes: []hg.Episode{{ID: "ep1", Duration: 12 * time.Minute}},
-		pl:       players{vp: &fakeHGVideoPlayer{dur: 12 * time.Minute, pos: 12 * time.Minute}},
-		finished: true,
-	}
-	a.mode, a.hg = modeHongguo, &hgApp{player: hp}
-	_, _ = flyDanmakuIn(a, &hp.dm, list, sameDanmaku, 12*time.Minute, 1280, 720, 8*time.Second, dmPointer{})
-	a.hgTogglePlay()
-	if flying, _ := flyDanmakuIn(a, &hp.dm, list, sameDanmaku, 2*time.Second, 1280, 720, 8*time.Second, dmPointer{}); len(flying) == 0 || flying[0].d.Text != "片头弹幕" {
-		t.Fatalf("hg replay opening danmaku missing: %+v", flying)
-	}
+	for _, name := range []string{"Bilibili", "Hongguo"} {
+		t.Run(name, func(t *testing.T) {
+			vp := &delayedSeekPlayer{fakeHGVideoPlayer: fakeHGVideoPlayer{dur: end}}
+			a := withRoots(&app{pages: []*page{stub("feed", 1)}, dmMergeOff: true})
+			var dm *dmField
+			var replay func()
+			var stage func(*ui.Context)
+			switch name {
+			case "Bilibili":
+				bp := &biliPlayer{video: bili.Video{BVID: "BV1replay"}, pl: players{vp: vp}, finished: true, paused: true}
+				for _, d := range comments {
+					bp.danmaku = append(bp.danmaku, bili.Danmaku{At: d.At, Text: d.Text})
+				}
+				a.mode, a.bili = modeBili, &biliApp{player: bp}
+				dm, replay = &bp.dm, a.biliTogglePlay
+				stage = func(c *ui.Context) { a.biliStage(c, a.bili, bp, false) }
+			case "Hongguo":
+				hp := &hgPlayer{episodes: []hg.Episode{{ID: "ep1"}}, pl: players{vp: vp}, finished: true, paused: true}
+				for _, d := range comments {
+					hp.danmaku = append(hp.danmaku, hg.Danmaku{At: d.At, Text: d.Text})
+				}
+				a.mode, a.hg = modeHongguo, &hgApp{player: hp}
+				dm, replay = &hp.dm, a.hgTogglePlay
+				stage = func(c *ui.Context) { a.hgStage(c, a.hg, hp) }
+			}
 
+			now := time.Now()
+			a.now = func() time.Time { return now }
+			tt := ui.NewTesterWith(stage, 640, 360, ui.TesterOptions{Now: now})
+			a.now = tt.Now
+			vp.setPos(end)
+			tt.Frame()
+			if dm.lanes == 0 {
+				t.Fatal("ending danmaku never laid out")
+			}
+			for lane, tail := range dm.tail[:dm.lanes] {
+				if !tail.used || tail.at != end-time.Second {
+					t.Fatalf("closing comments did not fill lane %d", lane)
+				}
+			}
+
+			replay()
+			if !vp.Seeking() || vp.Position() != end || len(vp.seeks) != 1 || vp.seeks[0] != 0 {
+				t.Fatal("replay did not start a pending seek from the end to zero")
+			}
+			tt.Frame() // The old position is still visible when the overlay paints.
+			vp.completeSeek()
+			tt.Frame()
+			vp.setPos(2 * time.Second)
+			tt.Frame()
+
+			lane, placed := dm.lane[opening]
+			withDanmaku := tt.Image()
+			a.dmOff = true
+			tt.Frame()
+			withoutDanmaku := tt.Image()
+			pixels := 0
+			laneY := dmTop + max(0, lane)*a.dmLaneHeight()
+			for y := laneY; y < laneY+a.dmLaneHeight(); y++ {
+				for x := 0; x < withDanmaku.Bounds().Dx(); x++ {
+					if withDanmaku.RGBAAt(x, y) != withoutDanmaku.RGBAAt(x, y) {
+						pixels++
+					}
+				}
+			}
+			if !placed || lane < 0 || lane >= dm.lanes || pixels == 0 {
+				t.Fatalf("opening danmaku after replay: placed=%v lane=%d painted pixels=%d", placed, lane, pixels)
+			}
+			t.Logf("opening danmaku after replay: lane=%d painted pixels=%d", lane, pixels)
+		})
+	}
 }

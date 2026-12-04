@@ -1052,6 +1052,8 @@ func (a *app) danmakuText(text string) *dmShaped {
 // paints up to a frame's length after that (9 ms measured at 144 Hz), so a
 // clock read in fly, set back by late, places each frame's comments at the
 // frame's own time and they move evenly, not by how late their layer painted.
+// During a pending seek, fly skips layout because the player clock can still
+// report the old position and fill the lanes that the seek just reset.
 func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration)) {
 	if a.dmOff {
 		a.clearDanmakuCanvases()
