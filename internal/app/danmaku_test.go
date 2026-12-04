@@ -7,6 +7,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/hg"
 )
 
 func TestDanmakuFieldPruneBounded(t *testing.T) {
@@ -143,4 +144,46 @@ func TestDanmakuClearCanvasesOnModeSwitchAndStop(t *testing.T) {
 	seedCaches()
 	a.hgStopPlayer()
 	assertCleared("hgStopPlayer")
+}
+
+func TestLongVideoReplayResetsDanmakuLanes(t *testing.T) {
+	opening := []dy.Danmaku{{At: 1 * time.Second, Text: "片头弹幕"}}
+	ending := make([]dy.Danmaku, 600)
+	for i := range ending {
+		ending[i] = dy.Danmaku{
+			At:   10*time.Minute + time.Duration(i)*200*time.Millisecond,
+			Text: fmt.Sprintf("片尾弹幕-%d", i),
+		}
+	}
+	list := append(append([]dy.Danmaku(nil), opening...), ending...)
+
+	// Bilibili replay after finishing.
+	bp := &biliPlayer{
+		video:    bili.Video{BVID: "BV1replay"},
+		pl:       players{vp: &fakeHGVideoPlayer{dur: 12 * time.Minute, pos: 12 * time.Minute}},
+		finished: true,
+	}
+	a := withRoots(&app{mode: modeBili, pages: []*page{stub("feed", 1)}, bili: &biliApp{player: bp}})
+	// Simulate pruned field whose laneUntil sits near the end of the video.
+	if flying, _ := flyDanmakuIn(a, &bp.dm, list, sameDanmaku, 12*time.Minute, 1280, 720, 8*time.Second, dmPointer{}); len(flying) == 0 {
+		t.Fatal("expected ending danmaku to fly")
+	}
+	a.biliTogglePlay()
+	if flying, _ := flyDanmakuIn(a, &bp.dm, list, sameDanmaku, 2*time.Second, 1280, 720, 8*time.Second, dmPointer{}); len(flying) == 0 || flying[0].d.Text != "片头弹幕" {
+		t.Fatalf("bili replay opening danmaku missing: %+v", flying)
+	}
+
+	// Hongguo replay after finishing.
+	hp := &hgPlayer{
+		episodes: []hg.Episode{{ID: "ep1", Duration: 12 * time.Minute}},
+		pl:       players{vp: &fakeHGVideoPlayer{dur: 12 * time.Minute, pos: 12 * time.Minute}},
+		finished: true,
+	}
+	a.mode, a.hg = modeHongguo, &hgApp{player: hp}
+	_, _ = flyDanmakuIn(a, &hp.dm, list, sameDanmaku, 12*time.Minute, 1280, 720, 8*time.Second, dmPointer{})
+	a.hgTogglePlay()
+	if flying, _ := flyDanmakuIn(a, &hp.dm, list, sameDanmaku, 2*time.Second, 1280, 720, 8*time.Second, dmPointer{}); len(flying) == 0 || flying[0].d.Text != "片头弹幕" {
+		t.Fatalf("hg replay opening danmaku missing: %+v", flying)
+	}
+
 }

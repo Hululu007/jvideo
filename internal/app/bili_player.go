@@ -1145,7 +1145,7 @@ func (a *app) biliTogglePlay() {
 	}
 	if bp.finished {
 		bp.finished = false
-		bp.jump(0)
+		a.biliSeek(bp, 0)
 		bp.paused = false
 		bp.playMedia(a.loudness(), a.muted)
 		return
