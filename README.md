@@ -136,7 +136,7 @@ go test ./internal/...
 
 ### 官网
 
-主站是 [jvideo.imfourj.cn](https://jvideo.imfourj.cn/)，源码在 `website/`，用 `./scripts/deploy-website.sh` 发布。合并到 `main` 时，GitHub Actions 会同步一份到 [GitHub Pages](https://deepfry666.github.io/jvideo)。版本号、下载地址、体积和 SHA-256 取自国内镜像，不用手工改。
+主站是 [jvideo.imfourj.cn](https://jvideo.imfourj.cn/)，源码在 `website/`。发版或合并到 `main` 时，GitHub Actions 会同时发布主站和 [GitHub Pages](https://deepfry666.github.io/jvideo)；`./scripts/deploy-website.sh` 只作手动兜底。版本号、下载地址、体积和 SHA-256 取自国内镜像，不用手工改。
 
 ### 本地打包
 

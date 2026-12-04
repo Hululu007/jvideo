@@ -41,3 +41,63 @@ jobs:
           path: _site
       - id: deployment
         uses: actions/deploy-pages@v5
+
+  deploy-cn:
+    name: 发布国内官网 jvideo.imfourj.cn
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          persist-credentials: false
+      - name: 写入当前正式版信息
+        run: python3 website/build.py _site
+      - name: 通过受限部署通道推送
+        shell: bash
+        env:
+          MIRROR_HOST: ${{ secrets.JVIDEO_MIRROR_HOST }}
+          MIRROR_SSH_KEY: ${{ secrets.JVIDEO_MIRROR_SSH_KEY }}
+          MIRROR_KNOWN_HOSTS: ${{ secrets.JVIDEO_MIRROR_SSH_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MIRROR_HOST}" ] || [ -z "${MIRROR_SSH_KEY}" ] || [ -z "${MIRROR_KNOWN_HOSTS}" ]; then
+            if [ "${GITHUB_REPOSITORY}" = "deepfry666/jvideo" ]; then
+              echo "::error::主仓库缺少部署密钥，国内官网会停在旧版本。"
+              exit 1
+            fi
+            echo "::notice::Fork 仓库未配置部署密钥，跳过国内官网。"
+            exit 0
+          fi
+          test -s _site/index.html
+          workdir=$(mktemp -d)
+          trap 'rm -rf "$workdir"' EXIT
+          (cd _site && find . -type f -print0 | sort -z | tar --null -T - -czf "$workdir/site.tar.gz")
+          sha=$(sha256sum "$workdir/site.tar.gz" | awk '{print $1}')
+          printf '%s\n' "$MIRROR_SSH_KEY" > "$workdir/id_ed25519"
+          chmod 600 "$workdir/id_ed25519"
+          printf '%s\n' "$MIRROR_KNOWN_HOSTS" > "$workdir/known_hosts"
+          for attempt in 1 2 3; do
+            if ssh -i "$workdir/id_ed25519" \
+              -o BatchMode=yes -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$workdir/known_hosts" \
+              -o ConnectTimeout=15 \
+              "root@${MIRROR_HOST}" "publish-site ${sha}" < "$workdir/site.tar.gz"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "::error::国内官网发布重试 3 次后仍失败。"
+              exit 1
+            fi
+            sleep 5
+          done
+      - name: 核对线上版本
+        shell: bash
+        run: |
+          set -euo pipefail
+          want=$(grep -oE 'releases/v[0-9]+\.[0-9]+\.[0-9]+/' _site/index.html | head -1)
+          curl -fsSL --retry 3 --retry-delay 3 --max-time 20 https://jvideo.imfourj.cn/ | grep -qF "$want" \
+            || { echo "::error::jvideo.imfourj.cn 没有显示 ${want}"; exit 1; }
+          echo "jvideo.imfourj.cn 已更新到 ${want}"
