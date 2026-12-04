@@ -739,6 +739,24 @@ func TestLivePhotoPlaysClip(t *testing.T) {
 	}
 }
 
+// A 实况 clip shorter than its picture's dwell plays once; then the
+// picture shows still, the clip paused, till the next picture (#59).
+func TestLivePhotoClipPlaysOnce(t *testing.T) {
+	o := &clipOpener{}
+	a, tt, _ := newAlbumAppWith(t, func(a *app) { a.openLivePhoto = o.open }, liveAlbum("p", 2, "https://x.test/m.mp3", map[int]time.Duration{0: 2 * time.Second}))
+	s := a.cur().list[0]
+	waitFor(t, a, tt, func() bool { return showsClip(tt, 400, 300) })
+	run(a, tt, 2*time.Second-clipEndMargin-200*time.Millisecond)
+	if !showsClip(tt, 400, 300) {
+		t.Fatal("the clip gave way before playing through")
+	}
+	run(a, tt, 400*time.Millisecond)
+	_, open := o.clips()
+	if s.clock.idx != 0 || showsClip(tt, 400, 300) || len(open) != 1 || open[0].Playing() {
+		t.Fatalf("played through: picture %d, clip shown %v, %d open, playing %v", s.clock.idx, showsClip(tt, 400, 300), len(open), len(open) == 1 && open[0].Playing())
+	}
+}
+
 // A pause, by Space, a press on the picture or 查看原图, holds the clip, the
 // slideshow and the music together; playing again plays them together. 清屏
 // hides the badge.
