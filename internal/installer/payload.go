@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -266,8 +267,23 @@ func OpenBundle(exePath string) (*Bundle, error) {
 	}, nil
 }
 
+// renameWithRetry retries os.Rename briefly on transient Windows file-lock
+// errors (e.g. antivirus/Defender scanning a freshly written executable).
+func renameWithRetry(oldpath, newpath string) error {
+	var err error
+	for attempt := range 20 {
+		err = os.Rename(oldpath, newpath)
+		if err == nil || !isTransientRenameErr(err) {
+			return err
+		}
+		time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+	}
+	return err
+}
+
 // CopyStubTo writes only the executable stub (excluding the compressed app
-// payload) to destPath, producing a clean Uninstall.exe.
+// payload) to destPath via a sibling temp file + atomic rename, producing a
+// clean Uninstall.exe without truncating an existing copy on failure.
 func (b *Bundle) CopyStubTo(destPath string) error {
 	src, err := os.Open(b.Path)
 	if err != nil {
@@ -275,24 +291,34 @@ func (b *Bundle) CopyStubTo(destPath string) error {
 	}
 	defer src.Close()
 
-	if err := os.MkdirAll(filepath.Dir(destPath), 0o755); err != nil {
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	dst, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o755)
+	dst, err := os.CreateTemp(dir, ".uninstall-*.tmp")
 	if err != nil {
 		return err
 	}
+	tmpPath := dst.Name()
 	_, err = io.CopyN(dst, src, b.StubSize)
-	closeErr := dst.Close()
+	if closeErr := dst.Close(); err == nil {
+		err = closeErr
+	}
 	if err != nil {
-		_ = os.Remove(destPath)
+		_ = os.Remove(tmpPath)
 		return err
 	}
-	return closeErr
+	_ = os.Chmod(tmpPath, 0o755)
+	if err := renameWithRetry(tmpPath, destPath); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }
 
-// extractTo records each opened file before copying it, so interrupted
-// installs also track files that were only partially written.
+// extractTo unpacks the entire bundle into a same-volume staging directory
+// first, then commits files into root with backup & rollback so an interrupted
+// or corrupt upgrade never leaves a truncated Jvideo.exe behind.
 func (b *Bundle) extractTo(root *os.Root, onProgress func(doneBytes, totalBytes int64, relPath string), recordFile func(string) error) error {
 	f, err := os.Open(b.Path)
 	if err != nil {
@@ -306,6 +332,24 @@ func (b *Bundle) extractTo(root *os.Root, onProgress func(doneBytes, totalBytes 
 		return fmt.Errorf("无法读取压缩数据: %w", err)
 	}
 	defer zr.Close()
+
+	stageDir, err := os.MkdirTemp(root.Name(), ".jvideo-stage-*")
+	if err != nil {
+		return fmt.Errorf("创建暂存目录失败: %w", err)
+	}
+	defer os.RemoveAll(stageDir)
+
+	stageRoot, err := os.OpenRoot(stageDir)
+	if err != nil {
+		return fmt.Errorf("打开暂存目录失败: %w", err)
+	}
+	defer stageRoot.Close()
+
+	type stagedEntry struct {
+		cleanRel string
+		target   string
+	}
+	var staged []stagedEntry
 
 	tr := tar.NewReader(zr)
 	total := b.Meta.InstalledSize
@@ -332,37 +376,20 @@ func (b *Bundle) extractTo(root *os.Root, onProgress func(doneBytes, totalBytes 
 
 		switch hdr.Typeflag {
 		case tar.TypeDir:
-			if err := root.MkdirAll(target, 0o755); err != nil {
+			if err := stageRoot.MkdirAll(target, 0o755); err != nil {
 				return err
 			}
 		case tar.TypeReg, tar.TypeRegA:
-			if err := root.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			if err := stageRoot.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
 			}
 			mode := os.FileMode(hdr.Mode)
 			if mode == 0 {
 				mode = 0o644
 			}
-			out, err := root.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, mode)
-			created := err == nil
-			if errors.Is(err, fs.ErrExist) {
-				out, err = root.OpenFile(target, os.O_WRONLY, mode)
-			}
+			out, err := stageRoot.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
 			if err != nil {
 				return err
-			}
-			if err := recordFile(cleanRel); err != nil {
-				_ = out.Close()
-				if created {
-					_ = root.Remove(target)
-				}
-				return err
-			}
-			if !created {
-				if err := out.Truncate(0); err != nil {
-					_ = out.Close()
-					return err
-				}
 			}
 			buf := make([]byte, 64*1024)
 			for {
@@ -388,7 +415,75 @@ func (b *Bundle) extractTo(root *os.Root, onProgress func(doneBytes, totalBytes 
 			if err := out.Close(); err != nil {
 				return err
 			}
+			staged = append(staged, stagedEntry{cleanRel: cleanRel, target: target})
 		}
+	}
+
+	// Commit staged files into root with rollback if any replacement fails.
+	backupDir, err := os.MkdirTemp(root.Name(), ".jvideo-backup-*")
+	if err != nil {
+		return fmt.Errorf("创建备份目录失败: %w", err)
+	}
+	keepBackup := false
+	defer func() {
+		if !keepBackup {
+			_ = os.RemoveAll(backupDir)
+		}
+	}()
+
+	type swappedEntry struct {
+		target     string
+		hadOld     bool
+		backupPath string
+	}
+	swapped := make([]swappedEntry, 0, len(staged))
+	rollback := func() {
+		for i := len(swapped) - 1; i >= 0; i-- {
+			sw := swapped[i]
+			dstAbs := filepath.Join(root.Name(), sw.target)
+			_ = os.Remove(dstAbs)
+			if sw.hadOld {
+				if rerr := renameWithRetry(sw.backupPath, dstAbs); rerr != nil {
+					keepBackup = true
+				}
+			}
+		}
+	}
+
+	for i, ent := range staged {
+		if err := root.MkdirAll(filepath.Dir(ent.target), 0o755); err != nil {
+			rollback()
+			return err
+		}
+		if err := recordFile(ent.cleanRel); err != nil {
+			rollback()
+			return err
+		}
+		dstAbs := filepath.Join(root.Name(), ent.target)
+		srcAbs := filepath.Join(stageDir, ent.target)
+		var sw swappedEntry
+		sw.target = ent.target
+		if _, statErr := root.Lstat(ent.target); statErr == nil {
+			sw.backupPath = filepath.Join(backupDir, fmt.Sprintf("%d.bak", i))
+			if err := renameWithRetry(dstAbs, sw.backupPath); err != nil {
+				rollback()
+				return fmt.Errorf("备份旧文件 %s 失败: %w", ent.cleanRel, err)
+			}
+			sw.hadOld = true
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			rollback()
+			return statErr
+		}
+		if err := renameWithRetry(srcAbs, dstAbs); err != nil {
+			if sw.hadOld {
+				if rerr := renameWithRetry(sw.backupPath, dstAbs); rerr != nil {
+					keepBackup = true
+				}
+			}
+			rollback()
+			return fmt.Errorf("替换文件 %s 失败: %w", ent.cleanRel, err)
+		}
+		swapped = append(swapped, sw)
 	}
 	return nil
 }

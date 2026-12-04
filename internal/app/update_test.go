@@ -583,3 +583,274 @@ func TestWhatsNewDialogAfterUpgrade(t *testing.T) {
 		t.Fatalf("expected jump to settingsUpdate: whatsNew=%v settings=%v page=%v", next.upd.whatsNewOpen, next.settingsOpen, next.settingsPage)
 	}
 }
+
+func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
+	installerName := "jvideo-setup-0.3.0-amd64.exe"
+	githubPayload := []byte("github-verified-installer-binary-0.3.0")
+	ghSumBytes := sha256.Sum256(githubPayload)
+	githubSum := hex.EncodeToString(ghSumBytes[:])
+
+	mirrorPayload := []byte("mirror-installer-binary-0.3.0")
+	mrSumBytes := sha256.Sum256(mirrorPayload)
+	mirrorSum := hex.EncodeToString(mrSumBytes[:])
+
+	newDualFeedUpdater := func(
+		t *testing.T,
+		mirrorHandler http.HandlerFunc,
+		githubHandler http.HandlerFunc,
+		launchFn func(string) error,
+	) (*releaseUpdater, *httptest.Server, *httptest.Server) {
+		t.Helper()
+		var mirrorSrv, githubSrv *httptest.Server
+		mirrorSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/latest.json" {
+				_ = json.NewEncoder(w).Encode(releaseFeed{
+					TagName: "v0.3.0",
+					Body:    "- 镜像说明",
+					HTMLURL: mirrorSrv.URL + "/releases/tag/v0.3.0",
+					Assets: []releaseAsset{
+						{Name: installerName, Size: int64(len(mirrorPayload)), BrowserDownloadURL: mirrorSrv.URL + "/files/" + installerName},
+						{Name: checksumAssetName, Size: 100, BrowserDownloadURL: mirrorSrv.URL + "/files/" + checksumAssetName},
+					},
+				})
+				return
+			}
+			mirrorHandler(w, r)
+		}))
+		t.Cleanup(mirrorSrv.Close)
+
+		githubSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/latest.json" {
+				_ = json.NewEncoder(w).Encode(releaseFeed{
+					TagName: "v0.3.0",
+					Body:    "- GitHub 说明",
+					HTMLURL: githubSrv.URL + "/releases/tag/v0.3.0",
+					Assets: []releaseAsset{
+						{Name: installerName, Size: int64(len(githubPayload)), BrowserDownloadURL: githubSrv.URL + "/files/" + installerName},
+						{Name: checksumAssetName, Size: 100, BrowserDownloadURL: githubSrv.URL + "/files/" + checksumAssetName},
+					},
+				})
+				return
+			}
+			githubHandler(w, r)
+		}))
+		t.Cleanup(githubSrv.Close)
+
+		u := &releaseUpdater{
+			feeds:          []string{mirrorSrv.URL + "/latest.json", githubSrv.URL + "/latest.json"},
+			currentVersion: func() string { return "0.2.0" },
+			goos:           "windows",
+			goarch:         "amd64",
+			packaged:       func() bool { return true },
+			httpClient:     githubSrv.Client(),
+			allowAnyHost:   true,
+			tempDir:        t.TempDir(),
+			launchSetup:    launchFn,
+		}
+		return u, mirrorSrv, githubSrv
+	}
+
+	goodGitHub := func(hits *int) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/files/" + checksumAssetName:
+				*hits++
+				fmt.Fprintf(w, "%s  %s\n", githubSum, installerName)
+			case "/files/" + installerName:
+				*hits++
+				w.Header().Set("Content-Length", fmt.Sprint(len(githubPayload)))
+				_, _ = w.Write(githubPayload)
+			default:
+				http.NotFound(w, r)
+			}
+		}
+	}
+
+	t.Run("mirror_404_falls_back_to_github", func(t *testing.T) {
+		var ghHits int
+		var launched string
+		u, _, _ := newDualFeedUpdater(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/files/"+checksumAssetName {
+					fmt.Fprintf(w, "%s  %s\n", mirrorSum, installerName)
+					return
+				}
+				http.NotFound(w, r)
+			},
+			goodGitHub(&ghHits),
+			func(p string) error { launched = p; return nil },
+		)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("install should fall back to GitHub on mirror 404: %v", err)
+		}
+		if ghHits < 2 || launched == "" {
+			t.Fatalf("expected GitHub checksum+installer fetch and launch: ghHits=%d launched=%q", ghHits, launched)
+		}
+		got, err := os.ReadFile(launched)
+		if err != nil || string(got) != string(githubPayload) {
+			t.Fatalf("launched payload mismatch: err=%v got=%q", err, got)
+		}
+	})
+
+	t.Run("mirror_bad_hash_falls_back_to_github", func(t *testing.T) {
+		var ghHits int
+		var launched string
+		u, _, _ := newDualFeedUpdater(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/files/" + checksumAssetName:
+					fmt.Fprintf(w, "%s  %s\n", strings.Repeat("a", 64), installerName)
+				case "/files/" + installerName:
+					_, _ = w.Write(mirrorPayload)
+				default:
+					http.NotFound(w, r)
+				}
+			},
+			goodGitHub(&ghHits),
+			func(p string) error { launched = p; return nil },
+		)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("install should fall back to GitHub on mirror hash mismatch: %v", err)
+		}
+		if ghHits < 2 || launched == "" {
+			t.Fatalf("expected GitHub fallback after mirror hash mismatch: ghHits=%d launched=%q", ghHits, launched)
+		}
+		got, err := os.ReadFile(launched)
+		if err != nil || string(got) != string(githubPayload) {
+			t.Fatalf("launched payload mismatch: err=%v got=%q", err, got)
+		}
+	})
+
+	t.Run("both_sources_bad_fails_and_cleans_temp", func(t *testing.T) {
+		var launchCount int
+		u, _, _ := newDualFeedUpdater(t,
+			func(w http.ResponseWriter, r *http.Request) { http.NotFound(w, r) },
+			func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/files/" + checksumAssetName:
+					fmt.Fprintf(w, "%s  %s\n", strings.Repeat("b", 64), installerName)
+				case "/files/" + installerName:
+					_, _ = w.Write(githubPayload)
+				default:
+					http.NotFound(w, r)
+				}
+			},
+			func(string) error { launchCount++; return nil },
+		)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err == nil {
+			t.Fatal("expected error when both sources are bad")
+		}
+		if launchCount != 0 {
+			t.Fatalf("installer launched %d times when both sources failed", launchCount)
+		}
+		if entries, _ := os.ReadDir(u.tempDir); len(entries) != 0 {
+			t.Fatalf("leftover temp dirs: %v", entries)
+		}
+	})
+
+	t.Run("mirror_timeout_falls_back_to_github", func(t *testing.T) {
+		var ghHits int
+		var launched string
+		u, mirrorSrv, _ := newDualFeedUpdater(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "should be intercepted as dial timeout", http.StatusGatewayTimeout)
+			},
+			goodGitHub(&ghHits),
+			func(p string) error { launched = p; return nil },
+		)
+		baseRT := u.httpClient.Transport
+		if baseRT == nil {
+			baseRT = http.DefaultTransport
+		}
+		u.httpClient = &http.Client{
+			Transport: updateRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.HasPrefix(r.URL.String(), mirrorSrv.URL+"/files/") {
+					return nil, fmt.Errorf("dial tcp: i/o timeout: %w", context.DeadlineExceeded)
+				}
+				return baseRT.RoundTrip(r)
+			}),
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("install failed on mirror timeout instead of falling back to GitHub: %v", err)
+		}
+		if ghHits == 0 || launched == "" {
+			t.Fatalf("expected GitHub fallback after mirror timeout: ghHits=%d launched=%q", ghHits, launched)
+		}
+	})
+
+	t.Run("cancel_does_not_fallback_to_github", func(t *testing.T) {
+		var ghHits int
+		ctx, cancel := context.WithCancel(context.Background())
+		u, _, _ := newDualFeedUpdater(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				cancel()
+				<-r.Context().Done()
+			},
+			goodGitHub(&ghHits),
+			func(string) error { return nil },
+		)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check: rel=%+v err=%v", rel, err)
+		}
+		err = rel.install(ctx, nil)
+		if err == nil || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected context.Canceled, got %v", err)
+		}
+		if ghHits != 0 {
+			t.Fatalf("canceled install switched to GitHub (%d hits)", ghHits)
+		}
+	})
+
+	t.Run("launch_failure_does_not_retry_next_source", func(t *testing.T) {
+		var ghHits int
+		var launchCalls int
+		u, _, _ := newDualFeedUpdater(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/files/" + checksumAssetName:
+					fmt.Fprintf(w, "%s  %s\n", mirrorSum, installerName)
+				case "/files/" + installerName:
+					_, _ = w.Write(mirrorPayload)
+				default:
+					http.NotFound(w, r)
+				}
+			},
+			goodGitHub(&ghHits),
+			func(string) error {
+				launchCalls++
+				return errors.New("uac denied")
+			},
+		)
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err == nil {
+			t.Fatal("expected launch failure error")
+		}
+		if launchCalls != 1 || ghHits != 0 {
+			t.Fatalf("launch failure must not switch source or relaunch: launchCalls=%d ghHits=%d", launchCalls, ghHits)
+		}
+	})
+}
+
+type updateRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f updateRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

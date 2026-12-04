@@ -302,33 +302,70 @@ func (a *app) current() settings {
 	}
 }
 
+const settingsSaveDebounce = 400 * time.Millisecond
+
+func (s settings) clone() settings {
+	s.DanmakuBlock = slices.Clone(s.DanmakuBlock)
+	s.KeyBindings = maps.Clone(s.KeyBindings)
+	return s
+}
+
 func (a *app) saveSettings() {
 	a.saveSettingsAt(time.Now(), true)
 }
 
-// saveSettingsAt returns when the view should try again after a failed write.
+// saveSettingsAt persists changed settings atomically (owner-only 0600) and
+// returns when the view should try again (for debounce or after a failed write).
 func (a *app) saveSettingsAt(now time.Time, force bool) time.Duration {
 	const retryDelay = 5 * time.Second
 	s := a.current()
 	if a.settingsFile == "" || s.equal(a.saved) {
 		a.settingsRetryAt = time.Time{}
+		a.settingsDirtyAt = time.Time{}
+		a.settingsPendingValid = false
 		return 0
+	}
+	if !force && a.settingsDebounce > 0 {
+		if !a.settingsPendingValid || !s.equal(a.settingsPending) {
+			a.settingsPending = s.clone()
+			a.settingsPendingValid = true
+			a.settingsDirtyAt = now
+			return a.settingsDebounce
+		}
+		if wait := a.settingsDirtyAt.Add(a.settingsDebounce).Sub(now); wait > 0 {
+			return wait
+		}
 	}
 	if wait := a.settingsRetryAt.Sub(now); !force && wait > 0 {
 		return wait
 	}
 	b, err := json.MarshalIndent(s, "", "  ")
-	tmp := a.settingsFile + ".tmp"
+	dir := filepath.Dir(a.settingsFile)
 	if err == nil {
-		err = os.MkdirAll(filepath.Dir(a.settingsFile), 0o755)
+		err = os.MkdirAll(dir, 0o700)
+	}
+	var tmpPath string
+	if err == nil {
+		var f *os.File
+		f, err = os.CreateTemp(dir, ".settings-*.tmp")
+		if err == nil {
+			tmpPath = f.Name()
+			_, err = f.Write(b)
+			if closeErr := f.Close(); err == nil {
+				err = closeErr
+			}
+			if err == nil {
+				_ = os.Chmod(tmpPath, 0o600)
+			}
+		}
 	}
 	if err == nil {
-		err = os.WriteFile(tmp, b, 0o644)
-	}
-	if err == nil {
-		err = os.Rename(tmp, a.settingsFile)
+		err = os.Rename(tmpPath, a.settingsFile)
 	}
 	if err != nil {
+		if tmpPath != "" {
+			_ = os.Remove(tmpPath)
+		}
 		firstFailure := a.settingsRetryAt.IsZero()
 		a.settingsRetryAt = now.Add(retryDelay)
 		if firstFailure {
@@ -337,8 +374,10 @@ func (a *app) saveSettingsAt(now time.Time, force bool) time.Duration {
 		}
 		return retryDelay
 	}
-	a.saved = s
+	a.saved = s.clone()
 	a.settingsRetryAt = time.Time{}
+	a.settingsDirtyAt = time.Time{}
+	a.settingsPendingValid = false
 	return 0
 }
 

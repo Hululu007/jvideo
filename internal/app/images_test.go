@@ -49,7 +49,7 @@ func TestImages(t *testing.T) {
 	im.sweep()  // the frame that showed them all
 	im.get("a") // the next frame shows only a
 	im.sweep()
-	if len(im.m) != 1 || im.m["a"] == nil {
+	if len(im.m) != keepPictures || im.m["a"] == nil {
 		t.Fatalf("after sweeping %d pictures", len(im.m))
 	}
 	var none *images

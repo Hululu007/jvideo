@@ -2,11 +2,13 @@ package app
 
 import (
 	"bytes"
+	"cmp"
 	"fmt"
 	"image"
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
+	"slices"
 
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/draw"
@@ -23,7 +25,8 @@ type images struct {
 	decoding      chan struct{} // full-size source images being decoded at once
 	cacheDir      string        // optional bounded disk cache of scaled cover bytes
 	frame         int
-	gen           int // bumped by clear to discard in-flight downloads
+	touchSeq      uint64 // monotonic access order for stable LRU tie-breaking within one frame
+	gen           int    // bumped by clear to discard in-flight downloads
 	bytes         int
 	releasePixels bool        // true on GPU windows: drop CPU pixels after GPU upload
 	failed        func(error) // on the main thread, when a picture fails to load
@@ -33,10 +36,11 @@ type images struct {
 type picture struct {
 	bmp      *ui.Bitmap
 	loading  bool
-	failed   bool // kept, so a broken address is not asked for every frame
-	used     int  // the frame that last showed it
-	drawn    int  // first frame (1-based) that returned bmp to the view
-	released bool // ReleasePixels called after GPU upload
+	failed   bool   // kept, so a broken address is not asked for every frame
+	used     int    // the frame that last showed it
+	order    uint64 // monotonic touchSeq when last accessed
+	drawn    int    // first frame (1-based) that returned bmp to the view
+	released bool   // ReleasePixels called after GPU upload
 	bytes    int
 }
 
@@ -93,12 +97,15 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 		default:
 			return nil // the next redraw retries visible pictures; no unbounded map or queue
 		}
-		p = &picture{loading: true, used: im.frame}
+		im.touchSeq++
+		p = &picture{loading: true, used: im.frame, order: im.touchSeq}
 		im.m[key] = p
 		go im.load(url, p, maxEdge, im.gen)
 		return nil
 	}
+	im.touchSeq++
 	p.used = im.frame
+	p.order = im.touchSeq
 	if p.bmp == nil && !p.loading && !p.failed {
 		select {
 		case im.slots <- struct{}{}:
@@ -185,11 +192,33 @@ func (im *images) sweep() {
 		keep, budget = im.keep, im.budget
 	}
 	if len(im.m) > keep || im.bytes > budget {
-		for url, p := range im.m {
+		type candidate struct {
+			key   string
+			used  int
+			order uint64
+			p     *picture
+		}
+		evictable := make([]candidate, 0, len(im.m))
+		for key, p := range im.m {
 			if !p.loading && p.used < im.frame {
-				im.bytes -= p.bytes
-				delete(im.m, url)
+				evictable = append(evictable, candidate{key: key, used: p.used, order: p.order, p: p})
 			}
+		}
+		slices.SortFunc(evictable, func(a, b candidate) int {
+			if c := cmp.Compare(a.used, b.used); c != 0 {
+				return c
+			}
+			if c := cmp.Compare(a.order, b.order); c != 0 {
+				return c
+			}
+			return cmp.Compare(a.key, b.key)
+		})
+		for _, e := range evictable {
+			if len(im.m) <= keep && im.bytes <= budget {
+				break
+			}
+			im.bytes -= e.p.bytes
+			delete(im.m, e.key)
 		}
 	}
 	im.frame++

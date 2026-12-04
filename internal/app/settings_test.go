@@ -5,6 +5,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -768,5 +769,76 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	}
 	if parseNeteaseStartPageRoot(reloaded.neteaseStartPage) != neteaseRootPlaylists {
 		t.Fatalf("netease start root = %v, want neteaseRootPlaylists", parseNeteaseStartPageRoot(reloaded.neteaseStartPage))
+	}
+}
+
+func TestSettingsDebounceCoalescesRapidChangesAndFlushesOnForce(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	a.settingsDebounce = settingsSaveDebounce
+
+	t0 := time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)
+	// Simulate 30 rapid slider frames (every 16ms) — none should write to disk yet.
+	for i := 1; i <= 30; i++ {
+		a.setVolume(float64(i)/100.0, false)
+		delay := a.saveSettingsAt(t0.Add(time.Duration(i)*16*time.Millisecond), false)
+		if delay != settingsSaveDebounce {
+			t.Fatalf("frame %d: delay=%v, want %v", i, delay, settingsSaveDebounce)
+		}
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("expected no disk write during rapid slider drag, stat err=%v", err)
+	}
+
+	// Halfway through debounce window: still waiting, returning remaining time.
+	lastChange := t0.Add(30 * 16 * time.Millisecond)
+	if wait := a.saveSettingsAt(lastChange.Add(150*time.Millisecond), false); wait != settingsSaveDebounce-150*time.Millisecond {
+		t.Fatalf("mid-debounce wait = %v, want %v", wait, settingsSaveDebounce-150*time.Millisecond)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Fatalf("expected no disk write before debounce elapses, stat err=%v", err)
+	}
+
+	// Once debounce elapses, one write flushes the latest value.
+	if wait := a.saveSettingsAt(lastChange.Add(settingsSaveDebounce), false); wait != 0 {
+		t.Fatalf("post-debounce wait = %v, want 0", wait)
+	}
+	reloaded := &app{}
+	reloaded.loadSettings(file)
+	if math.Abs(reloaded.volume-0.30) > 1e-9 {
+		t.Fatalf("reloaded volume = %v, want 0.30", reloaded.volume)
+	}
+
+	// Force save (e.g. app quit) flushes immediately without waiting for debounce.
+	a.setVolume(0.85, false)
+	if wait := a.saveSettingsAt(lastChange.Add(settingsSaveDebounce+10*time.Millisecond), false); wait != settingsSaveDebounce {
+		t.Fatalf("expected pending debounce, got %v", wait)
+	}
+	if wait := a.saveSettingsAt(lastChange.Add(settingsSaveDebounce+20*time.Millisecond), true); wait != 0 {
+		t.Fatalf("force save wait = %v, want 0", wait)
+	}
+	reloaded2 := &app{}
+	reloaded2.loadSettings(file)
+	if math.Abs(reloaded2.volume-0.85) > 1e-9 {
+		t.Fatalf("reloaded2 volume = %v, want 0.85", reloaded2.volume)
+	}
+}
+
+func TestSettingsFilePermissionsOwnerOnly(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "sub", "settings.json")
+	a := &app{}
+	a.loadSettings(file)
+	a.hgSignerToken = "secret-signer-token"
+	a.saveSettings()
+
+	info, err := os.Stat(file)
+	if err != nil {
+		t.Fatalf("stat settings.json: %v", err)
+	}
+	if runtime.GOOS != "windows" {
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("settings.json mode = %#o, want 0600", perm)
+		}
 	}
 }
