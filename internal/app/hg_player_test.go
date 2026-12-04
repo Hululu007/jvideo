@@ -1426,6 +1426,40 @@ func TestHGPlayerForwardsServiceMediaClientToStreamOptions(t *testing.T) {
 	}
 }
 
+func TestHGInvalidMediaTypeTriesNextRendition(t *testing.T) {
+	for _, audio := range []string{"", "https://cdn.example/audio.mp4"} {
+		t.Run(onOff(audio == "", "MP4", "DASH"), func(t *testing.T) {
+			var resolves atomic.Int32
+			svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+				resolves.Add(1)
+				return hg.Playback{EpisodeID: id, AudioURL: audio, ExpiresAt: time.Now().Add(time.Hour), Streams: []hg.Stream{
+					{Definition: "1080p", Height: 1920, Codec: "bytevc1", URL: "https://cdn.example/1080", BackupURL: "https://mirror.example/1080"},
+					{Definition: "540p", Height: 960, Codec: "bytevc1", URL: "https://cdn.example/540"},
+				}}, nil
+			}}
+			a, tt, opened, mu := newHGPlayerTestEnv(t, svc, time.Minute)
+			a.switchMode(modeHongguo)
+			a.hgOpenPlayer(hg.Series{ID: "s", Title: "测试剧"}, []hg.Episode{{ID: "ep", Index: 1}}, 0)
+			waitUntil(t, a, tt, "first rendition", func() bool { return a.hg.player.pl.vp != nil })
+			first := a.hg.player.pl.vp.(*fakeHGVideoPlayer)
+			failure := errors.New("video: Media Foundation could not play the video (error 4, 0xc00d36b4)")
+			first.setErr(failure)
+			waitUntil(t, a, tt, "lower rendition after decoder rejected first", func() bool { return a.hg.player.pl.vp != nil && a.hg.player.pl.vp != first })
+			mu.Lock()
+			if len(*opened) != 2 || (*opened)[1].url != "https://cdn.example/540" {
+				t.Fatalf("expected a different rendition after format failure, got %v", *opened)
+			}
+			mu.Unlock()
+			a.hg.player.pl.vp.(*fakeHGVideoPlayer).setErr(failure)
+			tt.Frame()
+			tt.Frame()
+			if resolves.Load() != 1 || !tt.HasText("HEVC") || len(a.hg.player.pb.Streams) != 2 {
+				t.Fatalf("exhausted renditions: resolves %d, menu %d, UI %v", resolves.Load(), len(a.hg.player.pb.Streams), tt.Texts())
+			}
+		})
+	}
+}
+
 func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *testing.T) {
 	var resolves atomic.Int32
 	svc := &playerStubHGService{
