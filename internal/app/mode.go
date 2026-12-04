@@ -590,6 +590,7 @@ func (a *app) hgSuspend() {
 			hp.releasePlayer()
 			hp.closePrefetch()
 		}
+		a.hg.img.clear()
 	}
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
@@ -656,6 +657,7 @@ func (a *app) biliSuspend() {
 		if a.bili.live != nil {
 			a.bili.live.closeAll()
 		}
+		a.bili.img.clear()
 	}
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
@@ -768,6 +770,8 @@ func (a *app) switchMode(next appMode) {
 				a.release(s)
 			}
 		}
+		a.img.clear()
+		a.photos.clear()
 		a.mainVideo.hide()
 		a.mainVideo.player = nil
 	case modeHongguo:

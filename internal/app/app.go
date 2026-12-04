@@ -2941,6 +2941,7 @@ func (a *app) sync() {
 		}
 	}
 	a.syncClip()
+	a.syncPhotos(p)
 }
 
 // syncAwake keeps the computer from sleeping while the video shown plays,
