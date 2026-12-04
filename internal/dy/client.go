@@ -38,19 +38,36 @@ type Client struct {
 	signer       *sign.Signer
 	login        atomic.Pointer[login] // the cookies, which the app's page renews as it writes
 	cookieSaveMu sync.Mutex
-	savedCookies []byte       // last JSON written to cookies.json, to skip unchanged writes
-	web          Web          // the app's Douyin page, which writes go through (write.go)
-	imSeq        atomic.Int32 // the IM requests' sequence
-	refresh      atomic.Int32 // the feed's page, which two lists of it share
+	savedCookies []byte        // last JSON written to cookies.json, to skip unchanged writes
+	loggedOut    bool          // guarded by cookieSaveMu; blocks syncCookies until explicit SaveCookies
+	logoutSeq    atomic.Uint64 // incremented under cookieSaveMu on Logout/MarkLoggedOut
+	web          Web           // the app's Douyin page, which writes go through (write.go)
+	imSeq        atomic.Int32  // the IM requests' sequence
+	refresh      atomic.Int32  // the feed's page, which two lists of it share
 	// replyPageUntil holds a UnixNano deadline while Replies routes through
 	// pageGet, and reads Douyin holds back for verification go to the page:
 	// after the page passed it, or answered replies the client could not.
-	replyPageUntil atomic.Int64
-	replyCooldown  time.Duration
-	nowFunc        func() time.Time
+	replyPageUntil      atomic.Int64
+	replyCooldown       time.Duration
+	nowFunc             func() time.Time
+	needAnon            atomic.Bool
+	anonMu              sync.Mutex
+	anonNextTry         atomic.Int64
+	anonCooldown        time.Duration
+	downloadIdleTimeout time.Duration
 }
 
-const replyPageCooldown = 10 * time.Minute
+const (
+	replyPageCooldown          = 10 * time.Minute
+	anonRegisterTimeout        = 10 * time.Second
+	anonRegisterCooldown       = 5 * time.Second
+	defaultDownloadIdleTimeout = 60 * time.Second
+)
+
+// ErrDownloadStalled reports that a media download received no data within the idle timeout.
+var ErrDownloadStalled = errors.New("dy: download stalled")
+
+var errBadCookies = errors.New("dy: corrupt cookies.json")
 
 func (c *Client) now() time.Time {
 	if c.nowFunc != nil {
@@ -630,8 +647,23 @@ func New() (*Client, error) {
 	tr.MaxIdleConnsPerHost = 16
 	c := &Client{http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua)}
 	err := c.ReloadCookies()
+	if err == nil {
+		return c, nil
+	}
 	if errors.Is(err, os.ErrNotExist) {
-		return c, c.anonymous()
+		c.needAnon.Store(true)
+		return c, nil
+	}
+	if errors.Is(err, errBadCookies) {
+		if path, perr := cookieFile(); perr == nil {
+			backup := fmt.Sprintf("%s.%s.bad", path, c.now().Format("20060102-150405"))
+			if _, serr := os.Stat(backup); serr == nil {
+				backup = fmt.Sprintf("%s.%s-%d.bad", path, c.now().Format("20060102-150405"), c.now().UnixNano())
+			}
+			_ = os.Rename(path, backup)
+		}
+		c.needAnon.Store(true)
+		return c, nil
 	}
 	return c, err
 }
@@ -664,28 +696,84 @@ func (c *Client) ReloadCookies() error {
 	}
 	var cookies []Cookie
 	if err := json.Unmarshal(raw, &cookies); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errBadCookies, err)
 	}
 	l := loginFromCookies(cookies)
+	c.cookieSaveMu.Lock()
 	c.login.Store(&l)
+	c.needAnon.Store(false)
+	c.anonNextTry.Store(0)
+	c.cookieSaveMu.Unlock()
 	return nil
 }
 
-// anonymous registers a device cookie (ttwid), which is all a logged-out feed needs.
-func (c *Client) anonymous() error {
-	body := `{"region":"cn","aid":1768,"needFid":false,"service":"www.ixigua.com","migrate_info":{"ticket":"","source":"node"},"cbUrlProtocol":"https","union":true}`
-	resp, err := c.http.Post("https://ttwid.bytedance.com/ttwid/union/register/", "application/json", strings.NewReader(body))
-	if err != nil {
-		return err
+func (c *Client) anonRetryCooldown() time.Duration {
+	if c.anonCooldown > 0 {
+		return c.anonCooldown
 	}
-	resp.Body.Close()
-	for _, ck := range resp.Cookies() {
-		if ck.Name == "ttwid" {
-			c.login.Store(&login{cookie: "ttwid=" + ck.Value})
-			return nil
+	return anonRegisterCooldown
+}
+
+// ensureAnonymous lazily registers an anonymous device cookie (ttwid) on the
+// first API request after New/Logout left the client without cookies.
+func (c *Client) ensureAnonymous() {
+	if !c.needAnon.Load() || c.http == nil {
+		return
+	}
+	c.anonMu.Lock()
+	defer c.anonMu.Unlock()
+	if !c.needAnon.Load() {
+		return
+	}
+	prev := c.login.Load()
+	if prev != nil && prev.cookie != "" {
+		c.needAnon.Store(false)
+		c.anonNextTry.Store(0)
+		return
+	}
+	if nextTry := c.anonNextTry.Load(); nextTry > 0 && c.now().UnixNano() < nextTry {
+		return
+	}
+	anonLogin, err := c.fetchAnonymous()
+	if err != nil {
+		c.anonNextTry.Store(c.now().Add(c.anonRetryCooldown()).UnixNano())
+		return
+	}
+	c.cookieSaveMu.Lock()
+	if c.needAnon.Load() {
+		if c.login.CompareAndSwap(prev, anonLogin) {
+			c.needAnon.Store(false)
+			c.anonNextTry.Store(0)
 		}
 	}
-	return errors.New("dy: no ttwid in response")
+	c.cookieSaveMu.Unlock()
+}
+
+// fetchAnonymous registers a device cookie (ttwid), which is all a logged-out feed needs.
+func (c *Client) fetchAnonymous() (*login, error) {
+	if c.http == nil {
+		return nil, errors.New("dy: nil http client")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), anonRegisterTimeout)
+	defer cancel()
+	body := `{"region":"cn","aid":1768,"needFid":false,"service":"www.ixigua.com","migrate_info":{"ticket":"","source":"node"},"cbUrlProtocol":"https","union":true}`
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://ttwid.bytedance.com/ttwid/union/register/", strings.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+	for _, ck := range resp.Cookies() {
+		if ck.Name == "ttwid" && ck.Value != "" {
+			return &login{cookie: "ttwid=" + ck.Value}, nil
+		}
+	}
+	return nil, errors.New("dy: no ttwid in response")
 }
 
 func randString(n int, set string) string {
@@ -711,6 +799,7 @@ func (c *Client) Get(path, extra string) ([]byte, error) {
 // call is Get with any method and a form body, which a_bogus signs too, and
 // any headers more.
 func (c *Client) call(method, path, extra, body string, more ...http.Header) ([]byte, error) {
+	c.ensureAnonymous()
 	return c.callWithLogin(c.cookies(), method, path, extra, body, more...)
 }
 
@@ -2212,6 +2301,7 @@ func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Referer", "https://live.douyin.com/"+webRID)
+	c.ensureAnonymous()
 	if ck := c.cookies().cookie; ck != "" {
 		req.Header.Set("Cookie", ck)
 	}
@@ -2303,6 +2393,14 @@ func (c *Client) LiveRooms() Pager[Video] {
 	})
 }
 
+const (
+	maxImageBytes     = 8 << 20
+	maxSaveImageBytes = 64 << 20
+)
+
+// ErrImageTooLarge reports that an image response exceeds the configured size limit.
+var ErrImageTooLarge = errors.New("dy: image exceeds size limit")
+
 // Image fetches a picture Douyin serves (a cover, an avatar), whose CDN wants
 // the page's Referer as its videos' does.
 func (c *Client) Image(u string) ([]byte, error) {
@@ -2320,7 +2418,98 @@ func (c *Client) Image(u string) ([]byte, error) {
 	if resp.StatusCode != 200 {
 		return nil, fmt.Errorf("dy: image %s", resp.Status)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if resp.ContentLength > maxImageBytes {
+		return nil, fmt.Errorf("%w (%d MiB)", ErrImageTooLarge, maxImageBytes>>20)
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, maxImageBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > maxImageBytes {
+		return nil, fmt.Errorf("%w (%d MiB)", ErrImageTooLarge, maxImageBytes>>20)
+	}
+	return b, nil
+}
+
+// DownloadImage streams an original picture (up to 64 MiB) to a temporary file
+// in dir, honoring ctx cancellation and cleaning up on any failure or overflow.
+// On success the caller owns tmpPath and receives up to the first 64 bytes in
+// head for format sniffing.
+func (c *Client) DownloadImage(ctx context.Context, u, dir string) (tmpPath string, head []byte, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	req.Header.Set("User-Agent", ua)
+	req.Header.Set("Referer", "https://www.douyin.com/")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", nil, fmt.Errorf("dy: image %s", resp.Status)
+	}
+	if resp.ContentLength > maxSaveImageBytes {
+		return "", nil, fmt.Errorf("%w (%d MiB)", ErrImageTooLarge, maxSaveImageBytes>>20)
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", nil, err
+	}
+	f, err := os.CreateTemp(dir, ".photo-*.part")
+	if err != nil {
+		return "", nil, err
+	}
+	tmpPath = f.Name()
+	var written int64
+	buf := make([]byte, 32*1024)
+	for {
+		n, rerr := resp.Body.Read(buf)
+		if n > 0 {
+			if written+int64(n) > maxSaveImageBytes {
+				err = fmt.Errorf("%w (%d MiB)", ErrImageTooLarge, maxSaveImageBytes>>20)
+				break
+			}
+			if len(head) < 64 {
+				need := 64 - len(head)
+				if need > n {
+					need = n
+				}
+				head = append(head, buf[:need]...)
+			}
+			nw, werr := f.Write(buf[:n])
+			written += int64(nw)
+			if werr != nil {
+				err = werr
+				break
+			}
+			if nw != n {
+				err = io.ErrShortWrite
+				break
+			}
+		}
+		if rerr != nil {
+			if rerr != io.EOF {
+				err = rerr
+			}
+			break
+		}
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return "", nil, err
+	}
+	_ = os.Chmod(tmpPath, 0o644)
+	return tmpPath, head, nil
 }
 
 // DownloadProgress reports the byte progress of an in-flight download.
@@ -2334,13 +2523,57 @@ func (c *Client) Download(u, dst string) error {
 	return c.DownloadWithProgress(context.Background(), u, dst, nil)
 }
 
+func (c *Client) downloadIdle() time.Duration {
+	if c != nil && c.downloadIdleTimeout > 0 {
+		return c.downloadIdleTimeout
+	}
+	return defaultDownloadIdleTimeout
+}
+
 // DownloadWithProgress saves a media file to dst, calling onProgress as bytes
-// arrive and aborting cleanly if ctx is canceled.
+// arrive and aborting cleanly if ctx is canceled or the stream stalls.
 func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProgress func(DownloadProgress)) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", u, nil)
+	idleTimeout := c.downloadIdle()
+	reqCtx, cancelReq := context.WithCancelCause(ctx)
+	defer cancelReq(nil)
+
+	var (
+		stalled    atomic.Bool
+		bodyMu     sync.Mutex
+		activeBody io.Closer
+	)
+	closeActiveBody := func() {
+		bodyMu.Lock()
+		b := activeBody
+		bodyMu.Unlock()
+		if b != nil {
+			_ = b.Close()
+		}
+	}
+	timer := time.AfterFunc(idleTimeout, func() {
+		stalled.Store(true)
+		cancelReq(ErrDownloadStalled)
+		closeActiveBody()
+	})
+	defer timer.Stop()
+
+	mapErr := func(e error) error {
+		if e == nil {
+			return nil
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if stalled.Load() || errors.Is(context.Cause(reqCtx), ErrDownloadStalled) {
+			return ErrDownloadStalled
+		}
+		return e
+	}
+
+	req, err := http.NewRequestWithContext(reqCtx, "GET", u, nil)
 	if err != nil {
 		return err
 	}
@@ -2350,21 +2583,33 @@ func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProg
 	if c.http != nil {
 		tr = c.http.Transport
 	}
-	resp, err := (&http.Client{Timeout: 10 * time.Minute, Transport: tr}).Do(req)
+	resp, err := (&http.Client{Transport: tr}).Do(req)
 	if err != nil {
-		return err
+		return mapErr(err)
 	}
 	defer resp.Body.Close()
+
+	bodyMu.Lock()
+	activeBody = resp.Body
+	alreadyStalled := stalled.Load()
+	bodyMu.Unlock()
+	if alreadyStalled {
+		return mapErr(ErrDownloadStalled)
+	}
+	timer.Reset(idleTimeout)
+
 	if resp.StatusCode != 200 {
 		return fmt.Errorf("dy: download %s", resp.Status)
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	f, err := os.Create(dst + ".part")
+	f, err := os.CreateTemp(dir, "."+filepath.Base(dst)+".*.part")
 	if err != nil {
 		return err
 	}
+	tmpPath := f.Name()
 	total := resp.ContentLength
 	var downloaded int64
 	lastReport := time.Time{}
@@ -2376,6 +2621,7 @@ func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProg
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			timer.Reset(idleTimeout)
 			nw, werr := f.Write(buf[:n])
 			downloaded += int64(nw)
 			if werr != nil {
@@ -2398,13 +2644,18 @@ func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProg
 			break
 		}
 	}
+	timer.Stop()
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil {
-		os.Remove(dst + ".part")
-		return err
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
 	}
+	if err != nil {
+		_ = os.Remove(tmpPath)
+		return mapErr(err)
+	}
+	_ = os.Chmod(tmpPath, 0o644)
 	if onProgress != nil {
 		finalTotal := total
 		if finalTotal < 0 {
@@ -2412,5 +2663,9 @@ func (c *Client) DownloadWithProgress(ctx context.Context, u, dst string, onProg
 		}
 		onProgress(DownloadProgress{Downloaded: downloaded, Total: finalTotal})
 	}
-	return os.Rename(dst+".part", dst)
+	if err := os.Rename(tmpPath, dst); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
 }

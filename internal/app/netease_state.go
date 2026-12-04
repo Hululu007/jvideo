@@ -216,6 +216,7 @@ type neteaseApp struct {
 	volumeOpen  bool
 
 	// Auth & QR login
+	authGen        uint64
 	authChecked    bool
 	signedIn       bool
 	account        netease.Account
@@ -568,6 +569,7 @@ func (a *app) neteaseFetchMine(refresh bool) {
 	}
 	n.mineLoading = true
 	n.mineErr = ""
+	gen := n.authGen
 	uid := n.account.UserID
 	svc := n.svc
 	go func() {
@@ -576,7 +578,7 @@ func (a *app) neteaseFetchMine(refresh bool) {
 		pls, err := svc.UserPlaylists(ctx, uid)
 		likes, lerr := svc.LikeList(ctx, uid)
 		a.post(func() {
-			if a.netease != n {
+			if a.netease != n || n.authGen != gen || !n.signedIn || n.account.UserID != uid {
 				return
 			}
 			n.mineLoading = false

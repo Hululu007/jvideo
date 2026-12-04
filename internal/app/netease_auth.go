@@ -24,6 +24,7 @@ func (a *app) neteaseCheckAuth() {
 	n.account = n.svc.CurrentAccount()
 
 	svc := n.svc
+	gen := n.authGen
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), neteaseRequestTimeout)
 		acc, ok, err := svc.AccountInfo(ctx)
@@ -38,7 +39,7 @@ func (a *app) neteaseCheckAuth() {
 			lcancel()
 		}
 		a.post(func() {
-			if a.netease != n {
+			if a.netease != n || n.authGen != gen {
 				return
 			}
 			n.signedIn = ok
@@ -169,9 +170,14 @@ func (a *app) neteasePollQR(ctx context.Context, gen int, key string) {
 				case netease.QRExpired:
 					n.qrMsg = "二维码已过期，请点击刷新"
 				case netease.QRConfirmed:
+					n.authGen++
 					n.signedIn = true
 					n.account = res.Account
+					n.minePlaylists = nil
 					n.mineLoaded = false
+					n.mineLoading = false
+					n.mineErr = ""
+					n.likedIDs = map[int64]bool{}
 					a.neteaseCloseLogin()
 					name := strings.TrimSpace(res.Account.Nickname)
 					if name == "" {
@@ -194,6 +200,9 @@ func (a *app) neteaseLogout() {
 		return
 	}
 	n.logoutBusy = true
+	n.authGen++
+	n.mineLoading = false
+	n.mineErr = ""
 	svc := n.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), neteaseRequestTimeout)
@@ -204,11 +213,14 @@ func (a *app) neteaseLogout() {
 				return
 			}
 			n.logoutBusy = false
+			n.authGen++
 			n.signedIn = false
 			n.account = netease.Account{}
 			n.accountOpen = false
 			n.minePlaylists = nil
 			n.mineLoaded = false
+			n.mineLoading = false
+			n.mineErr = ""
 			n.likedIDs = map[int64]bool{}
 			a.toast = "已退出网易云音乐登录"
 		})

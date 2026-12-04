@@ -447,7 +447,11 @@ type app struct {
 	settingsFile string       // where the settings are kept, "" not to keep them
 	saved        settings     // as last written
 
-	settingsRetryAt time.Time
+	settingsRetryAt      time.Time
+	settingsDebounce     time.Duration
+	settingsDirtyAt      time.Time
+	settingsPending      settings
+	settingsPendingValid bool
 
 	hub    *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
 	hubUI  hubUIState // its 历史 / 全部来源搜索 panel
@@ -504,11 +508,12 @@ type app struct {
 	pickDownloadDirFn    func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
 	openDownloadPathFn   func(path string, reveal bool) error            // test hook; nil uses mygo.Shell
 
-	web       web  // the app's Douyin page, which logs in and writes (web.go)
-	signedIn  bool // WebKit holds a login
-	loginOpen bool // Douyin's login shows over the window
-	loginGen  int  // counts the logins shown, each waited for once
-	login     login
+	web        web    // the app's Douyin page, which logs in and writes (web.go)
+	signedIn   bool   // WebKit holds a login
+	accountGen uint64 // bumped on login, logout, or session invalidation to fence stale loadAccount
+	loginOpen  bool   // Douyin's login shows over the window
+	loginGen   int    // counts the logins shown, each waited for once
+	login      login
 }
 
 // notes is the notifications, loaded a page at a time.
@@ -818,6 +823,7 @@ func (a *app) applyLoginRecheck(what string, st loginCheck) {
 		return
 	}
 	a.signedIn = false
+	a.accountGen++
 	a.openLogin()
 }
 
@@ -2278,6 +2284,7 @@ func (a *app) play(p *page, i int) {
 // loadAccount fetches the account logged in and all it follows, for the dock and 关注.
 // shortcut: loads every account followed at once; page it on scroll if lists of thousands matter.
 func (a *app) loadAccount() {
+	gen := a.accountGen
 	go func() {
 		me, err := a.c.Self()
 		var us []dy.User
@@ -2287,34 +2294,41 @@ func (a *app) loadAccount() {
 			us, err = allUsers(a.c.Following(me.ID))
 		}
 		a.post(func() {
-			a.setFollows(us, err)
-			a.me, a.unread = me, unread
-			if me.ID != "" {
-				a.resumeWatched(me.ID)
-			}
-			if a.later == nil {
-				a.later, a.laterBusy = map[string]bool{}, map[string]bool{}
-			}
-			for _, v := range later {
-				a.later[v.ID] = true
-			}
-			if me.ID != "" && a.mine == nil {
-				list := func(title string, from func() dy.Pager[dy.Video]) *page {
-					return &page{title: title, next: from(), grid: true, restart: from, covers: portraitCovers}
-				}
-				posts := list("作品", func() dy.Pager[dy.Video] { return a.c.MyPosts(me.ID) })
-				posts.authorID = me.ID
-				a.mine = map[string]*page{
-					"作品":   posts,
-					"喜欢":   list("喜欢", func() dy.Pager[dy.Video] { return a.c.Liked(me.ID) }),
-					"收藏":   list("收藏", a.c.Collected),
-					"观看历史": list("观看历史", a.c.History),
-					"稍后再看": list("稍后再看", a.c.WatchLater),
-				}
-				a.mineTab = "作品"
-			}
+			a.applyAccountLoad(gen, me, us, later, unread, err)
 		})
 	}()
+}
+
+func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.Video, unread int, err error) {
+	if !a.signedIn || gen != a.accountGen {
+		return
+	}
+	a.setFollows(us, err)
+	a.me, a.unread = me, unread
+	if me.ID != "" {
+		a.resumeWatched(me.ID)
+	}
+	if a.later == nil {
+		a.later, a.laterBusy = map[string]bool{}, map[string]bool{}
+	}
+	for _, v := range later {
+		a.later[v.ID] = true
+	}
+	if me.ID != "" && a.mine == nil {
+		list := func(title string, from func() dy.Pager[dy.Video]) *page {
+			return &page{title: title, next: from(), grid: true, restart: from, covers: portraitCovers}
+		}
+		posts := list("作品", func() dy.Pager[dy.Video] { return a.c.MyPosts(me.ID) })
+		posts.authorID = me.ID
+		a.mine = map[string]*page{
+			"作品":   posts,
+			"喜欢":   list("喜欢", func() dy.Pager[dy.Video] { return a.c.Liked(me.ID) }),
+			"收藏":   list("收藏", a.c.Collected),
+			"观看历史": list("观看历史", a.c.History),
+			"稍后再看": list("稍后再看", a.c.WatchLater),
+		}
+		a.mineTab = "作品"
+	}
 }
 
 // back closes the page on top and goes on with the one under it.
@@ -3001,7 +3015,12 @@ func (a *app) suggest() {
 			go func() {
 				ws, err := a.c.Suggest(q)
 				if err == nil {
-					a.post(func() { a.sugs, a.sugFor = ws, q })
+					a.post(func() {
+						if seq != a.sugSeq {
+							return
+						}
+						a.sugs, a.sugFor = ws, q
+					})
 				}
 			}()
 		})
@@ -3176,6 +3195,7 @@ func Run() error {
 	a.web.a = a
 	c.SetWeb(&a.web)
 	a.loadSettings(settingsFile())
+	a.settingsDebounce = settingsSaveDebounce
 	a.muteAtStart()
 	a.pages = []*page{a.initialPage()}
 	a.openHubLog()

@@ -73,13 +73,13 @@ type biliLiveMsg struct {
 }
 
 type biliLivePlayer struct {
-	room    bili.LiveRoom
-	pb      bili.LivePlayback
-	wantQN  int
-	pl      players
-	loading bool
-	cancel  context.CancelFunc
-	loadGen int
+	room         bili.LiveRoom
+	pb           bili.LivePlayback
+	wantQN       int
+	pl           players
+	loading      bool
+	cancel       context.CancelFunc
+	loadGen      int
 	errMsg       string
 	paused       bool
 	resumePaused bool
@@ -101,14 +101,15 @@ type biliLivePlayer struct {
 	wsOnline     bool
 	wsConnecting bool
 	wsFailed     bool
-	msgSeq     int64
-	messages   []biliLiveMsg
-	screenDMs  []bili.Danmaku // live bullets fed to GPU danmakuLayer
-	dm         dmField
-	chatList   ui.ListState
-	chatDraft  string
-	chatBox    ui.Handle
-	chatSending bool
+	wsStateSeen  bool
+	msgSeq       int64
+	messages     []biliLiveMsg
+	screenDMs    []bili.Danmaku // live bullets fed to GPU danmakuLayer
+	dm           dmField
+	chatList     ui.ListState
+	chatDraft    string
+	chatBox      ui.Handle
+	chatSending  bool
 }
 
 func (lp *biliLivePlayer) releaseStream() {
@@ -138,6 +139,7 @@ func (lp *biliLivePlayer) closeAll() {
 	lp.wsOnline = false
 	lp.wsConnecting = false
 	lp.wsFailed = false
+	lp.wsStateSeen = false
 }
 
 func (lp *biliLivePlayer) applyVolume(gain float64, muted bool) {
@@ -477,6 +479,7 @@ func (a *app) biliConnectLiveWS(lp *biliLivePlayer) {
 	lp.wsOnline = false
 	lp.wsConnecting = true
 	lp.wsFailed = false
+	lp.wsStateSeen = false
 	gen, roomID, svc := lp.wsGen, lp.room.RoomID, b.svc
 
 	go func() {
@@ -497,19 +500,30 @@ func (a *app) biliConnectLiveWS(lp *biliLivePlayer) {
 				}
 				return
 			}
-			lp.wsConnecting = false
 			if err != nil {
+				lp.wsConnecting = false
 				lp.wsFailed = true
 				return
 			}
 			lp.wsStop = stopFn
-			lp.wsOnline = true
+			if !lp.wsStateSeen {
+				lp.wsConnecting = false
+				lp.wsOnline = true
+			} else {
+				lp.wsConnecting = !lp.wsOnline
+			}
 		})
 	}()
 }
 
 func (a *app) biliHandleLiveEvent(lp *biliLivePlayer, ev bili.LiveEvent) {
 	if lp == nil {
+		return
+	}
+	if ev.Kind == bili.LiveEventConnState {
+		lp.wsStateSeen = true
+		lp.wsOnline = ev.Online
+		lp.wsConnecting = !ev.Online
 		return
 	}
 	if ev.Kind == bili.LiveEventPopularity {
@@ -702,7 +716,7 @@ func (a *app) biliLiveCard(c *ui.Context, b *biliApp, r bili.LiveRoom) ui.Elemen
 	return ui.Column(c).AlignItems(ui.Stretch).Gap(6).Children(func() {
 		mainBtn := ui.ButtonBase(c.Key("blive-main")).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(r.Title)
 		mainBtn.Children(func() {
-			cover := ui.Box(c).AspectRatio(16.0 / 9.0).Radius(6).Clip().Background(pal.well).
+			cover := ui.Box(c).AspectRatio(16.0/9.0).Radius(6).Clip().Background(pal.well).
 				Border(1, onOff(mainBtn.Hovered(), pal.cardHoverBd, pal.cardBorder))
 			cover.Children(func() {
 				if bmp := b.img.getSized(bili.ResizeImageURL(r.Cover, 640, 360), coverEdge); bmp != nil {

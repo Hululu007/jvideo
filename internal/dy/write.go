@@ -64,7 +64,7 @@ func (c *Client) SaveCookies(cs []Cookie) error {
 	b, _ := json.Marshal(cs)
 	c.cookieSaveMu.Lock()
 	defer c.cookieSaveMu.Unlock()
-	if bytes.Equal(b, c.savedCookies) && c.login.Load() != nil {
+	if !c.loggedOut && bytes.Equal(b, c.savedCookies) && c.login.Load() != nil {
 		return nil
 	}
 	file, err := cookieFile()
@@ -77,23 +77,78 @@ func (c *Client) SaveCookies(cs []Cookie) error {
 	c.savedCookies = b
 	l := loginFromCookies(cs)
 	c.login.Store(&l)
+	c.loggedOut = false
+	c.needAnon.Store(false)
+	c.anonNextTry.Store(0)
 	return nil
+}
+
+// LogoutGen returns a monotonic counter bumped on every logout.
+func (c *Client) LogoutGen() uint64 { return c.logoutSeq.Load() }
+
+// MarkLoggedOut clears in-memory login immediately and blocks background cookie
+// syncs until a subsequent explicit SaveCookies succeeds.
+func (c *Client) MarkLoggedOut() {
+	c.cookieSaveMu.Lock()
+	defer c.cookieSaveMu.Unlock()
+	c.clearLoginLocked()
+}
+
+func (c *Client) clearLoginLocked() {
+	c.savedCookies = nil
+	c.login.Store(nil)
+	c.loggedOut = true
+	c.logoutSeq.Add(1)
+	c.needAnon.Store(true)
+	c.anonNextTry.Store(0)
+}
+
+// SaveStartupCookies saves startup-discovered cookies only if no logout has
+// occurred since seq was captured and the client is not logged out.
+func (c *Client) SaveStartupCookies(cs []Cookie, seq uint64) (bool, error) {
+	return c.saveSyncedCookies(cs, seq)
+}
+
+func (c *Client) saveSyncedCookies(cs []Cookie, seq uint64) (bool, error) {
+	b, _ := json.Marshal(cs)
+	c.cookieSaveMu.Lock()
+	defer c.cookieSaveMu.Unlock()
+	if c.loggedOut || c.logoutSeq.Load() != seq {
+		return false, nil
+	}
+	if bytes.Equal(b, c.savedCookies) && c.login.Load() != nil {
+		return true, nil
+	}
+	file, err := cookieFile()
+	if err != nil {
+		return false, err
+	}
+	if err := writePrivate(file, b); err != nil {
+		return false, err
+	}
+	c.savedCookies = b
+	l := loginFromCookies(cs)
+	c.login.Store(&l)
+	c.needAnon.Store(false)
+	c.anonNextTry.Store(0)
+	return true, nil
 }
 
 // Logout forgets the login, its cookies and ticket guard material; the
 // client goes on anonymous.
 func (c *Client) Logout() error {
 	c.cookieSaveMu.Lock()
-	c.savedCookies = nil
-	c.cookieSaveMu.Unlock()
+	defer c.cookieSaveMu.Unlock()
+	c.clearLoginLocked()
+	var removeErr error
 	for _, f := range []func() (string, error){cookieFile, guardFile} {
 		if p, err := f(); err == nil {
-			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) && removeErr == nil {
+				removeErr = err
 			}
 		}
 	}
-	return c.anonymous()
+	return removeErr
 }
 
 // writePrivate writes a file only the user reads, whole or not at all.
@@ -324,8 +379,16 @@ func (c *Client) SyncCookies() {
 // syncCookies saves the page's cookies, which it renews as it goes, while
 // they hold the login.
 func (c *Client) syncCookies() {
+	c.cookieSaveMu.Lock()
+	if c.loggedOut {
+		c.cookieSaveMu.Unlock()
+		return
+	}
+	seq := c.logoutSeq.Load()
+	c.cookieSaveMu.Unlock()
+
 	if cs, err := c.web.Cookies(); err == nil && LoggedIn(cs) {
-		c.SaveCookies(cs)
+		_, _ = c.saveSyncedCookies(cs, seq)
 	}
 }
 

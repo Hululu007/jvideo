@@ -140,15 +140,17 @@ type deviceIdentity struct {
 // the session store and the cloud account APIs. It shares nothing with the
 // anonymous catalog transport.
 type AccountService struct {
-	mu          sync.Mutex
-	cfg         Config
-	sessionPath string
-	apiBase     string
-	passport    string
-	transport   http.RoundTripper // nil builds one from cfg
-	device      func(ctx context.Context) (deviceIdentity, error)
-	hydrate     func(ctx context.Context, ids []string) (map[string]Series, error)
-	now         func() time.Time
+	mu              sync.Mutex
+	cfg             Config
+	sessionPath     string
+	apiBase         string
+	passport        string
+	transport       http.RoundTripper // nil builds and caches one from cfg
+	cachedTransport *http.Transport
+	cachedDirect    bool
+	device          func(ctx context.Context) (deviceIdentity, error)
+	hydrate         func(ctx context.Context, ids []string) (map[string]Series, error)
+	now             func() time.Time
 
 	session        *accountSession
 	gen            uint64
@@ -212,20 +214,43 @@ func loadDeviceIdentity(ctx context.Context, store sdk.ProfileStore, register fu
 
 // Reconfigure picks up a changed direct-connection setting.
 func (s *AccountService) Reconfigure(cfg Config) {
+	var old *http.Transport
 	s.mu.Lock()
+	prevDirect := s.cfg.Direct
 	s.cfg = cfg
+	if s.cachedTransport != nil && prevDirect != cfg.Direct {
+		old = s.cachedTransport
+		s.cachedTransport = nil
+	}
 	s.mu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
+	}
 }
 
 func (s *AccountService) roundTripper() http.RoundTripper {
+	var old *http.Transport
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.transport != nil {
-		return s.transport
+		rt := s.transport
+		s.mu.Unlock()
+		return rt
 	}
+	if s.cachedTransport != nil && s.cachedDirect == s.cfg.Direct {
+		tr := s.cachedTransport
+		s.mu.Unlock()
+		return tr
+	}
+	old = s.cachedTransport
 	tr := cloneDefaultHTTPTransport()
 	if s.cfg.Direct {
 		tr.Proxy = nil
+	}
+	s.cachedTransport = tr
+	s.cachedDirect = s.cfg.Direct
+	s.mu.Unlock()
+	if old != nil {
+		old.CloseIdleConnections()
 	}
 	return tr
 }

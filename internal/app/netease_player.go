@@ -461,6 +461,7 @@ func (a *app) neteaseRemoveFromQueue(idx int) {
 		return
 	}
 	p := n.player
+	wasPaused := p.paused
 	p.queue = append(p.queue[:idx], p.queue[idx+1:]...)
 	switch {
 	case len(p.queue) == 0:
@@ -471,7 +472,7 @@ func (a *app) neteaseRemoveFromQueue(idx int) {
 		if p.queueIdx >= len(p.queue) {
 			p.queueIdx = 0
 		}
-		a.neteaseLoadCurrent(0, true)
+		a.neteaseLoadCurrent(0, !wasPaused)
 	}
 }
 
