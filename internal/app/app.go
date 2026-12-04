@@ -405,14 +405,14 @@ type app struct {
 	shareOpen    bool
 	shareQuery   string
 	shareBox     ui.Handle
-	shareFriends []dy.User
+	shareFriends []dy.Sharee
 	shareLoading bool
 	shareMsg     string
 	shared       map[string]string
 	// friendsToShare and sendShare are dy's ShareFriends and ShareTo; a test
 	// puts its own.
-	friendsToShare func() ([]dy.User, error)
-	sendShare      func(v dy.Video, u dy.User) error
+	friendsToShare func() ([]dy.Sharee, error)
+	sendShare      func(v dy.Video, u dy.Sharee) error
 
 	// setLiked, setSaved, and setFollowed write to Douyin; a test puts its own.
 	// setSaved takes the item's dy.Video.AwemeType, 68 for a 图文 post.
@@ -492,6 +492,7 @@ type app struct {
 	hgDirect             bool
 	hgSignerURL          string
 	hgSignerToken        string
+	hgSourceReader       bool // Media Engine here rejected 红果's HEVC: open episodes with Source Reader (#52)
 	hgSignerURLBox       ui.Handle
 	hgSignerTokenBox     ui.Handle
 	hgSignerURLFocused   bool
@@ -936,7 +937,7 @@ func (a *app) loadShareFriends() {
 
 // shareTo sends v to u in a direct message, the panel's button showing how
 // it goes; one that fails can be tried again, and says why.
-func (a *app) shareTo(v dy.Video, u dy.User) {
+func (a *app) shareTo(v dy.Video, u dy.Sharee) {
 	if a.sendShare == nil {
 		return
 	}
@@ -3299,7 +3300,7 @@ func (a *app) attachDouyinClient(c *dy.Client) {
 	a.publishComment, a.uploadCommentImage = c.PublishComment, c.UploadCommentImage
 	a.replies = c.Replies
 	a.friendsToShare = c.ShareFriends
-	a.sendShare = func(v dy.Video, u dy.User) error { return c.ShareTo(v, u, false) }
+	a.sendShare = func(v dy.Video, u dy.Sharee) error { return c.ShareTo(v, u, false) }
 	a.setLater = c.SetWatchLater
 	a.sendWatched = c.Watched
 	a.sendDanmaku = func(id string, at time.Duration, text string) error {

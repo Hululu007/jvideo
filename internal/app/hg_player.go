@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"runtime"
@@ -145,6 +146,9 @@ type hgPlayer struct {
 	dmLoading bool
 	dmGen     int
 	dmList    ui.ListState
+	dmDraft   string // the 弹幕 being written in the bar
+	dmBox     ui.Handle
+	dmSending bool
 
 	// Comments & series reviews state.
 	epComments     *hgCommentFeed
@@ -972,6 +976,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	svc := h.svc
 	quality := hp.quality
 	native := a.win != nil && media.NativeAvailable
+	readerFirst := a.hgSourceReader
 	customOpen := a.openHGStream != nil
 	openFn := a.openHGStream
 	if openFn == nil {
@@ -982,6 +987,9 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 		defer warm.Close()
 		var nextRendition int
 		var readerRetry *int
+		// readerNeeded: Source Reader played an encode Media Engine rejected.
+		// engineBack: Media Engine played one Source Reader could not open.
+		var readerNeeded, engineBack bool
 		openFromPlayback := func(pb hg.Playback, start hgPlaybackStart) (players, error) {
 			var key []byte
 			if pb.Protected {
@@ -1006,51 +1014,66 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				if err := ctx.Err(); err != nil {
 					return players{}, err
 				}
-				attemptCtx := ctx
-				var attemptCancel context.CancelFunc
-				if i < len(candidates)-1 {
-					attemptCtx, attemptCancel = context.WithTimeout(ctx, 12*time.Second)
-				}
 				var (
-					pl  players
-					err error
+					pl                     players
+					err                    error
+					readerTried, viaReader bool
 				)
+				openReader := func() {
+					readerTried = true
+					ro := opts
+					ro.SourceReader = true
+					var readerErr error
+					pl, readerErr = openFn(ctx, u, ro, native)
+					if viaReader = readerErr == nil; !viaReader {
+						log.Printf("hongguo: Source Reader could not open stream %d: %v", i, readerErr)
+					}
+				}
 				if i == start.candidate {
-					err = start.mediaEngineErr
+					err = start.mediaEngineErr // Media Engine already rejected this encode
 				}
-				if err == nil && cand.dash == nil && warm != nil && !customOpen && warmURL == u {
-					w := warm
-					warm = nil
-					pl, err = a.openHGStreamFromWarm(attemptCtx, w, native)
-					if err != nil {
-						w.Close()
+				if readerFirst && err == nil {
+					openReader() // on failure, Media Engine may play it after all
+				}
+				if !viaReader && err == nil {
+					attemptCtx := ctx
+					var attemptCancel context.CancelFunc
+					if i < len(candidates)-1 {
+						attemptCtx, attemptCancel = context.WithTimeout(ctx, 12*time.Second)
 					}
-				}
-				if pl.vp == nil && !hgSourceReaderError(hg.ClassifyError(err).Code) {
-					pl, err = openFn(attemptCtx, u, opts, native)
-				}
-				if attemptCancel != nil {
-					attemptCancel()
-				}
-				if hgSourceReaderError(hg.ClassifyError(err).Code) {
-					opts.SourceReader = true
-					var fallbackErr error
-					pl, fallbackErr = openFn(ctx, u, opts, native)
-					if fallbackErr != nil {
-						media.VideoDiagf("hongguo: Source Reader fallback failed: %v", fallbackErr)
-						i = cand.nextRendition - 1 // mirrors share the same encoding
-					} else {
-						err = nil
+					if cand.dash == nil && warm != nil && !customOpen && warmURL == u {
+						w := warm
+						warm = nil
+						pl, err = a.openHGStreamFromWarm(attemptCtx, w, native)
+						if err != nil {
+							w.Close()
+						}
 					}
+					if pl.vp == nil && !hgSourceReaderError(hg.ClassifyError(err).Code) {
+						pl, err = openFn(attemptCtx, u, opts, native)
+					}
+					if attemptCancel != nil {
+						attemptCancel()
+					}
+					engineBack = engineBack || err == nil && readerTried
 				}
-				if err == nil {
+				rejected := !viaReader && hgSourceReaderError(hg.ClassifyError(err).Code)
+				if rejected && !readerTried {
+					log.Printf("hongguo: Media Engine rejected stream %d (%v), opening it with Source Reader", i, err)
+					openReader()
+					readerNeeded = readerNeeded || viaReader
+				}
+				if viaReader || err == nil {
 					if cand.nextRendition < len(candidates) {
 						nextRendition = cand.nextRendition
 					}
-					if runtime.GOOS == "windows" && !opts.SourceReader {
+					if runtime.GOOS == "windows" && !viaReader {
 						readerRetry = new(i)
 					}
 					return pl, nil
+				}
+				if rejected {
+					i = cand.nextRendition - 1 // neither decoder plays this encode; its mirrors share it
 				}
 				lastErr = err
 				if ctx.Err() != nil {
@@ -1091,6 +1114,15 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 		}
 
 		a.post(func() {
+			// Media Engine rejects the same HEVC every time on a computer: once
+			// Source Reader played what it rejected, skip it and its prewarm.
+			if readerNeeded && !a.hgSourceReader {
+				a.hgSourceReader = true
+				log.Printf("hongguo: Media Engine rejects HEVC here; episodes open with Source Reader from now on")
+			} else if engineBack && a.hgSourceReader {
+				a.hgSourceReader = false
+				log.Printf("hongguo: Media Engine played what Source Reader could not; episodes try Media Engine first again")
+			}
 			if a.hg != h || h.player != hp || hp.loadGen != gen || ctx.Err() != nil {
 				pl.close()
 				cancel()
@@ -1307,7 +1339,7 @@ func (a *app) hgPrefetchEpisode(hp *hgPlayer, ep hg.Episode) {
 	hp.prefetchBusy = true
 	hp.prefetchEpID = ep.ID
 	gen, epID, svc, quality := hp.prefetchGen, ep.ID, h.svc, hp.quality
-	prewarm := a.win != nil && a.openHGStream == nil
+	prewarm := a.win != nil && a.openHGStream == nil && !a.hgSourceReader
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
 		pb, err := svc.ResolvePlayback(ctx, epID)
@@ -1484,18 +1516,26 @@ func (a *app) hgLoadDanmaku(hp *hgPlayer, ep hg.Episode, startMs int64, cursor s
 				return
 			}
 			if len(page.Items) > 0 {
-				existing := make(map[hg.Danmaku]struct{}, len(hp.danmaku))
+				// By id: the one the user sent is in the list as it was sent,
+				// without the likes and time the service lists it with.
+				key := func(d hg.Danmaku) any {
+					if d.ID != "" {
+						return d.ID
+					}
+					return d
+				}
+				existing := make(map[any]struct{}, len(hp.danmaku))
 				for _, d := range hp.danmaku {
-					existing[d] = struct{}{}
+					existing[key(d)] = struct{}{}
 				}
 				for _, d := range page.Items {
 					if strings.TrimSpace(d.Text) == "" {
 						continue
 					}
-					if _, dup := existing[d]; dup {
+					if _, dup := existing[key(d)]; dup {
 						continue
 					}
-					existing[d] = struct{}{}
+					existing[key(d)] = struct{}{}
 					hp.danmaku = append(hp.danmaku, d)
 				}
 				sort.SliceStable(hp.danmaku, func(i, j int) bool {
@@ -1508,6 +1548,62 @@ func (a *app) hgLoadDanmaku(hp *hgPlayer, ep hg.Episode, startMs int64, cursor s
 			nextCursor := page.Cursor
 			hp.dmHasMore = page.HasMore && nextCursor != "" && nextCursor != cursor
 			hp.dmCursor = nextCursor
+		})
+	}()
+}
+
+// hgSendDanmaku posts what is written in the bar as a 弹幕 of the episode
+// playing, where it plays (#120): it flies at once, and goes back off it,
+// its text back in the bar, if 红果 refused it. It needs the 红果 account.
+func (a *app) hgSendDanmaku(hp *hgPlayer) {
+	h := a.hg
+	text := strings.TrimSpace(hp.dmDraft)
+	ep, ok := hp.currentEpisode()
+	if h == nil || text == "" || hp.dmSending || !ok {
+		return
+	}
+	if h.auth.api == nil || !h.auth.signedIn {
+		a.toast = "登录红果账号后才能发弹幕"
+		a.hgOpenLogin()
+		return
+	}
+	if n := len([]rune(text)); n > hg.MaxDanmakuRunes {
+		a.toast = fmt.Sprintf("弹幕最多 %d 个字，现在 %d 个", hg.MaxDanmakuRunes, n)
+		return
+	}
+	at := hp.at()
+	d := hg.Danmaku{At: at + 300*time.Millisecond, Text: text}
+	hp.danmaku = slices.Insert(hp.danmaku, sort.Search(len(hp.danmaku), func(i int) bool { return hp.danmaku[i].At > d.At }), d)
+	hp.dm.own = dy.Danmaku{At: d.At, Text: d.Text}
+	hp.dmDraft, hp.dmSending, a.dmOff = "", true, false
+	api, gen, seriesID := h.auth.api, hp.dmGen, hp.series.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
+		posted, err := api.SendDanmaku(ctx, seriesID, ep.ID, at, text)
+		cancel()
+		a.post(func() {
+			if a.hg != h || h.player != hp {
+				return
+			}
+			hp.dmSending = false
+			j := -1
+			if hp.dmGen == gen { // still the episode it was sent on
+				j = slices.Index(hp.danmaku, d)
+			}
+			if err != nil {
+				if j >= 0 {
+					hp.danmaku = slices.Delete(hp.danmaku, j, j+1)
+				}
+				if hp.dmDraft == "" {
+					hp.dmDraft = text
+				}
+				a.toast = "弹幕没发出去：" + err.Error()
+				return
+			}
+			if j >= 0 {
+				hp.danmaku[j].ID = posted.ID
+			}
+			a.toast = "弹幕已发送"
 		})
 	}()
 }
@@ -1598,7 +1694,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		pinned := hp.paused || hp.dragging || hp.loading || hp.listLoading ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
-			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.dmSettingsOpen || overBar || overOverlay
+			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay
 		epKey := hp.epKey(hp.epIdx)
 		wantControls, hideIn := hp.hud.want(epKey, now, px, py, over, pinned)
 		if hideIn > 0 {
@@ -1878,6 +1974,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 					hp.qualityOpen, hp.speedOpen, hp.volumeOpen = false, false, false
 				})
 			}
+			if show[hgBarInput] {
+				danmakuField(c, "hg-dm", &hp.dmDraft, &hp.dmBox, func() { a.hgSendDanmaku(hp) })
+			}
 
 			ui.Box(c).Grow(1)
 
@@ -1937,12 +2036,14 @@ const (
 	hgBarQuality
 	hgBarDanmakuSet
 	hgBarClear
+	hgBarInput
 	hgBarItems
 )
 
 // hgBarWidth is how much of the bar each takes with the gap before it, as
-// laid out (measured 2026-11-29; the definition's as barWidth's, 1080P).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 49, 36, 49, 76, 34, 73}
+// laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
+// 弹幕 input as Douyin's barInput).
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 49, 36, 49, 76, 34, 73, 270}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.
@@ -2010,6 +2111,7 @@ func (a *app) hgProgress(c *ui.Context, hp *hgPlayer, at, dur time.Duration) {
 	if hp.dragging {
 		pointer = hp.dragAt
 	}
+	accent := pal.accent
 	bar.Draw(func(p *ui.Painter, r ui.Rect) {
 		f := f
 		if hp.pl.vp != nil && !hp.dragging && dur > 0 { // the clock as it paints, gliding without building the view
@@ -2028,7 +2130,7 @@ func (a *app) hgProgress(c *ui.Context, hp *hgPlayer, at, dur time.Duration) {
 		if hot && !hp.dragging && pointer > f {
 			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * pointer, H: h}, ui.RGBA(255, 255, 255, 0.5), h/2)
 		}
-		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * f, H: h}, pal.accent, h/2)
+		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * f, H: h}, accent, h/2)
 		if hot {
 			const k = 13
 			p.Fill(ui.Rect{X: r.X + r.W*f - k/2, Y: y + h/2 - k/2, W: k, H: k}, white, k/2)
@@ -2144,12 +2246,13 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 		if sl.Changed() {
 			a.setVolume(v, false)
 		}
+		accent := pal.accent
 		sl.Draw(func(p *ui.Painter, r ui.Rect) {
 			top, foot := r.Y+knob/2, r.Y+r.H-knob/2
 			x := r.X + (r.W-track)/2
 			y := foot - (foot-top)*float32(v)
 			p.Fill(ui.Rect{X: x, Y: top - track/2, W: track, H: foot - top + track}, ui.RGBA(255, 255, 255, 0.2), track/2)
-			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, pal.accent, track/2)
+			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, accent, track/2)
 			p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 		})
 		m := iconButton(c.Key("hg-mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)

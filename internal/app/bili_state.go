@@ -216,6 +216,7 @@ type biliApp struct {
 	hot           []bili.HotWord
 	hotLoaded     bool
 	hotLoading    bool
+	hotErr        string
 
 	// Active 16:9 video / PGC player controller
 	player *biliPlayer
@@ -309,7 +310,7 @@ func (a *app) biliEnsureActiveLoaded() {
 	if !b.authChecked {
 		a.biliCheckAuth()
 	}
-	if !b.hotLoaded && !b.hotLoading {
+	if !b.hotLoaded && !b.hotLoading && b.hotErr == "" {
 		a.biliLoadHotSearch()
 	}
 	if top := b.top(); top != nil {
@@ -619,6 +620,7 @@ func (a *app) biliLoadHotSearch() {
 		return
 	}
 	b.hotLoading = true
+	b.hotErr = ""
 	svc := b.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
@@ -629,10 +631,12 @@ func (a *app) biliLoadHotSearch() {
 				return
 			}
 			b.hotLoading = false
-			if err == nil {
-				b.hot = words
-				b.hotLoaded = true
+			if err != nil {
+				b.hotErr = err.Error()
+				return
 			}
+			b.hot = words
+			b.hotLoaded = true
 		})
 	}()
 }

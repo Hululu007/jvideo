@@ -64,7 +64,7 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 		done:     make(chan struct{}),
 		cancel:   cancel,
 		loudness: loudness,
-		probe:    &segmentProbe{},
+		probe:    newSegmentProbe(loudness),
 	}
 	var hdrCopy map[string]string
 	if len(opts.Headers) > 0 {
@@ -76,7 +76,13 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 	keyCopy := append([]byte(nil), opts.DecryptKey...)
 	go func() {
 		defer close(w.done)
-		pu, rel, rerr := localProxy.registerOptions(wctx, source, StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client, onSegmentAudio: w.probe.feed}, true)
+		pu, rel, rerr := localProxy.registerOptions(wctx, source, StreamOptions{
+			Headers:          hdrCopy,
+			DecryptKey:       keyCopy,
+			Client:           opts.Client,
+			onSegmentAudio:   w.probe.feed,
+			wantSegmentAudio: w.probe.wanted,
+		}, true)
 		w.mu.Lock()
 		if w.closed {
 			w.mu.Unlock()

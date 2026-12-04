@@ -63,7 +63,7 @@ func PackPayload(stageDir string, meta Metadata) ([]byte, Metadata, error) {
 	}
 
 	var buf bytes.Buffer
-	zw, err := zstd.NewWriter(&buf, zstd.WithEncoderLevel(zstd.SpeedBetterCompression))
+	zw, err := zstd.NewWriter(&buf, zstd.WithEncoderLevel(zstd.SpeedBestCompression))
 	if err != nil {
 		return nil, meta, fmt.Errorf("init zstd encoder: %w", err)
 	}

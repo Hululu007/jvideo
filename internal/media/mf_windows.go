@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"image"
 	"io"
+	"log"
 	"math"
 	"runtime"
 	"sync"
@@ -1037,6 +1038,7 @@ func (v *VideoDecoder) Next() (ui.VideoFrame, error) {
 }
 
 func (v *VideoDecoder) readFrameLocked(target time.Duration) (ui.VideoFrame, time.Duration, error) {
+	defer logStalledRead("video", target)()
 	// Keep just the last pre-target sample in case the video track ends
 	// before the requested position (the audio track can be longer).
 	var last uintptr
@@ -1254,6 +1256,7 @@ func (a *AudioDecoder) Read(samples []float32) (int, error) {
 	if err := a.openLocked(); err != nil {
 		return 0, err
 	}
+	defer logStalledRead("audio", a.at)()
 	for {
 		var streamIdx, flags uint32
 		var ts int64
@@ -1315,6 +1318,26 @@ func (a *AudioDecoder) Read(samples []float32) (int, error) {
 		mfCall(buf, vtBufUnlock)
 		mfRelease(&buf)
 		return n, nil
+	}
+}
+
+// sourceReaderStall is how long a Source Reader read may take before it is
+// logged: on some AMD machines a read waits on the decoder forever with no
+// CPU in use, and nothing else tells which read it was (#52).
+const sourceReaderStall = 5 * time.Second
+
+// logStalledRead logs a read of what, after a seek to seek (0 for none),
+// that outlasts sourceReaderStall: once as it does and once when it
+// returns. Call the result as the read returns.
+func logStalledRead(what string, seek time.Duration) func() {
+	start := time.Now()
+	t := time.AfterFunc(sourceReaderStall, func() {
+		log.Printf("Source Reader: %s read (seek %v) has waited %v", what, seek, sourceReaderStall)
+	})
+	return func() {
+		if !t.Stop() {
+			log.Printf("Source Reader: %s read (seek %v) returned after %v", what, seek, time.Since(start).Round(time.Millisecond))
+		}
 	}
 }
 

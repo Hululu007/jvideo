@@ -73,7 +73,9 @@ type StreamOptions struct {
 	// onSegmentAudio receives, now and then, the head of an HLS segment the
 	// proxy served (kind "ts" or "adts"), on a goroutine of its own, for the
 	// macOS player to measure loudness AVPlayer gives no access to.
-	onSegmentAudio func(data []byte, kind string)
+	// wantSegmentAudio, when set, gates whether a segment should be copied at all.
+	onSegmentAudio   func(data []byte, kind string)
+	wantSegmentAudio func() bool
 
 	// mfRawMP2 serves recovery-point MP2 audio as elementary streams for
 	// the local Windows Media Foundation player.
@@ -113,8 +115,9 @@ type proxyRoute struct {
 	ctx         context.Context
 	cancel      context.CancelFunc
 
-	segmentAudio   func(data []byte, kind string)
-	segmentAudioAt atomic.Int64 // UnixNano of the last segment handed to segmentAudio
+	segmentAudio     func(data []byte, kind string)
+	wantSegmentAudio func() bool
+	segmentAudioAt   atomic.Int64 // UnixNano of the last segment handed to segmentAudio
 
 	// Optional one-shot cached playlist from preflight probe so the first
 	// Media Foundation request does not fetch the .m3u8 a second time.
@@ -525,7 +528,8 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		ctx:           routeCtx,
 		cancel:        routeCancel,
 
-		segmentAudio: opts.onSegmentAudio,
+		segmentAudio:     opts.onSegmentAudio,
+		wantSegmentAudio: opts.wantSegmentAudio,
 	}
 	if opts.SplitAudio && vod && splitAudioSupported && !opts.passthrough && len(opts.DecryptKey) == 0 {
 		route.split = &hlsSplit{ctx: routeCtx}
@@ -1181,6 +1185,9 @@ func segmentAudioKind(leaf string) string {
 // segmentAudio: at most one every segmentAudioEvery.
 func (route *proxyRoute) claimSegmentAudio() bool {
 	if route.segmentAudio == nil {
+		return false
+	}
+	if route.wantSegmentAudio != nil && !route.wantSegmentAudio() {
 		return false
 	}
 	now := time.Now().UnixNano()

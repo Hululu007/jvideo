@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -141,6 +143,12 @@ type stubNeteaseService struct {
 	daily     []netease.Song
 	likes     map[int64]bool
 	pollStep  int
+
+	failErr       error
+	discoverCalls atomic.Int32
+	hotCalls      atomic.Int32
+	topCalls      atomic.Int32
+	toplistCalls  atomic.Int32
 }
 
 func defaultStubNetease() *stubNeteaseService {
@@ -230,18 +238,45 @@ func (s *stubNeteaseService) Logout(context.Context) error {
 }
 
 func (s *stubNeteaseService) PersonalizedPlaylists(context.Context, int) ([]netease.Playlist, error) {
+	s.discoverCalls.Add(1)
+	s.mu.Lock()
+	err := s.failErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	return s.playlists, nil
 }
 
 func (s *stubNeteaseService) PersonalizedNewSongs(context.Context, int) ([]netease.Song, error) {
+	s.mu.Lock()
+	err := s.failErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	return s.newSongs, nil
 }
 
 func (s *stubNeteaseService) TopPlaylists(context.Context, string, int, int) ([]netease.Playlist, bool, error) {
+	s.topCalls.Add(1)
+	s.mu.Lock()
+	err := s.failErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, false, err
+	}
 	return s.playlists, false, nil
 }
 
 func (s *stubNeteaseService) Toplists(context.Context) ([]netease.Playlist, error) {
+	s.toplistCalls.Add(1)
+	s.mu.Lock()
+	err := s.failErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	return s.toplists, nil
 }
 
@@ -270,6 +305,13 @@ func (s *stubNeteaseService) SearchPlaylists(context.Context, string, int, int) 
 }
 
 func (s *stubNeteaseService) HotSearch(context.Context) ([]netease.HotWord, error) {
+	s.hotCalls.Add(1)
+	s.mu.Lock()
+	err := s.failErr
+	s.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
 	return s.hots, nil
 }
 
@@ -594,4 +636,79 @@ func TestNeteaseTrayHibernateKeepsPosition(t *testing.T) {
 	if pos := a.neteasePosition(); pos != 42*time.Second {
 		t.Fatalf("resumed at %v, want 42s", pos)
 	}
+}
+
+// Offline failures in NetEase mode must record their error and stop; rendering
+// further frames must not loop requests on every frame, while clicking 重试
+// explicitly retries once.
+func TestNeteaseOfflineDoesNotRetryEveryFrame(t *testing.T) {
+	svc := defaultStubNetease()
+	svc.failErr = errors.New("network unreachable")
+	a, tt, _ := newNeteaseTestApp(t, svc)
+	a.switchMode(modeNetease)
+	tt.Frame()
+
+	waitUntil(t, a, tt, "discover and hot errors recorded", func() bool {
+		return !a.netease.discoverLoading && a.netease.discoverErr != "" &&
+			!a.netease.hotLoading && a.netease.hotErr != ""
+	})
+	drainPosted := func() {
+		for {
+			select {
+			case fn := <-a.posted:
+				fn()
+			default:
+				return
+			}
+		}
+	}
+	for range 5 {
+		tt.Frame()
+		drainPosted()
+	}
+	if got := svc.discoverCalls.Load(); got != 1 {
+		t.Fatalf("discoverCalls = %d after 5 frames, want 1", got)
+	}
+	if got := svc.hotCalls.Load(); got != 1 {
+		t.Fatalf("hotCalls = %d after 5 frames, want 1", got)
+	}
+
+	// Switching to Playlists / Toplists also stops after one failed attempt.
+	a.neteaseSelectRoot(neteaseRootPlaylists)
+	tt.Frame()
+	waitUntil(t, a, tt, "playlists error recorded", func() bool {
+		l := a.netease.catList("全部")
+		return !l.loading && l.err != ""
+	})
+	for range 5 {
+		tt.Frame()
+		drainPosted()
+	}
+	if got := svc.topCalls.Load(); got != 1 {
+		t.Fatalf("topCalls = %d after 5 frames, want 1", got)
+	}
+
+	a.neteaseSelectRoot(neteaseRootToplists)
+	tt.Frame()
+	waitUntil(t, a, tt, "toplists error recorded", func() bool {
+		return !a.netease.toplistsLoading && a.netease.toplistsErr != ""
+	})
+	for range 5 {
+		tt.Frame()
+		drainPosted()
+	}
+	if got := svc.toplistCalls.Load(); got != 1 {
+		t.Fatalf("toplistCalls = %d after 5 frames, want 1", got)
+	}
+
+	// Clearing the network error and clicking 重试 recovers cleanly.
+	svc.mu.Lock()
+	svc.failErr = nil
+	svc.mu.Unlock()
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("click 重试: %v", err)
+	}
+	waitUntil(t, a, tt, "toplists recovered", func() bool {
+		return a.netease.toplistsLoaded && a.netease.toplistsErr == ""
+	})
 }

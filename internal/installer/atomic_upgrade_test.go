@@ -163,16 +163,19 @@ func TestInstallRejectsInsufficientDiskSpace(t *testing.T) {
 	}
 }
 
-func TestCloseAppScriptMatchesExactExecutablePath(t *testing.T) {
+func TestCloseAppMatchesExactExecutablePathWithoutPowerShell(t *testing.T) {
 	src, err := os.ReadFile("platform_windows.go")
 	if err != nil {
 		t.Fatal(err)
 	}
 	text := string(src)
 	if strings.Contains(text, "StartsWith($dir") {
-		t.Fatalf("closeAppScript must not match processes by directory prefix StartsWith($dir)")
+		t.Fatalf("platform_windows.go must not match processes by directory prefix")
 	}
-	if !strings.Contains(text, "JVIDEO_APP_EXE") || !strings.Contains(text, ".Equals($targetExe, [StringComparison]::OrdinalIgnoreCase)") {
-		t.Fatalf("closeAppScript must match exact normalized JVIDEO_APP_EXE path")
+	if !strings.Contains(text, "QueryFullProcessImageName") || !strings.Contains(text, "strings.EqualFold(exePath, absTarget)") {
+		t.Fatalf("findRunningAppPIDs must match exact normalized executable path via QueryFullProcessImageName")
+	}
+	if strings.Contains(text, "runHiddenPowerShell") || strings.Contains(text, "WScript.Shell") {
+		t.Fatalf("install/upgrade process detection and shortcut creation should use native Win32/COM without PowerShell")
 	}
 }

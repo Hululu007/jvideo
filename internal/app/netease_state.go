@@ -207,6 +207,7 @@ type neteaseApp struct {
 	hot           []netease.HotWord
 	hotLoaded     bool
 	hotLoading    bool
+	hotErr        string
 
 	// Audio player & queue & lyrics state
 	player      *neteasePlayer
@@ -294,17 +295,17 @@ func (a *app) neteaseEnsureActiveLoaded() {
 		return
 	}
 	a.neteaseCheckAuth()
-	if !n.hotLoaded && !n.hotLoading {
+	if !n.hotLoaded && !n.hotLoading && n.hotErr == "" {
 		a.neteaseFetchHot()
 	}
 	if top := n.top(); top != nil {
 		switch top.kind {
 		case neteasePagePlaylist:
-			if !top.loaded && !top.loading {
+			if !top.loaded && !top.loading && top.err == "" {
 				a.neteaseLoadPlaylistPage(top)
 			}
 		case neteasePageDaily:
-			if !top.loaded && !top.loading {
+			if !top.loaded && !top.loading && top.err == "" {
 				a.neteaseLoadDailyPage(top)
 			}
 		}
@@ -313,19 +314,19 @@ func (a *app) neteaseEnsureActiveLoaded() {
 	switch n.root {
 	case neteaseRootPlaylists:
 		l := n.catList(n.playlistCat)
-		if !l.loaded && !l.loading {
+		if !l.loaded && !l.loading && l.err == "" {
 			a.neteaseFetchTopPlaylists(n.playlistCat, false)
 		}
 	case neteaseRootToplists:
-		if !n.toplistsLoaded && !n.toplistsLoading {
+		if !n.toplistsLoaded && !n.toplistsLoading && n.toplistsErr == "" {
 			a.neteaseFetchToplists(false)
 		}
 	case neteaseRootMine:
-		if n.signedIn && !n.mineLoaded && !n.mineLoading {
+		if n.signedIn && !n.mineLoaded && !n.mineLoading && n.mineErr == "" {
 			a.neteaseFetchMine(false)
 		}
 	default:
-		if !n.discoverLoaded && !n.discoverLoading {
+		if !n.discoverLoaded && !n.discoverLoading && n.discoverErr == "" {
 			a.neteaseFetchDiscover(false)
 		}
 	}
@@ -388,6 +389,7 @@ func (a *app) neteaseFetchHot() {
 		return
 	}
 	n.hotLoading = true
+	n.hotErr = ""
 	svc := n.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), neteaseRequestTimeout)
@@ -398,10 +400,12 @@ func (a *app) neteaseFetchHot() {
 				return
 			}
 			n.hotLoading = false
-			if err == nil {
-				n.hot = words
-				n.hotLoaded = true
+			if err != nil {
+				n.hotErr = err.Error()
+				return
 			}
+			n.hot = words
+			n.hotLoaded = true
 		})
 	}()
 }

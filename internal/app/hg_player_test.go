@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
@@ -841,6 +842,67 @@ func TestHGPlayerDanmakuRenderAndToggle(t *testing.T) {
 	}
 }
 
+// The bar's 弹幕 input posts to the 红果 account where the episode plays, and
+// the bullet flies at once; a refused one leaves the screen and its text
+// returns to the input (#120).
+func TestHGPlayerSendsDanmaku(t *testing.T) {
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{
+				EpisodeID: epID,
+				Duration:  90 * time.Second,
+				ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	acct := &fakeHGAccount{loggedIn: true}
+	a.newHGAccount = func(hg.Service) hgAccountAPI { return acct }
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgOpenPlayer(hg.Series{ID: "71", Title: "弹幕剧"}, []hg.Episode{{ID: "72", Index: 1, Duration: 90 * time.Second}}, 0)
+	waitUntil(t, a, tt, "player ready", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil })
+	mu.Lock()
+	vp := (*opened)[0].player
+	mu.Unlock()
+	vp.setPos(20 * time.Second)
+	hp := a.hg.player
+	tt.SetSize(1600, 900) // room in the bar for the input beside the open 选集
+
+	send := func(text string) {
+		t.Helper()
+		hp.dmDraft = text
+		tt.Frame()
+		if err := tt.Click("发送弹幕"); err != nil {
+			t.Fatalf("发送弹幕: %v; texts=%q", err, tt.Texts())
+		}
+		waitUntil(t, a, tt, "sent", func() bool { return !hp.dmSending })
+	}
+
+	send("这集太上头了")
+	acct.mu.Lock()
+	got := slices.Clone(acct.sentDanmaku)
+	acct.mu.Unlock()
+	if len(got) != 1 || got[0].ID != "71/72" || got[0].Text != "这集太上头了" || got[0].At < 20*time.Second || got[0].At > 21*time.Second {
+		t.Fatalf("sent %+v, want 这集太上头了 on 71/72 at 20s", got)
+	}
+	i := slices.IndexFunc(hp.danmaku, func(d hg.Danmaku) bool { return d.Text == "这集太上头了" })
+	tt.Frame()
+	if i < 0 || hp.danmaku[i].ID != "7710000000000000001" || hp.dmDraft != "" || !tt.HasText("弹幕已发送") {
+		t.Fatalf("after send: danmaku %+v draft %q texts %q", hp.danmaku, hp.dmDraft, tt.Texts())
+	}
+
+	acct.mu.Lock()
+	acct.danmakuErr = errors.New("弹幕长度不正确")
+	acct.mu.Unlock()
+	send("发不出去的")
+	tt.Frame()
+	if slices.ContainsFunc(hp.danmaku, func(d hg.Danmaku) bool { return d.Text == "发不出去的" }) || hp.dmDraft != "发不出去的" || !tt.HasText("弹幕没发出去：弹幕长度不正确") {
+		t.Fatalf("after refusal: danmaku %+v draft %q texts %q", hp.danmaku, hp.dmDraft, tt.Texts())
+	}
+}
+
 func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
@@ -1571,6 +1633,95 @@ func TestHGPlayerFallsBackToSourceReaderOnWindows(t *testing.T) {
 				t.Fatalf("ResolvePlayback called %d times, want 1", calls)
 			}
 		})
+	}
+}
+
+// Once Media Engine rejected 红果's HEVC, the next episode and the first one
+// after a restart open with Source Reader without trying Media Engine (#52).
+func TestHGPlayerRemembersSourceReaderOnWindows(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Source Reader is a Windows playback path")
+	}
+	svc := &playerStubHGService{resolveFn: func(_ context.Context, id string) (hg.Playback, error) {
+		return hg.Playback{EpisodeID: id, Duration: time.Minute, Streams: []hg.Stream{{
+			Definition: "1080p", Codec: "bytevc1", URL: "https://cdn.example/" + id + ".mp4",
+		}}}, nil
+	}}
+	failure := errors.New("video: Media Foundation could not play the video (error 4, 0xc00d36b4)")
+	rejectMediaEngine := func(a *app) {
+		open := a.openHGStream
+		a.openHGStream = func(ctx context.Context, u string, opts media.StreamOptions, native bool) (players, error) {
+			pl, err := open(ctx, u, opts, native)
+			if !opts.SourceReader {
+				pl.close()
+				return players{}, failure
+			}
+			return pl, err
+		}
+	}
+	playingWithReader := func(a *app, url string) func() bool {
+		return func() bool {
+			p, ok := a.hg.player.pl.vp.(*fakeHGVideoPlayer)
+			return ok && p.url == url && p.opts.SourceReader && p.Playing()
+		}
+	}
+	openedWith := func(mu *sync.Mutex, opened *[]openedStreamRecord) []string {
+		mu.Lock()
+		defer mu.Unlock()
+		var out []string
+		for _, o := range *opened {
+			out = append(out, o.url+map[bool]string{false: " engine", true: " reader"}[o.opts.SourceReader])
+		}
+		return out
+	}
+	series := hg.Series{ID: "s", Title: "测试剧"}
+	eps := []hg.Episode{{ID: "e1", Index: 1}, {ID: "e2", Index: 2}}
+
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, time.Minute)
+	rejectMediaEngine(a)
+	a.switchMode(modeHongguo)
+	a.hgOpenPlayer(series, eps, 0)
+	waitUntil(t, a, tt, "episode 1 with Source Reader", playingWithReader(a, "https://cdn.example/e1.mp4"))
+	a.hgPlayEpisode(1)
+	waitUntil(t, a, tt, "episode 2 with Source Reader", playingWithReader(a, "https://cdn.example/e2.mp4"))
+	want := []string{"https://cdn.example/e1.mp4 engine", "https://cdn.example/e1.mp4 reader", "https://cdn.example/e2.mp4 reader"}
+	if got := openedWith(mu, opened); !slices.Equal(got, want) {
+		t.Fatalf("opened %q, want %q", got, want)
+	}
+
+	saved, err := json.Marshal(a.current())
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(file, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	b, tt2, opened2, mu2 := newHGPlayerTestEnv(t, svc, time.Minute)
+	base := b.openHGStream
+	b.loadSettings(file)
+	rejectMediaEngine(b)
+	b.switchMode(modeHongguo)
+	b.hgOpenPlayer(series, eps, 0)
+	waitUntil(t, b, tt2, "episode 1 after a restart", playingWithReader(b, "https://cdn.example/e1.mp4"))
+	if got := openedWith(mu2, opened2); !slices.Equal(got, []string{"https://cdn.example/e1.mp4 reader"}) {
+		t.Fatalf("after a restart opened %q", got)
+	}
+
+	// Source Reader stops opening it and Media Engine plays it: try Media Engine first again.
+	b.openHGStream = func(ctx context.Context, u string, opts media.StreamOptions, native bool) (players, error) {
+		if opts.SourceReader {
+			return players{}, errors.New("Source Reader failed")
+		}
+		return base(ctx, u, opts, native)
+	}
+	b.hgPlayEpisode(1)
+	waitUntil(t, b, tt2, "episode 2 with Media Engine", func() bool {
+		p, ok := b.hg.player.pl.vp.(*fakeHGVideoPlayer)
+		return ok && p.url == "https://cdn.example/e2.mp4" && !p.opts.SourceReader && p.Playing()
+	})
+	if b.hgSourceReader {
+		t.Fatal("Media Engine played, yet episodes still open with Source Reader first")
 	}
 }
 

@@ -119,7 +119,7 @@ func (a *app) view(c *ui.Context) {
 	liveInputFocused := a.isShortVideo() && a.liveChat != nil && c.Focused(a.liveChat.input)
 	commentInputFocused := a.isShortVideo() && a.sheet != nil && a.sheet.tab == sheetTabComments && (c.Focused(a.sheet.draft.input) || a.sheet.draft.emojiOpen)
 	settingsInputFocused := c.Focused(a.hgSignerURLBox) || c.Focused(a.hgSignerTokenBox) || c.Focused(a.dmBlockBox)
-	hgSearchFocused := a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox)
+	hgSearchFocused := a.mode == modeHongguo && a.hg != nil && (c.Focused(a.hg.searchBox) || (a.hg.player != nil && c.Focused(a.hg.player.dmBox)))
 	biliSearchFocused := a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox)
 	biliPlayerInputFocused := a.mode == modeBili && a.bili != nil &&
 		((a.bili.player != nil && (c.Focused(a.bili.player.dmInputBox) || c.Focused(a.bili.player.cmInputBox))) ||
@@ -1475,7 +1475,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					})
 				}
 				if show[barInput] {
-					a.danmakuInput(c, s)
+					danmakuField(c, "dm", &a.dmText, &a.dmBox, func() { a.sendBullet(s) })
 				}
 			}
 			ui.Box(c).Grow(1)
@@ -1630,22 +1630,23 @@ func (a *app) commentsPanel(c *ui.Context) theaterPanel {
 	return theaterPanel{w: sideW(w), close: func() { a.sheet = nil }}
 }
 
-// danmakuInput is where a bullet comment is written, as Douyin's: Enter or
-// 发送 posts it where the video plays, for everyone watching to see.
-func (a *app) danmakuInput(c *ui.Context, s *slot) {
-	field := ui.Row(c.Key("dm-bar")).Width(260).Height(30).Radius(8).PaddingStart(10).Gap(4).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.12)).Margin(0, 0, 0, 4)
+// danmakuField is where a bullet comment is written, Douyin's and 红果's:
+// Enter or 发送 calls send, which posts *text where the video plays, for
+// everyone watching to see.
+func danmakuField(c *ui.Context, key string, text *string, box *ui.Handle, send func()) {
+	field := ui.Row(c.Key(key+"-bar")).Width(260).Height(30).Radius(8).PaddingStart(10).Gap(4).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.12)).Margin(0, 0, 0, 4)
 	field.Children(func() {
-		in := ui.TextInputBase(c.Key("dm-input"), &a.dmText).Bind(&a.dmBox).Grow(1).Placeholder("发一条友好的弹幕吧").PlaceholderColor(vid.faint).TextColor(vid.text).FontSize(12.5).Label("弹幕内容")
+		in := ui.TextInputBase(c.Key(key+"-input"), text).Bind(box).Grow(1).Placeholder("发一条友好的弹幕吧").PlaceholderColor(vid.faint).TextColor(vid.text).FontSize(12.5).Label("弹幕内容")
 		if in.Submitted() {
-			a.sendBullet(s)
+			send()
 		}
-		b := ui.ButtonBase(c.Key("dm-send")).Height(30).PaddingX(12).Radius(0, 8, 8, 0).Center().FocusRing(false).Label("发送弹幕")
-		ready := strings.TrimSpace(a.dmText) != ""
+		b := ui.ButtonBase(c.Key(key+"-send")).Height(30).PaddingX(12).Radius(0, 8, 8, 0).Center().FocusRing(false).Label("发送弹幕")
+		ready := strings.TrimSpace(*text) != ""
 		b.Background(onOff(ready, vid.accent, ui.RGBA(255, 255, 255, 0.08))).Children(func() {
 			ui.Text(c, "发送").FontSize(12.5).FontWeight(600).TextColor(onOff(ready, white, ui.RGBA(255, 255, 255, 0.5)))
 		})
 		if b.Clicked() {
-			a.sendBullet(s)
+			send()
 		}
 	})
 }
@@ -2535,7 +2536,12 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 					state := a.shared[s.v.ID+"|"+u.ID]
 					ui.Row(c.Key("to:" + u.ID)).Height(56).PaddingX(16).Gap(12).AlignItems(ui.Center).Children(func() {
 						a.avatar(c, vid, u.Avatar, u.Name, 40)
-						ui.Text(c, u.Name).FontSize(14).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+							ui.Text(c, u.Name).FontSize(14).TextColor(vid.text).SingleLine().Shrink(1).MinWidth(0)
+							if u.Group {
+								ui.Text(c, "群聊").FontSize(11).TextColor(vid.faint).Padding(1, 5).Radius(4).Background(vid.hover)
+							}
+						})
 						label := map[string]string{"": "分享", "sending": "发送中…", "done": "已分享"}[state]
 						b := ui.ButtonBase(c.Key("send")).Height(32).Width(72).Radius(8).Center().FocusRing(false).Label("分享给" + u.Name)
 						bg := vid.accent
@@ -3596,7 +3602,11 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 									ui.Text(c, ch.Peer.Name).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).Grow(1)
 									ui.Text(c, ago(m.Time, time.Now())).FontSize(11).TextColor(pal.faint)
 								})
-								a.chatText(c, m.Text, 12.5, pal.muted).SingleLine()
+								text := m.Text
+								if m.Sender.Name != "" {
+									text = m.Sender.Name + "：" + text
+								}
+								a.chatText(c, text, 12.5, pal.muted).SingleLine()
 							})
 						})
 						if b.Clicked() {
@@ -3635,17 +3645,29 @@ func (a *app) chatView(c *ui.Context, ch *dy.Chat) {
 				row.Justify(ui.End)
 				bg, ink, when = pal.accent, white, ui.RGBA(255, 255, 255, 0.55)
 			}
+			sender := m.Sender.Name != "" && (i == 0 || ch.Msgs[i-1].Sender.ID != m.Sender.ID)
 			row.Children(func() {
-				if m.Sticker != nil {
-					a.chatSticker(c, m.Sticker, m.Text, pal.muted)
-					return
+				if sender {
+					ui.Column(c).Gap(4).AlignItems(ui.Start).Children(func() {
+						ui.Text(c, m.Sender.Name).FontSize(11).TextColor(pal.faint).SingleLine().MaxWidth(250).Margin(0, 4)
+						a.chatMessage(c, m, bg, ink, when)
+					})
+				} else {
+					a.chatMessage(c, m, bg, ink, when)
 				}
-				ui.Column(c).MaxWidth(250).Padding(8, 12).Radius(12).Background(bg).Gap(3).Children(func() {
-					a.chatText(c, m.Text, 13.5, ink).Selectable()
-					ui.Text(c, ago(m.Time, time.Now())).FontSize(10).TextColor(when)
-				})
 			})
 		}
+	})
+}
+
+func (a *app) chatMessage(c *ui.Context, m dy.Message, bg, ink, when ui.Color) {
+	if m.Sticker != nil {
+		a.chatSticker(c, m.Sticker, m.Text, pal.muted)
+		return
+	}
+	ui.Column(c).MaxWidth(250).Padding(8, 12).Radius(12).Background(bg).Gap(3).Children(func() {
+		a.chatText(c, m.Text, 13.5, ink).Selectable()
+		ui.Text(c, ago(m.Time, time.Now())).FontSize(10).TextColor(when)
 	})
 }
 

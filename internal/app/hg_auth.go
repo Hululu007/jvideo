@@ -52,7 +52,7 @@ func (a *app) hgLoginDialog(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.56))
 		if au.webMode {
 			w, ht := c.Size()
-			panel.Width(min(920, max(560, w-48))).Height(min(640, max(440, ht-48))).
+			panel.Width(min(920, max(560, w-48))).Height(min(720, max(440, ht-48))).
 				Radius(16).Clip().Background(pal.popover).Border(1, pal.popoverBd).
 				Shadow(0, 20, 48, -12, pal.cardShadow).Label("短信 / 网页登录红果短剧")
 			ui.Row(c).FillWidth().Padding(12, 18).Gap(10).AlignItems(ui.Center).Children(func() {
