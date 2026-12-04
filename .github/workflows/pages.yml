@@ -3,7 +3,7 @@ name: 发布官网
 on:
   push:
     branches: [main]
-    paths: ['website/**', '.github/workflows/pages.yml']
+    paths: ['website/**', 'CHANGELOG.md', '.github/workflows/pages.yml']
   workflow_run:
     workflows: ['发布 Jvideo 正式版']
     types: [completed]

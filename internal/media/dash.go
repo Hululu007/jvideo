@@ -24,6 +24,7 @@ const (
 	dashMaxInitIndexBytes = 4 << 20
 	dashMaxSubsegBytes    = 32 << 20
 	dashAudioCacheLimit   = 8
+	dashMuxedCacheLimit   = 4
 	dashHeadProbeBytes    = 32 << 10
 )
 
@@ -90,10 +91,23 @@ type dashTrackState struct {
 	meta   *InitTrackMeta // populated in muxed fMP4 mode
 	cumDur []uint64       // length = len(sidx.Refs)+1, cumulative ticks in sidx.Timescale
 
-	// Small bounded cache of recently fetched audio subsegments for muxing.
-	segMu    sync.Mutex
-	segOrder []int
-	segCache map[int][]fMP4Sample
+	// Small bounded LRU cache + singleflight map of recently fetched audio subsegments.
+	segMu       sync.Mutex
+	segOrder    []int
+	segCache    map[int][]fMP4Sample
+	segInflight map[int]*audioSegFlight
+}
+
+type audioSegFlight struct {
+	done    chan struct{}
+	samples []fMP4Sample
+	err     error
+}
+
+type muxSegFlight struct {
+	done chan struct{}
+	data []byte
+	err  error
 }
 
 type dashPlan struct {
@@ -108,6 +122,13 @@ type dashPlan struct {
 	masterM3U8 string
 	videoM3U8  string
 	audioM3U8  string
+
+	// Bounded LRU cache + singleflight map for muxed fMP4 video segments so
+	// HEAD/Range re-reads and concurrent fetches never double-download or remux.
+	muxMu       sync.Mutex
+	muxOrder    []int
+	muxCache    map[int][]byte
+	muxInflight map[int]*muxSegFlight
 }
 
 func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, headers map[string]string) (*dashPlan, error) {
@@ -135,11 +156,13 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 		mode = dashModeMuxedFMP4
 	}
 	p := &dashPlan{
-		client:  client,
-		headers: headers,
-		mode:    mode,
-		video:   vState,
-		audio:   aState,
+		client:      client,
+		headers:     headers,
+		mode:        mode,
+		video:       vState,
+		audio:       aState,
+		muxCache:    make(map[int][]byte),
+		muxInflight: make(map[int]*muxSegFlight),
 	}
 
 	// Fetch video and audio init+sidx headers concurrently.
@@ -227,9 +250,10 @@ func newDASHTrackState(t DASHTrack) (*dashTrackState, error) {
 	t.URLs = urls
 	if strings.TrimSpace(t.InitRange) == "" || strings.TrimSpace(t.IndexRange) == "" {
 		return &dashTrackState{
-			track:      t,
-			findRanges: true,
-			segCache:   make(map[int][]fMP4Sample),
+			track:       t,
+			findRanges:  true,
+			segCache:    make(map[int][]fMP4Sample),
+			segInflight: make(map[int]*audioSegFlight),
 		}, nil
 	}
 	iStart, iEnd, ok1 := ParseByteRange(t.InitRange)
@@ -241,12 +265,13 @@ func newDASHTrackState(t DASHTrack) (*dashTrackState, error) {
 		return nil, errors.New("init/index range too large")
 	}
 	return &dashTrackState{
-		track:      t,
-		initStart:  iStart,
-		initEnd:    iEnd,
-		indexStart: xStart,
-		indexEnd:   xEnd,
-		segCache:   make(map[int][]fMP4Sample),
+		track:       t,
+		initStart:   iStart,
+		initEnd:     iEnd,
+		indexStart:  xStart,
+		indexEnd:    xEnd,
+		segCache:    make(map[int][]fMP4Sample),
+		segInflight: make(map[int]*audioSegFlight),
 	}, nil
 }
 
@@ -821,24 +846,123 @@ func (p *dashPlan) loadSegmentSamples(ctx context.Context, segIdx int) (vSamples
 	return vSamples, aSamples, nil
 }
 
+func touchLRUOrder(order []int, key int) []int {
+	for i, v := range order {
+		if v == key {
+			copy(order[i:], order[i+1:])
+			order[len(order)-1] = key
+			return order
+		}
+	}
+	return append(order, key)
+}
+
+func (p *dashPlan) getMuxedFMP4Segment(ctx context.Context, segIdx int) ([]byte, error) {
+	for {
+		p.muxMu.Lock()
+		if cached, ok := p.muxCache[segIdx]; ok {
+			p.muxOrder = touchLRUOrder(p.muxOrder, segIdx)
+			p.muxMu.Unlock()
+			return cached, nil
+		}
+		if fl, ok := p.muxInflight[segIdx]; ok {
+			p.muxMu.Unlock()
+			select {
+			case <-fl.done:
+				if fl.err != nil && errors.Is(fl.err, context.Canceled) && ctx.Err() == nil {
+					continue
+				}
+				return fl.data, fl.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		fl := &muxSegFlight{done: make(chan struct{})}
+		if p.muxCache == nil {
+			p.muxCache = make(map[int][]byte)
+		}
+		if p.muxInflight == nil {
+			p.muxInflight = make(map[int]*muxSegFlight)
+		}
+		p.muxInflight[segIdx] = fl
+		p.muxMu.Unlock()
+
+		var (
+			fragBytes []byte
+			err       error
+			completed bool
+		)
+		defer func() {
+			if completed {
+				return
+			}
+			p.muxMu.Lock()
+			if fl.err == nil {
+				fl.err = errors.New("media: mux segment aborted")
+			}
+			delete(p.muxInflight, segIdx)
+			close(fl.done)
+			p.muxMu.Unlock()
+		}()
+		vSamples, aSamples, loadErr := p.loadSegmentSamples(ctx, segIdx)
+		if loadErr != nil {
+			err = loadErr
+		} else {
+			var aMeta *InitTrackMeta
+			if p.audio != nil {
+				aMeta = p.audio.meta
+			}
+			fragBytes, err = muxDASHSegmentToFMP4(uint32(segIdx+1), p.video.meta, vSamples, aMeta, aSamples)
+		}
+
+		p.muxMu.Lock()
+		fl.data, fl.err = fragBytes, err
+		delete(p.muxInflight, segIdx)
+		if err == nil {
+			if _, exists := p.muxCache[segIdx]; !exists {
+				if len(p.muxOrder) >= dashMuxedCacheLimit {
+					evict := p.muxOrder[0]
+					p.muxOrder = p.muxOrder[1:]
+					delete(p.muxCache, evict)
+				}
+				p.muxOrder = append(p.muxOrder, segIdx)
+			} else {
+				p.muxOrder = touchLRUOrder(p.muxOrder, segIdx)
+			}
+			p.muxCache[segIdx] = fragBytes
+		}
+		completed = true
+		close(fl.done)
+		p.muxMu.Unlock()
+		return fragBytes, err
+	}
+}
+
 func (p *dashPlan) serveMuxedFMP4Segment(ctx context.Context, w http.ResponseWriter, r *http.Request, segIdx int) {
-	vSamples, aSamples, err := p.loadSegmentSamples(ctx, segIdx)
+	fragBytes, err := p.getMuxedFMP4Segment(ctx, segIdx)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
-
-	var aMeta *InitTrackMeta
-	if p.audio != nil {
-		aMeta = p.audio.meta
-	}
-	fragBytes, err := muxDASHSegmentToFMP4(uint32(segIdx+1), p.video.meta, vSamples, aMeta, aSamples)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
 	serveBytesWithRange(w, r, "video/iso.segment", fragBytes)
+}
+
+func overlappingSIDXRefs(cumDur []uint64, timescale uint32, nRefs int, searchStart, searchEnd float64) []int {
+	if nRefs <= 0 || timescale == 0 || len(cumDur) < nRefs+1 {
+		return nil
+	}
+	aScale := float64(timescale)
+	startIdx := sort.Search(nRefs, func(i int) bool {
+		return float64(cumDur[i+1])/aScale >= searchStart
+	})
+	var refIdxs []int
+	for i := startIdx; i < nRefs; i++ {
+		if float64(cumDur[i])/aScale > searchEnd {
+			break
+		}
+		refIdxs = append(refIdxs, i)
+	}
+	return refIdxs
 }
 
 // loadAudioSamplesForWindow fetches the overlapping audio sidx subsegments
@@ -855,15 +979,7 @@ func (p *dashPlan) loadAudioSamplesForWindow(ctx context.Context, winStart, winE
 		searchEnd = math.MaxFloat64
 	}
 
-	var refIdxs []int
-	aScale := float64(a.sidx.Timescale)
-	for i := range a.sidx.Refs {
-		rStart := float64(a.cumDur[i]) / aScale
-		rEnd := float64(a.cumDur[i+1]) / aScale
-		if rEnd >= searchStart && rStart <= searchEnd {
-			refIdxs = append(refIdxs, i)
-		}
-	}
+	refIdxs := overlappingSIDXRefs(a.cumDur, a.sidx.Timescale, len(a.sidx.Refs), searchStart, searchEnd)
 	if len(refIdxs) == 0 {
 		return nil, nil
 	}
@@ -890,35 +1006,78 @@ func (p *dashPlan) loadAudioSamplesForWindow(ctx context.Context, winStart, winE
 
 func (p *dashPlan) getAudioSubsegment(ctx context.Context, refIdx int) ([]fMP4Sample, error) {
 	a := p.audio
-	a.segMu.Lock()
-	if cached, ok := a.segCache[refIdx]; ok {
-		a.segMu.Unlock()
-		return cached, nil
-	}
-	a.segMu.Unlock()
-
-	ref := a.sidx.Refs[refIdx]
-	raw, err := p.fetchSubsegment(ctx, a, int64(ref.Offset), int64(ref.Offset+ref.Size-1))
-	if err != nil {
-		return nil, err
-	}
-	samples, err := ParseMoofSegment(raw, a.meta)
-	if err != nil {
-		return nil, err
-	}
-
-	a.segMu.Lock()
-	if _, exists := a.segCache[refIdx]; !exists {
-		if len(a.segOrder) >= dashAudioCacheLimit {
-			evict := a.segOrder[0]
-			a.segOrder = a.segOrder[1:]
-			delete(a.segCache, evict)
+	for {
+		a.segMu.Lock()
+		if cached, ok := a.segCache[refIdx]; ok {
+			a.segOrder = touchLRUOrder(a.segOrder, refIdx)
+			a.segMu.Unlock()
+			return cached, nil
 		}
-		a.segOrder = append(a.segOrder, refIdx)
-		a.segCache[refIdx] = samples
+		if fl, ok := a.segInflight[refIdx]; ok {
+			a.segMu.Unlock()
+			select {
+			case <-fl.done:
+				if fl.err != nil && errors.Is(fl.err, context.Canceled) && ctx.Err() == nil {
+					continue
+				}
+				return fl.samples, fl.err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		fl := &audioSegFlight{done: make(chan struct{})}
+		if a.segCache == nil {
+			a.segCache = make(map[int][]fMP4Sample)
+		}
+		if a.segInflight == nil {
+			a.segInflight = make(map[int]*audioSegFlight)
+		}
+		a.segInflight[refIdx] = fl
+		a.segMu.Unlock()
+
+		var (
+			samples   []fMP4Sample
+			completed bool
+		)
+		defer func() {
+			if completed {
+				return
+			}
+			a.segMu.Lock()
+			if fl.err == nil {
+				fl.err = errors.New("media: audio subsegment aborted")
+			}
+			delete(a.segInflight, refIdx)
+			close(fl.done)
+			a.segMu.Unlock()
+		}()
+		ref := a.sidx.Refs[refIdx]
+		raw, err := p.fetchSubsegment(ctx, a, int64(ref.Offset), int64(ref.Offset+ref.Size-1))
+		if err == nil {
+			samples, err = ParseMoofSegment(raw, a.meta)
+		}
+
+		a.segMu.Lock()
+		fl.samples, fl.err = samples, err
+		delete(a.segInflight, refIdx)
+		if err == nil {
+			if _, exists := a.segCache[refIdx]; !exists {
+				if len(a.segOrder) >= dashAudioCacheLimit {
+					evict := a.segOrder[0]
+					a.segOrder = a.segOrder[1:]
+					delete(a.segCache, evict)
+				}
+				a.segOrder = append(a.segOrder, refIdx)
+			} else {
+				a.segOrder = touchLRUOrder(a.segOrder, refIdx)
+			}
+			a.segCache[refIdx] = samples
+		}
+		completed = true
+		close(fl.done)
+		a.segMu.Unlock()
+		return samples, err
 	}
-	a.segMu.Unlock()
-	return samples, nil
 }
 
 func buildFMP4MasterPlaylist(v, a *dashTrackState) string {

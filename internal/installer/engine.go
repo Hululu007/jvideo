@@ -150,6 +150,14 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return dir, err
 	}
+	if bundle.Meta.InstalledSize > 0 {
+		if free, ferr := plat.FreeDiskSpace(dir); ferr == nil && free > 0 {
+			need := uint64(bundle.Meta.InstalledSize) + uint64(max(int64(0), bundle.StubSize)) + (16 << 20)
+			if free < need {
+				return dir, fmt.Errorf("目标磁盘剩余空间不足（可用 %s，至少需要 %s）", FormatBytes(free), FormatBytes(need))
+			}
+		}
+	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return dir, err

@@ -118,7 +118,7 @@ const hevcInstalledScript = `if (Get-AppxPackage -Name 'Microsoft.HEVCVideoExten
 // the Store nor the Windows Update service.
 const hevcAddScript = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-try { Add-AppxPackage -Path %s; 'done' } catch { 'error 0x{0:X8}' -f $_.Exception.HResult }
+try { Add-AppxPackage -Path $env:JVIDEO_HEVC_PATH; 'done' } catch { 'error 0x{0:X8}' -f $_.Exception.HResult }
 `
 
 // hevcStoreScript asks the Store's own AppInstallManager to install the
@@ -134,7 +134,7 @@ try {
   $null = [Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallManager, Windows.ApplicationModel.Store.Preview, ContentType = WindowsRuntime]
   $m = New-Object Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallManager
   if (-not (Await ($m.GetIsAppAllowedToInstallAsync($id)) ([bool]))) { 'error notallowed'; exit 1 }
-  $items = Await ($m.StartProductInstallAsync($id, '', 'MyDouyin', '', $null)) ([System.Collections.Generic.IReadOnlyList[Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallItem]])
+  $items = Await ($m.StartProductInstallAsync($id, '', 'Jvideo', '', $null)) ([System.Collections.Generic.IReadOnlyList[Windows.ApplicationModel.Store.Preview.InstallControl.AppInstallItem]])
   if ($items.Count -eq 0) { 'error noitems'; exit 1 }
   $deadline = (Get-Date).AddMinutes(10)
   while ((Get-Date) -lt $deadline) {
@@ -205,21 +205,25 @@ func sideloadHEVC(ctx context.Context, progress func(int)) error {
 	if err != nil {
 		return err
 	}
-	dir, err := os.MkdirTemp("", "mydouyin-hevc-")
+	safeName, err := sanitizeStoreFileName(f.Name)
+	if err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp("", "jvideo-hevc-")
 	if err != nil {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	path := filepath.Join(dir, f.Name+".appxbundle")
+	path := filepath.Join(dir, safeName+".appxbundle")
 	if err := downloadStoreFile(ctx, client, f, path, func(p int) { progress(p * 9 / 10) }); err != nil {
 		return err
 	}
-	res, err := runPowerShell(ctx, fmt.Sprintf(hevcAddScript, "'"+strings.ReplaceAll(path, "'", "''")+"'"), nil)
+	res, err := runPowerShell(ctx, hevcAddScript, nil, "JVIDEO_HEVC_PATH="+path)
 	if err != nil {
 		return err
 	}
 	if res != "done" {
-		return fmt.Errorf("media: Add-AppxPackage %s: %s", f.Name, strings.TrimPrefix(res, "error "))
+		return fmt.Errorf("media: Add-AppxPackage %s: %s", safeName, strings.TrimPrefix(res, "error "))
 	}
 	progress(100)
 	return nil
@@ -227,10 +231,13 @@ func sideloadHEVC(ctx context.Context, progress func(int)) error {
 
 // runPowerShell runs script in a hidden window, passes its "progress N"
 // lines on, and returns its last other line.
-func runPowerShell(ctx context.Context, script string, progress func(int)) (string, error) {
+func runPowerShell(ctx context.Context, script string, progress func(int), extraEnv ...string) (string, error) {
 	ps := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
 	cmd := exec.CommandContext(ctx, ps, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
 		"-EncodedCommand", encodePowerShell(script))
+	if len(extraEnv) > 0 {
+		cmd.Env = append(os.Environ(), extraEnv...)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000} // CREATE_NO_WINDOW
 	out, err := cmd.StdoutPipe()
 	if err != nil {

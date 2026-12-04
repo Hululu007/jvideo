@@ -44,12 +44,14 @@ type Client struct {
 	baseURL     string
 	eapiBaseURL string
 
-	mu        sync.RWMutex
-	deviceID  string
-	cookies   map[string]string
-	account   Account
-	anonReady bool
-	anonMu    sync.Mutex
+	mu             sync.RWMutex
+	saveMu         sync.Mutex // serializes snapshot -> temp write -> rename without holding mu during I/O
+	writeSessionFn func(path string, data []byte) error
+	deviceID       string
+	cookies        map[string]string
+	account        Account
+	anonReady      bool
+	anonMu         sync.Mutex
 }
 
 // New constructs a pure-Go NetEase Cloud Music client and loads any persisted session.
@@ -135,6 +137,9 @@ func (c *Client) saveSession() {
 	if p == "" {
 		return
 	}
+	c.saveMu.Lock()
+	defer c.saveMu.Unlock()
+
 	c.mu.RLock()
 	s := persistedSession{
 		DeviceID: c.deviceID,
@@ -150,12 +155,38 @@ func (c *Client) saveSession() {
 	if err != nil {
 		return
 	}
-	_ = os.MkdirAll(filepath.Dir(p), 0o755)
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return
+	writeFn := c.writeSessionFn
+	if writeFn == nil {
+		writeFn = writeSessionAtomic
 	}
-	_ = os.Rename(tmp, p)
+	_ = writeFn(p, data)
+}
+
+func writeSessionAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, ".netease-session-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	_ = os.Chmod(tmp, 0o600)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func (c *Client) LoggedIn() bool {
@@ -447,9 +478,9 @@ func (c *Client) PersonalizedPlaylists(ctx context.Context, limit int) ([]Playli
 	var resp struct {
 		Code   int `json:"code"`
 		Result []struct {
-			ID         int64  `json:"id"`
-			Name       string `json:"name"`
-			PicURL     string `json:"picUrl"`
+			ID         int64   `json:"id"`
+			Name       string  `json:"name"`
+			PicURL     string  `json:"picUrl"`
 			Copywriter string  `json:"copywriter"`
 			PlayCount  float64 `json:"playCount"`
 			TrackCount int     `json:"trackCount"`
@@ -576,9 +607,9 @@ func (c *Client) Toplists(ctx context.Context) ([]Playlist, error) {
 	var resp struct {
 		Code int `json:"code"`
 		List []struct {
-			ID              int64  `json:"id"`
-			Name            string `json:"name"`
-			CoverImgURL     string `json:"coverImgUrl"`
+			ID              int64   `json:"id"`
+			Name            string  `json:"name"`
+			CoverImgURL     string  `json:"coverImgUrl"`
 			Description     string  `json:"description"`
 			PlayCount       float64 `json:"playCount"`
 			TrackCount      int     `json:"trackCount"`
@@ -869,9 +900,9 @@ func (c *Client) SearchPlaylists(ctx context.Context, query string, offset, limi
 		Result struct {
 			PlaylistCount int `json:"playlistCount"`
 			Playlists     []struct {
-				ID          int64  `json:"id"`
-				Name        string `json:"name"`
-				CoverImgURL string `json:"coverImgUrl"`
+				ID          int64   `json:"id"`
+				Name        string  `json:"name"`
+				CoverImgURL string  `json:"coverImgUrl"`
 				Description string  `json:"description"`
 				PlayCount   float64 `json:"playCount"`
 				TrackCount  int     `json:"trackCount"`

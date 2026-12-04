@@ -1,6 +1,9 @@
 package app
 
 import (
+	"math"
+	"time"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 )
@@ -163,16 +166,260 @@ func (a *app) applyThemeSource() {
 	}
 }
 
-func (a *app) setTheme(v string) {
+func normalizeTheme(v string) string {
 	switch v {
 	case "light", "dark":
-		a.theme = v
+		return v
 	default:
-		a.theme = ""
+		return ""
 	}
+}
+
+func (a *app) themeIsDark(v string) bool {
+	switch normalizeTheme(v) {
+	case "dark":
+		return true
+	case "light":
+		return false
+	default:
+		if a.win == nil {
+			return false
+		}
+		return mygo.Theme.IsDark()
+	}
+}
+
+func (a *app) setTheme(v string) {
+	a.themeFx.reset()
+	a.theme = normalizeTheme(v)
 	a.applyThemeSource()
+}
+
+const (
+	themeRevealDuration = 480 * time.Millisecond
+	themeRevealFeather  = 20.0
+)
+
+type themeTransition struct {
+	// capturePending asks the current frame's root to snapshot itself into a
+	// GPU canvas before switching to target on the very next frame.
+	capturePending bool
+	captured       bool
+	target         string
+	pendingOrigin  ui.Point
+	nextSnap       *ui.Canvas
+
+	// Active radial reveal state: snap holds the previous appearance while the
+	// live UI underneath renders the new theme.
+	revealing bool
+	toDark    bool
+	origin    ui.Point
+	snap      *ui.Canvas
+	startedAt time.Time
+}
+
+func (fx *themeTransition) reset() {
+	*fx = themeTransition{}
+}
+
+func (fx *themeTransition) EffectMargin() ui.Point { return ui.Point{} }
+
+func (fx *themeTransition) PaintEffect(p *ui.Painter, box ui.Rect, content *ui.Bitmap, _ ui.Point) {
+	if fx.capturePending && !fx.captured && content != nil {
+		bw, bh := content.Size()
+		if bw > 0 && bh > 0 {
+			snap := ui.NewCanvas(bw, bh)
+			full := ui.Rect{W: float32(bw), H: float32(bh)}
+			snap.Draw(p, func(cp *ui.Painter) {
+				cp.ImageRegion(content, full, full, ui.ImageOptions{})
+			})
+			fx.nextSnap = snap
+			fx.captured = true
+		}
+	}
+	if content != nil {
+		bw, bh := content.Size()
+		p.ImageRegion(content, ui.Rect{W: float32(bw), H: float32(bh)}, box, ui.ImageOptions{})
+	}
+}
+
+func themeRevealEase(t float32) float32 {
+	if t <= 0 {
+		return 0
+	}
+	if t >= 1 {
+		return 1
+	}
+	// Smooth out-power curve: combined with circular area (pi*r^2), the
+	// revealed area expands immediately from the control and settles gently.
+	return float32(1 - math.Pow(float64(1-t), 2.4))
+}
+
+func maxCornerDist(ox, oy, w, h float32) float32 {
+	dx := max(ox, w-ox)
+	dy := max(oy, h-oy)
+	return float32(math.Hypot(float64(dx), float64(dy)))
+}
+
+func clampF32(v, lo, hi float32) float32 {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
 }
 
 func (a *app) toggleTheme() {
 	a.setTheme(onOff(a.isDark(), "light", "dark"))
+}
+
+// setThemeAt changes the appearance to v ("", "light", or "dark"), running a
+// circular radial reveal outward from origin whenever the effective light/dark
+// appearance flips and ReducedMotion is not requested.
+func (a *app) setThemeAt(c *ui.Context, v string, origin ui.Point) {
+	next := normalizeTheme(v)
+	if a.themeIsDark(next) == a.isDark() || c == nil || c.Preferences().ReduceMotion {
+		a.setTheme(next)
+		return
+	}
+	a.themeFx.capturePending = true
+	a.themeFx.captured = false
+	a.themeFx.target = next
+	a.themeFx.pendingOrigin = origin
+	a.themeFx.nextSnap = nil
+	c.AnimationFrame()
+}
+
+// toggleThemeAt switches between light and dark themes with a circular radial
+// reveal expanding outward from origin. Falls back to an immediate switch when
+// ReducedMotion is requested.
+func (a *app) toggleThemeAt(c *ui.Context, origin ui.Point) {
+	a.setThemeAt(c, onOff(a.isDark(), "light", "dark"), origin)
+}
+
+// advanceThemeTransition commits a pending theme change on the frame right
+// after the previous appearance was captured into a GPU canvas.
+func (a *app) advanceThemeTransition(c *ui.Context) {
+	fx := &a.themeFx
+	if !fx.capturePending || !fx.captured {
+		return
+	}
+	a.theme = fx.target
+	a.applyThemeSource()
+
+	fx.capturePending = false
+	fx.captured = false
+	fx.toDark = a.isDark()
+	fx.origin = fx.pendingOrigin
+	fx.snap = fx.nextSnap
+	fx.nextSnap = nil
+	fx.startedAt = c.Now()
+	fx.revealing = fx.snap != nil
+	if fx.revealing {
+		c.AnimationFrame()
+	}
+}
+
+// finishThemeTransitionForTray settles any in-flight theme transition and frees
+// its snapshot canvas when the window hibernates into the tray.
+func (a *app) finishThemeTransitionForTray() {
+	if a.themeFx.capturePending {
+		a.theme = a.themeFx.target
+		a.applyThemeSource()
+	}
+	a.themeFx.reset()
+}
+
+// themeTransitionOverlay paints the frozen previous theme over the live new
+// theme and wipes it away with a soft-edged circular mask expanding from the
+// trigger origin.
+func (a *app) themeTransitionOverlay(c *ui.Context) {
+	fx := &a.themeFx
+	if !fx.revealing || fx.snap == nil {
+		return
+	}
+	w, h := c.Size()
+	if w <= 0 || h <= 0 {
+		fx.revealing = false
+		fx.snap = nil
+		return
+	}
+	elapsed := c.Now().Sub(fx.startedAt)
+	raw := float32(elapsed) / float32(themeRevealDuration)
+	if raw >= 1 {
+		fx.revealing = false
+		fx.snap = nil
+		return
+	}
+	if raw < 0 {
+		raw = 0
+	}
+
+	ox, oy := fx.origin.X, fx.origin.Y
+	if ox <= 0 && oy <= 0 {
+		ox, oy = max(w-120, w*0.5), min(float32(27), h*0.5)
+	}
+	ox = clampF32(ox, 0, w)
+	oy = clampF32(oy, 0, h)
+
+	eased := themeRevealEase(raw)
+	maxDist := maxCornerDist(ox, oy, w, h)
+	r := eased * (maxDist + themeRevealFeather + 8)
+	feather := min(float32(themeRevealFeather), max(float32(4), r*0.28+4))
+	outerR := max(r+feather, 1)
+	innerAt := clampF32(r/outerR, 0, 0.996)
+	cx := clampF32(ox/w, 0.0001, 0.9999)
+	cy := clampF32(oy/h, 0.0001, 0.9999)
+
+	snap := fx.snap
+	ui.Box(c.Key("theme-transition-old")).
+		Absolute().Top(0).Left(0).Right(0).Bottom(0).
+		ZIndex(950).
+		PassThrough().
+		MaskRadialGradient(ui.RadialGradient{
+			Center: ui.Point{X: cx, Y: cy},
+			Radius: outerR,
+			Stops: []ui.GradientStop{
+				{Color: ui.Transparent, At: 0},
+				{Color: ui.Transparent, At: innerAt},
+				{Color: ui.RGB(0, 0, 0), At: 1},
+			},
+		}).
+		Draw(func(p *ui.Painter, box ui.Rect) {
+			p.Image(snap.Bitmap(), box, ui.FillBox)
+		})
+
+	// Subtle luminous wavefront ring along the expanding edge.
+	if r > 2 {
+		fade := float32(math.Sin(math.Pi*float64(raw))) * (1 - 0.35*raw)
+		if fade > 0.01 {
+			ringHalf := min(float32(34), max(float32(10), feather*1.25))
+			ringOuter := r + ringHalf
+			ringInner := max(float32(0), r-ringHalf)
+			inStop := clampF32(ringInner/ringOuter, 0, 0.98)
+			midStop := clampF32(r/ringOuter, inStop+0.005, 0.995)
+			glow := ui.RGBA(255, 252, 245, 0.20*fade)
+			if fx.toDark {
+				glow = ui.RGBA(145, 180, 255, 0.15*fade)
+			}
+			ui.Box(c.Key("theme-transition-ring")).
+				Absolute().Top(0).Left(0).Right(0).Bottom(0).
+				ZIndex(951).
+				PassThrough().
+				RadialGradient(ui.RadialGradient{
+					Center: ui.Point{X: cx, Y: cy},
+					Radius: ringOuter,
+					Stops: []ui.GradientStop{
+						{Color: ui.Transparent, At: 0},
+						{Color: ui.Transparent, At: inStop},
+						{Color: glow, At: midStop},
+						{Color: ui.Transparent, At: 1},
+					},
+				})
+		}
+	}
+
+	c.AnimationFrame()
 }

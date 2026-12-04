@@ -176,15 +176,22 @@ func (p *streamPlayer) update() {
 	}
 }
 
+// streamMustAdvance reports whether a visible playing engine video should keep
+// advancing its playback position. MyGo holds a muted video still only when
+// the window is occluded (no frames build) or ReduceMotion is requested; a
+// visible muted video under normal motion (e.g. Douyin's default StartMute on
+// Windows) must still advance so stalled streams trigger recovery.
+func streamMustAdvance(playing, muted, reduceMotion bool) bool {
+	return playing && (!muted || !reduceMotion)
+}
+
 // watch fails an engine's player that has played where it shows with no
 // picture for noPictureFor: none yet, a stream stuck buffering, or a video
-// with sound that stands still. MyGo
-// learns both only as it draws the player, so watch runs as video does.
-func (p *streamPlayer) watch(now time.Time) {
+// that must advance yet stands still. MyGo learns both only as it draws the
+// player, so watch runs as video does.
+func (p *streamPlayer) watch(now time.Time, reduceMotion bool) {
 	e := p.engine
-	// MyGo holds a muted video still while it is out of sight or the
-	// desktop asks for less motion, so only one with sound must move on.
-	ready, buffering, mustAdvance, pos := e.Ready(), e.Buffering(), e.Playing() && !e.Muted(), e.Position()
+	ready, buffering, mustAdvance, pos := e.Ready(), e.Buffering(), streamMustAdvance(e.Playing(), e.Muted(), reduceMotion), e.Position()
 	if media.VideoDiag() {
 		p.diag(now, ready, buffering, mustAdvance, pos)
 	}
@@ -248,7 +255,7 @@ func video(c *ui.Context, p videoPlayer) ui.Element {
 	if s, ok := p.(*streamPlayer); ok {
 		if s.engine != nil {
 			s.live.Sync()
-			s.watch(time.Now())
+			s.watch(time.Now(), c.Preferences().ReduceMotion)
 			return ui.Video(c, s.engine)
 		}
 		s.update()

@@ -557,6 +557,7 @@ const (
 	LiveEventInteract
 	LiveEventPopularity
 	LiveEventStatus
+	LiveEventConnState
 )
 
 // LiveEvent is one decoded real-time event from the live danmaku WebSocket.
@@ -569,6 +570,7 @@ type LiveEvent struct {
 	PriceCNY   float64
 	Color      uint32
 	Popularity uint32
+	Online     bool // valid when Kind == LiveEventConnState
 }
 
 // PGCCategories lists the Bilibili PGC index tabs (番剧/国创/纪录片/电影/电视剧).
