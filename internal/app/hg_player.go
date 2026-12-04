@@ -146,6 +146,9 @@ type hgPlayer struct {
 	dmLoading bool
 	dmGen     int
 	dmList    ui.ListState
+	dmDraft   string // the 弹幕 being written in the bar
+	dmBox     ui.Handle
+	dmSending bool
 
 	// Comments & series reviews state.
 	epComments     *hgCommentFeed
@@ -1513,18 +1516,26 @@ func (a *app) hgLoadDanmaku(hp *hgPlayer, ep hg.Episode, startMs int64, cursor s
 				return
 			}
 			if len(page.Items) > 0 {
-				existing := make(map[hg.Danmaku]struct{}, len(hp.danmaku))
+				// By id: the one the user sent is in the list as it was sent,
+				// without the likes and time the service lists it with.
+				key := func(d hg.Danmaku) any {
+					if d.ID != "" {
+						return d.ID
+					}
+					return d
+				}
+				existing := make(map[any]struct{}, len(hp.danmaku))
 				for _, d := range hp.danmaku {
-					existing[d] = struct{}{}
+					existing[key(d)] = struct{}{}
 				}
 				for _, d := range page.Items {
 					if strings.TrimSpace(d.Text) == "" {
 						continue
 					}
-					if _, dup := existing[d]; dup {
+					if _, dup := existing[key(d)]; dup {
 						continue
 					}
-					existing[d] = struct{}{}
+					existing[key(d)] = struct{}{}
 					hp.danmaku = append(hp.danmaku, d)
 				}
 				sort.SliceStable(hp.danmaku, func(i, j int) bool {
@@ -1537,6 +1548,62 @@ func (a *app) hgLoadDanmaku(hp *hgPlayer, ep hg.Episode, startMs int64, cursor s
 			nextCursor := page.Cursor
 			hp.dmHasMore = page.HasMore && nextCursor != "" && nextCursor != cursor
 			hp.dmCursor = nextCursor
+		})
+	}()
+}
+
+// hgSendDanmaku posts what is written in the bar as a 弹幕 of the episode
+// playing, where it plays (#120): it flies at once, and goes back off it,
+// its text back in the bar, if 红果 refused it. It needs the 红果 account.
+func (a *app) hgSendDanmaku(hp *hgPlayer) {
+	h := a.hg
+	text := strings.TrimSpace(hp.dmDraft)
+	ep, ok := hp.currentEpisode()
+	if h == nil || text == "" || hp.dmSending || !ok {
+		return
+	}
+	if h.auth.api == nil || !h.auth.signedIn {
+		a.toast = "登录红果账号后才能发弹幕"
+		a.hgOpenLogin()
+		return
+	}
+	if n := len([]rune(text)); n > hg.MaxDanmakuRunes {
+		a.toast = fmt.Sprintf("弹幕最多 %d 个字，现在 %d 个", hg.MaxDanmakuRunes, n)
+		return
+	}
+	at := hp.at()
+	d := hg.Danmaku{At: at + 300*time.Millisecond, Text: text}
+	hp.danmaku = slices.Insert(hp.danmaku, sort.Search(len(hp.danmaku), func(i int) bool { return hp.danmaku[i].At > d.At }), d)
+	hp.dm.own = dy.Danmaku{At: d.At, Text: d.Text}
+	hp.dmDraft, hp.dmSending, a.dmOff = "", true, false
+	api, gen, seriesID := h.auth.api, hp.dmGen, hp.series.ID
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
+		posted, err := api.SendDanmaku(ctx, seriesID, ep.ID, at, text)
+		cancel()
+		a.post(func() {
+			if a.hg != h || h.player != hp {
+				return
+			}
+			hp.dmSending = false
+			j := -1
+			if hp.dmGen == gen { // still the episode it was sent on
+				j = slices.Index(hp.danmaku, d)
+			}
+			if err != nil {
+				if j >= 0 {
+					hp.danmaku = slices.Delete(hp.danmaku, j, j+1)
+				}
+				if hp.dmDraft == "" {
+					hp.dmDraft = text
+				}
+				a.toast = "弹幕没发出去：" + err.Error()
+				return
+			}
+			if j >= 0 {
+				hp.danmaku[j].ID = posted.ID
+			}
+			a.toast = "弹幕已发送"
 		})
 	}()
 }
@@ -1627,7 +1694,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		pinned := hp.paused || hp.dragging || hp.loading || hp.listLoading ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
-			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.dmSettingsOpen || overBar || overOverlay
+			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay
 		epKey := hp.epKey(hp.epIdx)
 		wantControls, hideIn := hp.hud.want(epKey, now, px, py, over, pinned)
 		if hideIn > 0 {
@@ -1907,6 +1974,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 					hp.qualityOpen, hp.speedOpen, hp.volumeOpen = false, false, false
 				})
 			}
+			if show[hgBarInput] {
+				danmakuField(c, "hg-dm", &hp.dmDraft, &hp.dmBox, func() { a.hgSendDanmaku(hp) })
+			}
 
 			ui.Box(c).Grow(1)
 
@@ -1966,12 +2036,14 @@ const (
 	hgBarQuality
 	hgBarDanmakuSet
 	hgBarClear
+	hgBarInput
 	hgBarItems
 )
 
 // hgBarWidth is how much of the bar each takes with the gap before it, as
-// laid out (measured 2026-11-29; the definition's as barWidth's, 1080P).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 49, 36, 49, 76, 34, 73}
+// laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
+// 弹幕 input as Douyin's barInput).
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 49, 36, 49, 76, 34, 73, 270}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.

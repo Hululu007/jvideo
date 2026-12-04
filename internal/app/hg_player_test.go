@@ -842,6 +842,67 @@ func TestHGPlayerDanmakuRenderAndToggle(t *testing.T) {
 	}
 }
 
+// The bar's 弹幕 input posts to the 红果 account where the episode plays, and
+// the bullet flies at once; a refused one leaves the screen and its text
+// returns to the input (#120).
+func TestHGPlayerSendsDanmaku(t *testing.T) {
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{
+				EpisodeID: epID,
+				Duration:  90 * time.Second,
+				ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	acct := &fakeHGAccount{loggedIn: true}
+	a.newHGAccount = func(hg.Service) hgAccountAPI { return acct }
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgOpenPlayer(hg.Series{ID: "71", Title: "弹幕剧"}, []hg.Episode{{ID: "72", Index: 1, Duration: 90 * time.Second}}, 0)
+	waitUntil(t, a, tt, "player ready", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil })
+	mu.Lock()
+	vp := (*opened)[0].player
+	mu.Unlock()
+	vp.setPos(20 * time.Second)
+	hp := a.hg.player
+	tt.SetSize(1600, 900) // room in the bar for the input beside the open 选集
+
+	send := func(text string) {
+		t.Helper()
+		hp.dmDraft = text
+		tt.Frame()
+		if err := tt.Click("发送弹幕"); err != nil {
+			t.Fatalf("发送弹幕: %v; texts=%q", err, tt.Texts())
+		}
+		waitUntil(t, a, tt, "sent", func() bool { return !hp.dmSending })
+	}
+
+	send("这集太上头了")
+	acct.mu.Lock()
+	got := slices.Clone(acct.sentDanmaku)
+	acct.mu.Unlock()
+	if len(got) != 1 || got[0].ID != "71/72" || got[0].Text != "这集太上头了" || got[0].At < 20*time.Second || got[0].At > 21*time.Second {
+		t.Fatalf("sent %+v, want 这集太上头了 on 71/72 at 20s", got)
+	}
+	i := slices.IndexFunc(hp.danmaku, func(d hg.Danmaku) bool { return d.Text == "这集太上头了" })
+	tt.Frame()
+	if i < 0 || hp.danmaku[i].ID != "7710000000000000001" || hp.dmDraft != "" || !tt.HasText("弹幕已发送") {
+		t.Fatalf("after send: danmaku %+v draft %q texts %q", hp.danmaku, hp.dmDraft, tt.Texts())
+	}
+
+	acct.mu.Lock()
+	acct.danmakuErr = errors.New("弹幕长度不正确")
+	acct.mu.Unlock()
+	send("发不出去的")
+	tt.Frame()
+	if slices.ContainsFunc(hp.danmaku, func(d hg.Danmaku) bool { return d.Text == "发不出去的" }) || hp.dmDraft != "发不出去的" || !tt.HasText("弹幕没发出去：弹幕长度不正确") {
+		t.Fatalf("after refusal: danmaku %+v draft %q texts %q", hp.danmaku, hp.dmDraft, tt.Texts())
+	}
+}
+
 func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {

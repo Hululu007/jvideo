@@ -56,6 +56,7 @@ type hgAccountAPI interface {
 	SetCloudFavorite(ctx context.Context, seriesID string, add bool) ([]hg.CloudFavorite, error)
 	CloudReservations(ctx context.Context, online bool) ([]hg.CloudReservation, error)
 	CloudReserve(ctx context.Context, seriesID string) error
+	SendDanmaku(ctx context.Context, seriesID, episodeID string, at time.Duration, text string) (hg.Danmaku, error)
 }
 
 // hgAuth is the signed-in account state. Logout replaces it wholesale, so
