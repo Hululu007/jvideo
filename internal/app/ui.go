@@ -127,10 +127,9 @@ func (a *app) view(c *ui.Context) {
 	neteaseSearchFocused := a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox)
 	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
-	if a.isShortVideo() && !giftOpen && !a.relations.open && !a.picViewer.open && !a.upd.modalOpen() && !liveInputFocused && !commentInputFocused {
-		letters := !modalOpen && !textFocused
-		onArrow(c, ui.KeyDown, letters, func() { a.step(1) })
-		onArrow(c, ui.KeyUp, letters, func() { a.step(-1) })
+	if a.isShortVideo() && !modalOpen && !textFocused {
+		onArrow(c, ui.KeyDown, true, func() { a.step(1) })
+		onArrow(c, ui.KeyUp, true, func() { a.step(-1) })
 	}
 	if a.hgPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.hgStepEpisode(1) })
@@ -161,7 +160,7 @@ func (a *app) view(c *ui.Context) {
 	themed := ui.Themed(c.Key("app-themed"), &mt).Background(ui.Transparent).Fill()
 	themed.Children(func() {
 		root := ui.Box(c).Fill()
-		shortVideoBlocked := giftOpen || a.relations.open || a.picViewer.open || a.upd.modalOpen() || liveInputFocused || commentInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox)
+		shortVideoBlocked := modalOpen || textFocused
 		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 			// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
 			// around everything it comes before a button the pointer focused,
