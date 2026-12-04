@@ -432,7 +432,6 @@ func resolveStartupLogin(
 // with its cookies; not, the client goes on anonymous and the login shows,
 // the first time and after a logout.
 func (a *app) startLogin() {
-	gen := a.loginGen
 	authGen := a.web.authGen.Load()
 	var logoutSeq uint64
 	if a.c != nil {
@@ -466,7 +465,7 @@ func (a *app) startLogin() {
 			err = a.c.Logout() // cookies.json from elsewhere: no login of this device
 		}
 		a.post(func() {
-			if a.web.authGen.Load() != authGen || a.loginGen != gen {
+			if a.web.authGen.Load() != authGen {
 				return
 			}
 			if err != nil && !wv2.IsRuntimeError(err) {

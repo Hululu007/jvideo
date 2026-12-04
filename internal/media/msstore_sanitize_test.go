@@ -39,6 +39,30 @@ func TestXMLEscapeText(t *testing.T) {
 	}
 }
 
+func TestValidateStoreDownloadURL(t *testing.T) {
+	okURLs := []string{
+		"http://tlu.dl.delivery.mp.microsoft.com/filestreamingservice/files/abc",
+		"https://tlu.dl.delivery.mp.microsoft.com/filestreamingservice/files/abc",
+		"https://download.microsoft.com/pkg.appxbundle",
+	}
+	for _, u := range okURLs {
+		if err := validateStoreDownloadURL(u); err != nil {
+			t.Errorf("validateStoreDownloadURL(%q) unexpected error: %v", u, err)
+		}
+	}
+	badURLs := []string{
+		"",
+		"http://evil.example.com/pkg.appxbundle",
+		"http://dl.delivery.mp.microsoft.com.evil.com/pkg.appxbundle",
+		"file:///C:/pkg.appxbundle",
+	}
+	for _, u := range badURLs {
+		if err := validateStoreDownloadURL(u); err == nil {
+			t.Errorf("validateStoreDownloadURL(%q) = nil, want error", u)
+		}
+	}
+}
+
 func TestHEVCWindowsUsesEnvPathAndJvideoBrand(t *testing.T) {
 	src, err := os.ReadFile("hevc_windows.go")
 	if err != nil {
@@ -48,7 +72,10 @@ func TestHEVCWindowsUsesEnvPathAndJvideoBrand(t *testing.T) {
 	if strings.Contains(text, "MyDouyin") || strings.Contains(text, "mydouyin-hevc-") {
 		t.Fatalf("hevc_windows.go still contains legacy MyDouyin branding")
 	}
-	if !strings.Contains(text, "-LiteralPath $env:JVIDEO_HEVC_PATH") {
-		t.Fatalf("hevc_windows.go must pass package path via $env:JVIDEO_HEVC_PATH")
+	if strings.Contains(text, "-LiteralPath") {
+		t.Fatalf("Add-AppxPackage does not support -LiteralPath; must use -Path")
+	}
+	if !strings.Contains(text, "Add-AppxPackage -Path $env:JVIDEO_HEVC_PATH") {
+		t.Fatalf("hevc_windows.go must pass package path via Add-AppxPackage -Path $env:JVIDEO_HEVC_PATH")
 	}
 }

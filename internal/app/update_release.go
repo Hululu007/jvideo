@@ -436,7 +436,7 @@ func (u *releaseUpdater) downloadAndInstallCandidates(ctx context.Context, candi
 		if err == nil {
 			return nil
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		if ctx.Err() != nil {
 			return err
 		}
 		var launchErr *installerLaunchError

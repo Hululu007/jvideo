@@ -118,7 +118,7 @@ const hevcInstalledScript = `if (Get-AppxPackage -Name 'Microsoft.HEVCVideoExten
 // the Store nor the Windows Update service.
 const hevcAddScript = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-try { Add-AppxPackage -LiteralPath $env:JVIDEO_HEVC_PATH; 'done' } catch { 'error 0x{0:X8}' -f $_.Exception.HResult }
+try { Add-AppxPackage -Path $env:JVIDEO_HEVC_PATH; 'done' } catch { 'error 0x{0:X8}' -f $_.Exception.HResult }
 `
 
 // hevcStoreScript asks the Store's own AppInstallManager to install the

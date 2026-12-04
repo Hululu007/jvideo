@@ -890,7 +890,20 @@ func (p *dashPlan) getMuxedFMP4Segment(ctx context.Context, segIdx int) ([]byte,
 		var (
 			fragBytes []byte
 			err       error
+			completed bool
 		)
+		defer func() {
+			if completed {
+				return
+			}
+			p.muxMu.Lock()
+			if fl.err == nil {
+				fl.err = errors.New("media: mux segment aborted")
+			}
+			delete(p.muxInflight, segIdx)
+			close(fl.done)
+			p.muxMu.Unlock()
+		}()
 		vSamples, aSamples, loadErr := p.loadSegmentSamples(ctx, segIdx)
 		if loadErr != nil {
 			err = loadErr
@@ -918,6 +931,7 @@ func (p *dashPlan) getMuxedFMP4Segment(ctx context.Context, segIdx int) ([]byte,
 			}
 			p.muxCache[segIdx] = fragBytes
 		}
+		completed = true
 		close(fl.done)
 		p.muxMu.Unlock()
 		return fragBytes, err
@@ -1021,9 +1035,24 @@ func (p *dashPlan) getAudioSubsegment(ctx context.Context, refIdx int) ([]fMP4Sa
 		a.segInflight[refIdx] = fl
 		a.segMu.Unlock()
 
+		var (
+			samples   []fMP4Sample
+			completed bool
+		)
+		defer func() {
+			if completed {
+				return
+			}
+			a.segMu.Lock()
+			if fl.err == nil {
+				fl.err = errors.New("media: audio subsegment aborted")
+			}
+			delete(a.segInflight, refIdx)
+			close(fl.done)
+			a.segMu.Unlock()
+		}()
 		ref := a.sidx.Refs[refIdx]
 		raw, err := p.fetchSubsegment(ctx, a, int64(ref.Offset), int64(ref.Offset+ref.Size-1))
-		var samples []fMP4Sample
 		if err == nil {
 			samples, err = ParseMoofSegment(raw, a.meta)
 		}
@@ -1044,6 +1073,7 @@ func (p *dashPlan) getAudioSubsegment(ctx context.Context, refIdx int) ([]fMP4Sa
 			}
 			a.segCache[refIdx] = samples
 		}
+		completed = true
 		close(fl.done)
 		a.segMu.Unlock()
 		return samples, err

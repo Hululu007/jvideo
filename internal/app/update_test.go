@@ -569,6 +569,40 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 		}
 	})
 
+	t.Run("mirror_timeout_falls_back_to_github", func(t *testing.T) {
+		var ghHits int
+		var launched string
+		u, mirrorSrv, _ := newDualFeedUpdater(t,
+			func(w http.ResponseWriter, r *http.Request) {
+				http.Error(w, "should be intercepted as dial timeout", http.StatusGatewayTimeout)
+			},
+			goodGitHub(&ghHits),
+			func(p string) error { launched = p; return nil },
+		)
+		baseRT := u.httpClient.Transport
+		if baseRT == nil {
+			baseRT = http.DefaultTransport
+		}
+		u.httpClient = &http.Client{
+			Transport: updateRoundTripFunc(func(r *http.Request) (*http.Response, error) {
+				if strings.HasPrefix(r.URL.String(), mirrorSrv.URL+"/files/") {
+					return nil, fmt.Errorf("dial tcp: i/o timeout: %w", context.DeadlineExceeded)
+				}
+				return baseRT.RoundTrip(r)
+			}),
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("install failed on mirror timeout instead of falling back to GitHub: %v", err)
+		}
+		if ghHits == 0 || launched == "" {
+			t.Fatalf("expected GitHub fallback after mirror timeout: ghHits=%d launched=%q", ghHits, launched)
+		}
+	})
+
 	t.Run("cancel_does_not_fallback_to_github", func(t *testing.T) {
 		var ghHits int
 		ctx, cancel := context.WithCancel(context.Background())
@@ -625,3 +659,7 @@ func TestReleaseUpdaterSameVersionCandidateFallback(t *testing.T) {
 		}
 	})
 }
+
+type updateRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f updateRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

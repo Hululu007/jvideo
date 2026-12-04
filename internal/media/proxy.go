@@ -147,6 +147,15 @@ func (r *proxyRoute) isAllowedSubURL(raw string) bool {
 	}
 	r.mu.Lock()
 	_, ok := r.allowedURLs[raw]
+	if ok {
+		for i, u := range r.allowedURLOrder {
+			if u == raw {
+				copy(r.allowedURLOrder[i:], r.allowedURLOrder[i+1:])
+				r.allowedURLOrder[len(r.allowedURLOrder)-1] = raw
+				break
+			}
+		}
+	}
 	r.mu.Unlock()
 	return ok
 }

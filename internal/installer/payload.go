@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 )
@@ -266,6 +267,20 @@ func OpenBundle(exePath string) (*Bundle, error) {
 	}, nil
 }
 
+// renameWithRetry retries os.Rename briefly on transient Windows file-lock
+// errors (e.g. antivirus/Defender scanning a freshly written executable).
+func renameWithRetry(oldpath, newpath string) error {
+	var err error
+	for attempt := range 20 {
+		err = os.Rename(oldpath, newpath)
+		if err == nil || !isTransientRenameErr(err) {
+			return err
+		}
+		time.Sleep(time.Duration(attempt+1) * 10 * time.Millisecond)
+	}
+	return err
+}
+
 // CopyStubTo writes only the executable stub (excluding the compressed app
 // payload) to destPath via a sibling temp file + atomic rename, producing a
 // clean Uninstall.exe without truncating an existing copy on failure.
@@ -294,7 +309,7 @@ func (b *Bundle) CopyStubTo(destPath string) error {
 		return err
 	}
 	_ = os.Chmod(tmpPath, 0o755)
-	if err := os.Rename(tmpPath, destPath); err != nil {
+	if err := renameWithRetry(tmpPath, destPath); err != nil {
 		_ = os.Remove(tmpPath)
 		return err
 	}
@@ -409,7 +424,12 @@ func (b *Bundle) extractTo(root *os.Root, onProgress func(doneBytes, totalBytes 
 	if err != nil {
 		return fmt.Errorf("创建备份目录失败: %w", err)
 	}
-	defer os.RemoveAll(backupDir)
+	keepBackup := false
+	defer func() {
+		if !keepBackup {
+			_ = os.RemoveAll(backupDir)
+		}
+	}()
 
 	type swappedEntry struct {
 		target     string
@@ -423,7 +443,9 @@ func (b *Bundle) extractTo(root *os.Root, onProgress func(doneBytes, totalBytes 
 			dstAbs := filepath.Join(root.Name(), sw.target)
 			_ = os.Remove(dstAbs)
 			if sw.hadOld {
-				_ = os.Rename(sw.backupPath, dstAbs)
+				if rerr := renameWithRetry(sw.backupPath, dstAbs); rerr != nil {
+					keepBackup = true
+				}
 			}
 		}
 	}
@@ -443,7 +465,7 @@ func (b *Bundle) extractTo(root *os.Root, onProgress func(doneBytes, totalBytes 
 		sw.target = ent.target
 		if _, statErr := root.Lstat(ent.target); statErr == nil {
 			sw.backupPath = filepath.Join(backupDir, fmt.Sprintf("%d.bak", i))
-			if err := os.Rename(dstAbs, sw.backupPath); err != nil {
+			if err := renameWithRetry(dstAbs, sw.backupPath); err != nil {
 				rollback()
 				return fmt.Errorf("备份旧文件 %s 失败: %w", ent.cleanRel, err)
 			}
@@ -452,9 +474,11 @@ func (b *Bundle) extractTo(root *os.Root, onProgress func(doneBytes, totalBytes 
 			rollback()
 			return statErr
 		}
-		if err := os.Rename(srcAbs, dstAbs); err != nil {
+		if err := renameWithRetry(srcAbs, dstAbs); err != nil {
 			if sw.hadOld {
-				_ = os.Rename(sw.backupPath, dstAbs)
+				if rerr := renameWithRetry(sw.backupPath, dstAbs); rerr != nil {
+					keepBackup = true
+				}
 			}
 			rollback()
 			return fmt.Errorf("替换文件 %s 失败: %w", ent.cleanRel, err)

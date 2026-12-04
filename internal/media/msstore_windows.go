@@ -14,7 +14,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"sort"
 	"strconv"
@@ -295,9 +294,8 @@ func forEachElement(fragment string, fn func(name string, attr map[string]string
 // downloadStoreFile saves f to path, reporting progress (0-100), and checks
 // it against the SHA-1 FE3 states.
 func downloadStoreFile(ctx context.Context, client *http.Client, f storeFile, path string, progress func(int)) error {
-	parsedURL, err := url.Parse(f.URL)
-	if err != nil || !strings.EqualFold(parsedURL.Scheme, "https") {
-		return fmt.Errorf("media: download %s: refusing non-HTTPS URL", f.Name)
+	if err := validateStoreDownloadURL(f.URL); err != nil {
+		return fmt.Errorf("media: download %s: %w", f.Name, err)
 	}
 	want, err := base64.StdEncoding.DecodeString(strings.TrimSpace(f.SHA1))
 	if err != nil || len(want) != sha1.Size {
