@@ -1,6 +1,6 @@
 # AVPlayerLayer 原生直出试验
 
-此命令保留为独立对照入口，在同一个 AVPlayer、同一套 MyGo 界面上比较 RGBA / Bitmap 和 AVPlayerLayer。MyDouyin 从 0.2.2 起默认使用原生显示；正式接入结果见仓库 `PERFORMANCE.md`，下方表格记录此前的轻量原型数据。
+此命令保留为独立对照入口，在同一个 AVPlayer、同一套 MyGo 界面上比较 RGBA / Bitmap 和 AVPlayerLayer，下方表格记录此前的轻量原型数据。
 
 ```sh
 go run ./cmd/nativevideo -mode layer /absolute/path/to/video.mp4
