@@ -335,17 +335,35 @@ func trackAudioFormat(track objc.ID) (string, uint32) {
 // segmentProbe passes the segments the proxy samples to the Live playing
 // them, holding the last one until the Live exists.
 type segmentProbe struct {
-	mu   sync.Mutex
-	live *Live
-	data []byte
-	kind string
+	mu      sync.Mutex
+	live    *Live
+	preWant bool
+	data    []byte
+	kind    string
+}
+
+func newSegmentProbe(opts StreamOptions) *segmentProbe {
+	return &segmentProbe{preWant: opts.LoudnessNorm && !opts.Loudness.Valid}
+}
+
+func (p *segmentProbe) wanted() bool {
+	p.mu.Lock()
+	l := p.live
+	preWant := p.preWant
+	p.mu.Unlock()
+	if l != nil {
+		return l.wantsSegmentAudio()
+	}
+	return preWant
 }
 
 func (p *segmentProbe) feed(data []byte, kind string) {
 	p.mu.Lock()
 	l := p.live
 	if l == nil {
-		p.data, p.kind = data, kind
+		if p.preWant {
+			p.data, p.kind = data, kind
+		}
 	}
 	p.mu.Unlock()
 	if l != nil {

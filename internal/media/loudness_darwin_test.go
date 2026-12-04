@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -14,6 +15,7 @@ import (
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -387,5 +389,83 @@ func TestLoudnessSkipsTapOnDolbyAndSurround(t *testing.T) {
 			t.Errorf("%s: the player's volume is %+.1f dB from the user's, want the leveller's %+.1f", s.name, g, -LoudnessScalarHeadroomDB)
 		}
 		l.Close()
+	}
+}
+
+// When wantSegmentAudio returns false (e.g. loudness normalization disabled),
+// the proxy must skip copying segment buffers and invoking onSegmentAudio;
+// flipping it to true starts sampling on the next segment.
+func TestSegmentAudioWantGate(t *testing.T) {
+	t.Parallel()
+	seg := bytes.Repeat([]byte{0x47, 0x00, 0x00, 0x10}, 1024)
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/mp2t")
+		_, _ = w.Write(seg)
+	}))
+	defer up.Close()
+	segURL := up.URL + "/a.ts"
+
+	var want atomic.Bool
+	sampled := make(chan int, 4)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	pu, rel, err := localProxy.registerOptions(ctx, segURL, StreamOptions{
+		onSegmentAudio:   func(b []byte, _ string) { sampled <- len(b) },
+		wantSegmentAudio: want.Load,
+	}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rel()
+	base := pu[:strings.LastIndex(pu, "/")]
+	tok := base[strings.LastIndex(base, "/")+1:]
+	localProxy.mu.RLock()
+	sig := localProxy.routes[tok].signTarget(segURL)
+	localProxy.mu.RUnlock()
+	u := base + "/seg.ts?u=" + base64.RawURLEncoding.EncodeToString([]byte(segURL)) + "&s=" + sig
+
+	fetch := func() {
+		t.Helper()
+		resp, err := http.Get(u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Gate closed: 3 fetches must trigger 0 callbacks.
+	for range 3 {
+		fetch()
+	}
+	select {
+	case n := <-sampled:
+		t.Fatalf("unexpected segment sample (%d bytes) while gate closed", n)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Open gate: next fetch must be sampled.
+	want.Store(true)
+	fetch()
+	select {
+	case n := <-sampled:
+		if n == 0 {
+			t.Fatal("sampled empty segment")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for segment sample after gate opened")
+	}
+
+	// segmentProbe pre-attach state reflects opts.LoudnessNorm && !opts.Loudness.Valid.
+	if p := newSegmentProbe(StreamOptions{LoudnessNorm: false}); p.wanted() {
+		t.Fatal("probe with LoudnessNorm=false should not want samples")
+	}
+	if p := newSegmentProbe(StreamOptions{LoudnessNorm: true, Loudness: NewLoudnessMeta(-14, 0)}); p.wanted() {
+		t.Fatal("probe with known Loudness meta should not want samples")
+	}
+	if p := newSegmentProbe(StreamOptions{LoudnessNorm: true}); !p.wanted() {
+		t.Fatal("probe with LoudnessNorm=true and unknown meta should want samples")
 	}
 }

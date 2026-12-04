@@ -177,8 +177,9 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 		}
 		return l, err
 	}
-	probe := &segmentProbe{}
+	probe := newSegmentProbe(opts)
 	opts.onSegmentAudio = probe.feed
+	opts.wantSegmentAudio = probe.wanted
 	proxyURL, release, err := localProxy.registerOptions(ctx, url, opts, vod)
 	if err != nil {
 		return nil, err
@@ -430,13 +431,16 @@ func (l *Live) levelLocked() {
 	}
 }
 
+func (l *Live) wantsSegmentAudio() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return !l.closed && l.normEnabled && !l.meta.Valid && (l.tap == nil || !l.tap.active.Load())
+}
+
 // observeSegmentAudio levels an HLS stream by the loudness of a segment the
 // proxy sampled, while nothing better is known.
 func (l *Live) observeSegmentAudio(data []byte, kind string) {
-	l.mu.Lock()
-	want := !l.closed && l.normEnabled && !l.meta.Valid && (l.tap == nil || !l.tap.active.Load())
-	l.mu.Unlock()
-	if !want {
+	if !l.wantsSegmentAudio() {
 		return
 	}
 	lufs, ok := segmentLoudness(data, kind)
