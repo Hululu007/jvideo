@@ -49,8 +49,9 @@ type settings struct {
 	StartPage        string `json:"startPage,omitempty"`        // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
 	DownloadDir      string `json:"downloadDir,omitempty"`      // Douyin download directory; "" for ~/Downloads
 	DownloadConfirm  *bool  `json:"downloadConfirm,omitempty"`  // nil or true: confirm before starting a download
-	Mode             string `json:"mode,omitempty"`
-	HGStartPage      string `json:"hgStartPage,omitempty"`      // Hongguo: "" (发现), "rank", "filter", "new", "track"
+	Mode             string   `json:"mode,omitempty"`
+	EnabledModes     []string `json:"enabledModes,omitempty"`
+	HGStartPage      string   `json:"hgStartPage,omitempty"`      // Hongguo: "" (发现), "rank", "filter", "new", "track"
 	HGAutoNext       *bool  `json:"hgAutoNext,omitempty"`       // nil or true: auto-advance Hongguo episodes
 	HGQuality        string `json:"hgQuality,omitempty"`        // "" or 智能 for Hongguo's pick
 	BiliStartPage    string `json:"biliStartPage,omitempty"`    // Bilibili: "" (首页), "dynamic", "popular", "rank", "pgc", "live", "mine"
@@ -122,6 +123,7 @@ func (s settings) equal(other settings) bool {
 		s.DownloadDir == other.DownloadDir &&
 		eqBoolPtr(s.DownloadConfirm, other.DownloadConfirm, true) &&
 		s.Mode == other.Mode &&
+		slices.Equal(normalizeModeStrings(s.EnabledModes), normalizeModeStrings(other.EnabledModes)) &&
 		s.HGStartPage == other.HGStartPage &&
 		eqBoolPtr(s.HGAutoNext, other.HGAutoNext, true) &&
 		s.HGQuality == other.HGQuality &&
@@ -196,7 +198,11 @@ func (a *app) loadSettings(file string) {
 	a.startPage = parseStartPage(s.StartPage)
 	a.downloadDir = strings.TrimSpace(s.DownloadDir)
 	a.downloadConfirmOff = s.DownloadConfirm != nil && !*s.DownloadConfirm
+	a.enabledModes = parseEnabledModes(s.EnabledModes)
 	a.mode = parseAppMode(s.Mode)
+	if !a.isModeEnabled(a.mode) {
+		a.mode = a.firstEnabledMode()
+	}
 	a.hgStartPage = parseHGStartPage(s.HGStartPage)
 	a.hgAutoNextOff = s.HGAutoNext != nil && !*s.HGAutoNext
 	a.hgQuality = parseHGQuality(s.HGQuality)
@@ -282,6 +288,7 @@ func (a *app) current() settings {
 		DownloadDir:      strings.TrimSpace(a.downloadDir),
 		DownloadConfirm:  boolFalse(a.downloadConfirmOff),
 		Mode:             a.mode.String(),
+		EnabledModes:     enabledModeStrings(a.enabledModes),
 		HGStartPage:      a.hgStartPage,
 		HGAutoNext:       boolFalse(a.hgAutoNextOff),
 		HGQuality:        a.hgQuality,
@@ -629,6 +636,7 @@ type settingsPage int
 const (
 	settingsPlay settingsPage = iota
 	settingsDanmaku
+	settingsModules
 	settingsDouyin
 	settingsHongguo
 	settingsBili
@@ -638,7 +646,24 @@ const (
 	settingsUpdate
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键", "账号", "更新"}
+var settingsPageNames = [...]string{"播放", "弹幕", "功能模块", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键", "账号", "更新"}
+
+func (a *app) isSettingsPageVisible(p settingsPage) bool {
+	switch p {
+	case settingsDouyin:
+		return a.isModeEnabled(modeDouyin)
+	case settingsHongguo:
+		return a.isModeEnabled(modeHongguo)
+	case settingsBili:
+		return a.isModeEnabled(modeBili)
+	case settingsNetease:
+		return a.isModeEnabled(modeNetease)
+	case settingsAccount:
+		return !(a.c == nil && a.mode != modeHongguo && a.mode != modeBili && a.mode != modeNetease)
+	default:
+		return true
+	}
+}
 
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
@@ -663,6 +688,9 @@ func (a *app) settingsDialog(c *ui.Context) {
 			a.settingsPage = settingsPlay
 		}
 	}
+	if !a.isSettingsPageVisible(a.settingsPage) {
+		a.settingsPage = settingsModules
+	}
 	// The signer's fields apply as they lose focus, the page or the dialog
 	// closing with them.
 	urlFocused, tokFocused := c.Focused(a.hgSignerURLBox), c.Focused(a.hgSignerTokenBox)
@@ -685,12 +713,17 @@ func (a *app) settingsDialog(c *ui.Context) {
 				ui.Column(c.Key("settings-nav")).Width(172).Padding(18, 12, 18, 12).Gap(2).
 					Background(onOff(pal.dark, pal.raised, pal.bg)).Role(ui.RoleTabList).Children(func() {
 					ui.Text(c, "设置").FontSize(17).FontWeight(700).TextColor(pal.strong).Padding(0, 10, 12, 10)
+					seenPlatformNav := false
 					for i, name := range settingsPageNames {
 						p := settingsPage(i)
-						if p == settingsAccount && a.c == nil && a.mode != modeHongguo && a.mode != modeBili && a.mode != modeNetease {
+						if !a.isSettingsPageVisible(p) {
 							continue
 						}
-						if p == settingsDouyin || p == settingsKeys {
+						isPlatformPage := p == settingsDouyin || p == settingsHongguo || p == settingsBili || p == settingsNetease
+						if isPlatformPage && !seenPlatformNav {
+							seenPlatformNav = true
+							ui.Box(c.Key("settings-nav-div-platforms")).Height(1).Margin(6, 10).Background(pal.hairline)
+						} else if p == settingsKeys {
 							ui.Box(c.Key("settings-nav-div-" + name)).Height(1).Margin(6, 10).Background(pal.hairline)
 						}
 						on := p == a.settingsPage
@@ -1019,6 +1052,182 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 			bossKeyRow("老板键", "全局快捷键，按下立即暂停并隐藏到托盘，再按恢复")
 		})
+	case settingsModules:
+		enabledCount := len(a.enabledModeList())
+		ui.Text(c, "按需开启或停用平台功能。未启用的平台会从切换菜单与全站搜索中隐藏，也不占用后台资源；已停用平台的本地配置与登录状态会保留，随时可重新添加。").
+			FontSize(12.5).LineHeight(1.5).TextColor(pal.muted).Margin(0, 4, 12, 4)
+
+		group(fmt.Sprintf("已启用 %d / %d 个功能", enabledCount, len(modeCatalog)), func() {
+			for idx, item := range modeCatalog {
+				item := item
+				enabled := a.isModeEnabled(item.mode)
+				active := a.mode == item.mode
+				onlyOne := enabled && enabledCount <= 1
+				if idx > 0 {
+					ui.Box(c).Height(1).Background(pal.hairline)
+				}
+				rows++
+				ui.Row(c.Key("mod-row-"+item.mode.String())).Gap(14).AlignItems(ui.Center).MinHeight(64).Padding(12, 16, 12, 16).Children(func() {
+					ui.Image(c, item.icon()).Size(28, 28).Shrink(0)
+					ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, item.title).FontSize(14).FontWeight(600).TextColor(onOff(enabled, pal.strong, pal.muted)).SingleLine()
+							statusText := "未安装"
+							statusBg := pal.raised
+							statusCol := pal.faint
+							switch {
+							case active:
+								statusText = "当前使用"
+								statusBg = pal.accent.Alpha(0.16)
+								statusCol = pal.accent
+							case enabled:
+								statusText = "已启用"
+								statusBg = pal.raised
+								statusCol = pal.muted
+							}
+							ui.Box(c).Padding(2, 7).Radius(999).Background(statusBg).Children(func() {
+								ui.Text(c, statusText).FontSize(11).FontWeight(600).TextColor(statusCol).SingleLine()
+							})
+						})
+						desc := item.summary
+						switch item.mode {
+						case modeDouyin:
+							if !a.hasWebView2Runtime() {
+								desc += " · 缺少 WebView2 运行时（登录必需，添加后自动安装）"
+							}
+						case modeHongguo:
+							if !a.hasHEVCDecoder() {
+								desc += " · 缺少 HEVC 视频扩展（播放必需，添加后自动安装）"
+							}
+						case modeBili:
+							if !a.hasHEVCDecoder() {
+								desc += " · 推荐安装 HEVC 视频扩展（开启高清硬解）"
+							}
+						case modeNetease:
+							desc += " · 无需额外系统组件"
+						}
+						ui.Text(c, desc).FontSize(12).TextColor(pal.faint)
+					})
+					ui.Row(c).Gap(8).AlignItems(ui.Center).Shrink(0).Children(func() {
+						if enabled {
+							if !active {
+								if ui.Button(c.Key("mod-open-"+item.mode.String()), "打开").Label("打开"+item.title).Clicked() {
+									a.settingsOpen = false
+									a.switchMode(item.mode)
+								}
+							}
+							on := true
+							sw := ui.Switch(c.Key("mod-sw-"+item.mode.String()), &on).Label("启用" + item.title)
+							if onlyOne {
+								sw.Disabled(true).Tooltip("至少保留一个功能模块")
+							} else if sw.Changed() {
+								a.setModeEnabled(item.mode, on)
+							}
+						} else {
+							if ui.Button(c.Key("mod-add-"+item.mode.String()), "添加").Label("添加"+item.title).Clicked() {
+								a.setModeEnabled(item.mode, true)
+							}
+						}
+					})
+				})
+			}
+		})
+		needWV2 := a.isModeEnabled(modeDouyin)
+		needHEVC := a.isModeEnabled(modeHongguo) || a.isModeEnabled(modeDouyin) || a.isModeEnabled(modeBili)
+		if needWV2 || needHEVC {
+			group("所需运行组件", func() {
+				if needWV2 {
+					wvReady := a.hasWebView2Runtime()
+					note := "抖音登录与互动必需，当前未检测到可用运行时"
+					switch {
+					case wvReady:
+						note = "已安装 · 抖音登录与互动已就绪"
+					case a.wv2ModInstalling:
+						note = a.wv2ModStatus
+						if note == "" {
+							note = "正在安装 WebView2 运行时…"
+						}
+					case a.wv2ModErr != "":
+						note = "自动安装未完成：" + a.wv2ModErr
+					}
+					row("WebView2 运行时", note, func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							switch {
+							case wvReady:
+								ui.Text(c, "已就绪").FontSize(12.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+							case a.wv2ModInstalling:
+								ui.Button(c.Key("mod-wv2-installing"), "安装中…").Disabled(true)
+							default:
+								if a.wv2ModErr != "" {
+									if ui.Button(c.Key("mod-wv2-browser"), "浏览器下载").Clicked() {
+										a.openWebView2DownloadPage()
+									}
+								}
+								btnLabel := onOff(a.wv2ModErr != "", "重试安装", "一键安装")
+								if ui.Button(c.Key("mod-wv2-install"), btnLabel).Label("安装 WebView2 运行时").Clicked() {
+									a.installWebView2ForModule()
+								}
+							}
+						})
+					})
+				}
+				if needHEVC {
+					hevcReady := a.hasHEVCDecoder()
+					note := "红果短剧播放必需，抖音/B站 1080P/4K 高清硬解推荐"
+					switch {
+					case hevcReady:
+						note = "已安装 · 支持红果短剧播放与高清视频硬解"
+					case a.hevc.state == hevcFixInstalling:
+						note = fmt.Sprintf("正在下载并安装微软免费 HEVC 视频扩展… %d%%", a.hevc.percent)
+					case a.hevc.state == hevcFixFailed:
+						note = "自动安装未成功，可重试或前往微软商店免费获取"
+					}
+					row("HEVC 视频扩展", note, func() {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							switch {
+							case hevcReady:
+								ui.Text(c, "已就绪").FontSize(12.5).FontWeight(600).TextColor(pal.muted).SingleLine()
+							case a.hevc.state == hevcFixInstalling:
+								ui.Button(c.Key("mod-hevc-installing"), "安装中…").Disabled(true)
+							default:
+								if a.hevc.state == hevcFixFailed {
+									if ui.Button(c.Key("mod-hevc-store"), "打开微软商店").Clicked() {
+										if a.openExternalURL != nil {
+											_ = a.openExternalURL(hevcStoreURL)
+										} else {
+											_ = openExternalBrowser(hevcStoreURL)
+										}
+									}
+								}
+								btnLabel := onOff(a.hevc.state == hevcFixFailed, "重试安装", "一键安装")
+								if ui.Button(c.Key("mod-hevc-install"), btnLabel).Label("安装 HEVC 视频扩展").Clicked() {
+									a.startHEVCInstall(false, func() {
+										a.toast = "HEVC 视频扩展安装完成"
+									})
+								}
+							}
+						})
+					})
+				}
+			})
+		}
+		if disabled := a.disabledModeList(); len(disabled) > 0 {
+			group("快捷操作", func() {
+				row("启用全部功能", "一次性添加所有未启用的平台模块，并自动补齐所需组件", func() {
+					if ui.Button(c.Key("mod-enable-all"), "全部添加").Clicked() {
+						a.enabledModes = nil
+						a.saveSettings()
+						a.toast = "已启用全部 4 个功能模块"
+						for _, dm := range disabled {
+							if msg := a.ensureModuleResources(dm); msg != "已添加 "+modeTitle(dm) {
+								a.toast = "已启用全部功能，正在自动补齐所需运行组件…"
+							}
+						}
+						a.redraw()
+					}
+				})
+			})
+		}
 	case settingsDouyin:
 		q := a.quality
 		if q == "" {

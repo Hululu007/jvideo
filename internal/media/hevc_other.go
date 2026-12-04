@@ -7,6 +7,10 @@ import (
 	"errors"
 )
 
+// HasHEVCDecoder reports whether the OS already provides HEVC decoding without
+// installing an external extension (always true on macOS/Linux).
+func HasHEVCDecoder() bool { return true }
+
 // InstallHEVC is Windows-only: the system players elsewhere decode HEVC
 // without an extension.
 func InstallHEVC(context.Context, func(int)) (bool, error) {

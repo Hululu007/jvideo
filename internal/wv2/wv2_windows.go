@@ -160,13 +160,18 @@ func runSilentInstaller(ctx context.Context, exePath string) error {
 		HideWindow:    true,
 		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
 	}
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return fmt.Errorf("静默安装 WebView2 失败：%w", err)
+	err := cmd.Run()
+	if err == nil {
+		return nil
 	}
-	return nil
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	var errno syscall.Errno
+	if errors.As(err, &errno) && errno == windows.ERROR_ELEVATION_REQUIRED {
+		return runElevatedInstaller(ctx, exePath, "/silent /install")
+	}
+	return fmt.Errorf("静默安装 WebView2 失败：%w", err)
 }
 
 type shellExecuteInfo struct {

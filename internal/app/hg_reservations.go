@@ -285,6 +285,9 @@ func hgNotificationImage(raw []byte) []byte {
 // hgOpenReleaseNotice opens in 红果 the series a release notification id is
 // about, and tells whether id was one.
 func (a *app) hgOpenReleaseNotice(id string) bool {
+	if !a.isModeEnabled(modeHongguo) {
+		return false
+	}
 	seriesID, ok := strings.CutPrefix(id, hgReleaseNotice)
 	if !ok || seriesID == "" {
 		return false
@@ -321,6 +324,9 @@ func (a *app) hgWatchReleases() (stop func()) {
 // hgReleaseTick is a timed check. Outside 红果 it starts 红果's service for
 // it, but only once there are reservations still to come.
 func (a *app) hgReleaseTick() {
+	if !a.isModeEnabled(modeHongguo) {
+		return
+	}
 	if a.hg == nil {
 		dir := a.hgDir()
 		if dir == "" {

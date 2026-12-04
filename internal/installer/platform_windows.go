@@ -17,6 +17,7 @@ import (
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 
+	"douyin/internal/media"
 	"douyin/internal/wv2"
 )
 
@@ -392,9 +393,46 @@ func (windowsPlatform) RefreshShellIcons(paths ...string) {
 	_, _, _ = procSHChangeNotify.Call(shcneAssocChanged, shcnfIDList|shcnfFlush, 0, 0)
 }
 
-func (windowsPlatform) EnsureWebView2Runtime(ctx context.Context, report func(detail string)) error {
-	if wv2.HasRuntime() {
-		return nil
+func (windowsPlatform) CheckResource(id string) bool {
+	switch id {
+	case ResourceWebView2:
+		return wv2.HasRuntime()
+	case ResourceHEVC:
+		return media.HasHEVCDecoder()
+	default:
+		return true
 	}
-	return wv2.InstallRuntimeSilent(ctx, report)
+}
+
+func (windowsPlatform) EnsureResource(ctx context.Context, id string, report func(detail string)) (bool, error) {
+	switch id {
+	case ResourceWebView2:
+		if wv2.HasRuntime() {
+			return true, nil
+		}
+		if err := wv2.InstallRuntimeSilent(ctx, report); err != nil {
+			return false, err
+		}
+		if !wv2.HasRuntime() {
+			return false, errors.New("安装完成后仍未检测到 WebView2 运行时，可在登录时点击「一键安装」")
+		}
+		return false, nil
+	case ResourceHEVC:
+		if media.HasHEVCDecoder() {
+			return true, nil
+		}
+		already, err := media.InstallHEVC(ctx, func(pct int) {
+			if report != nil {
+				report(fmt.Sprintf("正在下载并安装微软免费 HEVC 视频扩展… %d%%", pct))
+			}
+		})
+		return already, err
+	default:
+		return true, nil
+	}
+}
+
+func (p windowsPlatform) EnsureWebView2Runtime(ctx context.Context, report func(detail string)) error {
+	_, err := p.EnsureResource(ctx, ResourceWebView2, report)
+	return err
 }

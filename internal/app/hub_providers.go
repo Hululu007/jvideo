@@ -14,7 +14,12 @@ import (
 // hubEnsure sets up src's mode without entering it, so the hub can search it
 // and load its covers, as entering it the first time would.
 func (a *app) hubEnsure(src hub.Source) {
+	if !a.isHubSourceEnabled(src) {
+		return
+	}
 	switch src {
+	case hub.Douyin:
+		_ = a.ensureDouyin()
 	case hub.Hongguo:
 		a.ensureHG()
 	case hub.Bili:
@@ -24,20 +29,20 @@ func (a *app) hubEnsure(src hub.Source) {
 	}
 }
 
-// hubProviders are the modes that can answer right now: their client is up,
-// and for a history, signed in. Search works signed out on every site.
+// hubProviders are the modes that can answer right now: enabled, their client
+// is up, and for a history, signed in. Search works signed out on every site.
 func (a *app) hubProviders() []hub.Provider {
 	var ps []hub.Provider
-	if a.c != nil {
+	if a.isModeEnabled(modeDouyin) && a.c != nil {
 		ps = append(ps, dyHubProvider{a: a})
 	}
-	if a.hg != nil && a.hg.svc != nil {
+	if a.isModeEnabled(modeHongguo) && a.hg != nil && a.hg.svc != nil {
 		ps = append(ps, hgHubProvider{a: a, h: a.hg})
 	}
-	if a.bili != nil && a.bili.svc != nil {
+	if a.isModeEnabled(modeBili) && a.bili != nil && a.bili.svc != nil {
 		ps = append(ps, biliHubProvider{a: a, b: a.bili})
 	}
-	if a.netease != nil && a.netease.svc != nil {
+	if a.isModeEnabled(modeNetease) && a.netease != nil && a.netease.svc != nil {
 		ps = append(ps, neteaseHubProvider{a: a, n: a.netease})
 	}
 	return ps
@@ -51,7 +56,14 @@ func (a *app) hubHistoryNow(ctx context.Context) []hub.Item {
 		local = a.hub.Recent(0)
 	}
 	server, _ := hub.RecentAll(ctx, a.hubProviders())
-	return a.hub.Visible(hub.Merge(local, server))
+	visible := a.hub.Visible(hub.Merge(local, server))
+	out := make([]hub.Item, 0, len(visible))
+	for _, it := range visible {
+		if a.isHubSourceEnabled(it.Source) {
+			out = append(out, it)
+		}
+	}
+	return out
 }
 
 // dyHubProvider is Douyin's way into the hub.

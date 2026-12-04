@@ -26,6 +26,7 @@ type cliArgs struct {
 	uninstall bool
 	launch    bool
 	dir       string
+	modes     []string
 }
 
 func parseCLIArgs(exePath string, args []string) cliArgs {
@@ -53,6 +54,13 @@ func parseCLIArgs(exePath string, args []string) cliArgs {
 			out.dir = strings.Trim(strings.TrimSpace(args[i]), `"`)
 		case strings.HasPrefix(lower, "--dir="):
 			out.dir = strings.Trim(strings.TrimSpace(a[6:]), `"`)
+		case (lower == "--modes" || lower == "-modes") && i+1 < len(args):
+			i++
+			out.modes = installer.ParseFeatureList(strings.Trim(strings.TrimSpace(args[i]), `"`))
+		case strings.HasPrefix(lower, "--modes="):
+			out.modes = installer.ParseFeatureList(strings.Trim(strings.TrimSpace(a[8:]), `"`))
+		case strings.HasPrefix(lower, "/modes="):
+			out.modes = installer.ParseFeatureList(strings.Trim(strings.TrimSpace(a[7:]), `"`))
 		}
 	}
 	return out
@@ -188,6 +196,7 @@ func runSilent(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) e
 		StartMenuShortcut: true,
 		LaunchAfter:       cli.launch,
 		ForceCloseRunning: true,
+		EnabledModes:      cli.modes,
 	}, nil)
 	if err != nil {
 		logPath := writeSilentErrorLog("silent-install", err)
@@ -260,6 +269,12 @@ type setupApp struct {
 	startMenuShortcut bool
 	launchAfter       bool
 	removeUserData    bool
+	enabledFeatures   map[string]bool
+	featureHint       string
+	settingsPath      string
+	resourceInstalled map[string]bool
+	resourceOutcomes  []installer.ResourceInstallOutcome
+	retryingResources bool
 
 	progress  installer.Progress
 	errMsg    string
@@ -288,6 +303,21 @@ func newSetupApp(cli cliArgs, bundle *installer.Bundle, plat installer.Platform)
 			dir = plat.DefaultInstallDir()
 		}
 	}
+	settingsPath := installer.UserSettingsPath()
+	initialModes := cli.modes
+	if len(initialModes) == 0 && ex.Found {
+		if saved, ok := installer.ReadEnabledModes(settingsPath); ok {
+			initialModes = saved
+		}
+	}
+	if len(initialModes) == 0 {
+		initialModes = installer.AllFeatureIDs()
+	}
+	enabledFeatures := make(map[string]bool, len(installer.AllFeatures))
+	for _, id := range initialModes {
+		enabledFeatures[id] = true
+	}
+
 	s := &setupApp{
 		plat:              plat,
 		bundle:            bundle,
@@ -298,6 +328,9 @@ func newSetupApp(cli cliArgs, bundle *installer.Bundle, plat installer.Platform)
 		desktopShortcut:   true,
 		startMenuShortcut: true,
 		launchAfter:       true,
+		enabledFeatures:   enabledFeatures,
+		settingsPath:      settingsPath,
+		resourceInstalled: installer.CheckResources(plat, installer.AllFeatureIDs()),
 		screen:            screenInstallReady,
 	}
 	if cli.uninstall {
@@ -371,6 +404,46 @@ func (s *setupApp) browseDir() {
 	}()
 }
 
+func (s *setupApp) selectedFeatures() []string {
+	var out []string
+	for _, f := range installer.AllFeatures {
+		if s.enabledFeatures[f.ID] {
+			out = append(out, f.ID)
+		}
+	}
+	if len(out) == 0 {
+		return installer.AllFeatureIDs()
+	}
+	return out
+}
+
+func (s *setupApp) toggleFeature(id string) {
+	id = installer.CanonicalFeatureID(id)
+	if id == "" {
+		return
+	}
+	if s.enabledFeatures == nil {
+		s.enabledFeatures = map[string]bool{}
+	}
+	if s.enabledFeatures[id] {
+		count := 0
+		for _, f := range installer.AllFeatures {
+			if s.enabledFeatures[f.ID] {
+				count++
+			}
+		}
+		if count <= 1 {
+			s.featureHint = "至少保留 1 个功能"
+			return
+		}
+		delete(s.enabledFeatures, id)
+		s.featureHint = ""
+		return
+	}
+	s.enabledFeatures[id] = true
+	s.featureHint = ""
+}
+
 func (s *setupApp) startInstall(forceClose bool) {
 	if s.bundle == nil {
 		s.errMsg = "当前程序不包含安装数据包，请运行正式安装包。"
@@ -380,6 +453,7 @@ func (s *setupApp) startInstall(forceClose bool) {
 	s.mu.Lock()
 	s.screen = screenInstalling
 	s.errMsg = ""
+	s.resourceOutcomes = nil
 	s.progress = installer.Progress{Fraction: 0.02, Stage: "正在准备安装…"}
 	opts := installer.InstallOptions{
 		InstallDir:        strings.TrimSpace(s.installDir),
@@ -387,6 +461,21 @@ func (s *setupApp) startInstall(forceClose bool) {
 		StartMenuShortcut: s.startMenuShortcut,
 		LaunchAfter:       s.launchAfter,
 		ForceCloseRunning: forceClose,
+		EnabledModes:      s.selectedFeatures(),
+		SettingsPath:      s.settingsPath,
+		OnResourceResult: func(out installer.ResourceInstallOutcome) {
+			s.post(func() {
+				s.mu.Lock()
+				s.resourceOutcomes = append(s.resourceOutcomes, out)
+				if s.resourceInstalled == nil {
+					s.resourceInstalled = map[string]bool{}
+				}
+				if out.Installed {
+					s.resourceInstalled[out.ID] = true
+				}
+				s.mu.Unlock()
+			})
+		},
 	}
 	s.mu.Unlock()
 
@@ -420,6 +509,35 @@ func (s *setupApp) startInstall(forceClose bool) {
 		return
 	}
 	go run()
+}
+
+func (s *setupApp) retryResources() {
+	s.mu.Lock()
+	if s.retryingResources {
+		s.mu.Unlock()
+		return
+	}
+	s.retryingResources = true
+	modes := s.selectedFeatures()
+	s.mu.Unlock()
+
+	go func() {
+		outcomes := installer.EnsureResources(context.Background(), s.plat, modes, nil)
+		s.post(func() {
+			s.mu.Lock()
+			s.retryingResources = false
+			s.resourceOutcomes = outcomes
+			if s.resourceInstalled == nil {
+				s.resourceInstalled = map[string]bool{}
+			}
+			for _, out := range outcomes {
+				if out.Installed {
+					s.resourceInstalled[out.ID] = true
+				}
+			}
+			s.mu.Unlock()
+		})
+	}()
 }
 
 func (s *setupApp) startUninstall(forceClose bool) {

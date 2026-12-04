@@ -2,8 +2,10 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,7 +13,10 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/hg"
+	"douyin/internal/hub"
+	"douyin/internal/media"
 	"douyin/internal/netease"
+	"douyin/internal/wv2"
 )
 
 // appMode selects which top-level product surface is active in the window.
@@ -46,6 +51,357 @@ func parseAppMode(s string) appMode {
 		return modeNetease
 	}
 	return modeDouyin
+}
+
+func parseAppModeStrict(s string) (appMode, bool) {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "douyin", "dy":
+		return modeDouyin, true
+	case "hongguo", "hg":
+		return modeHongguo, true
+	case "bilibili", "bili":
+		return modeBili, true
+	case "netease", "ncm", "music":
+		return modeNetease, true
+	default:
+		return modeDouyin, false
+	}
+}
+
+var allAppModes = [...]appMode{modeDouyin, modeHongguo, modeBili, modeNetease}
+
+type modeCatalogItem struct {
+	mode    appMode
+	title   string
+	summary string
+	icon    func() *ui.Bitmap
+}
+
+var modeCatalog = [...]modeCatalogItem{
+	{
+		mode:    modeDouyin,
+		title:   "抖音",
+		summary: "推荐/精选/关注、直播、弹幕评论与视频下载",
+		icon:    func() *ui.Bitmap { return logo },
+	},
+	{
+		mode:    modeHongguo,
+		title:   "红果短剧",
+		summary: "免登录看免费短剧与漫剧、榜单分类与本地追剧",
+		icon:    func() *ui.Bitmap { return hongguoLogo },
+	},
+	{
+		mode:    modeBili,
+		title:   "哔哩哔哩",
+		summary: "首页动态、热门排行、番剧直播、分段弹幕与 AI 字幕",
+		icon:    func() *ui.Bitmap { return biliLogo },
+	},
+	{
+		mode:    modeNetease,
+		title:   "网易云音乐",
+		summary: "发现歌单、排行榜、实时双语滚动歌词与无损音质",
+		icon:    func() *ui.Bitmap { return neteaseLogo },
+	},
+}
+
+func modeTitle(m appMode) string {
+	for _, item := range modeCatalog {
+		if item.mode == m {
+			return item.title
+		}
+	}
+	return "抖音"
+}
+
+func hubSourceMode(src hub.Source) appMode {
+	switch src {
+	case hub.Hongguo:
+		return modeHongguo
+	case hub.Bili:
+		return modeBili
+	case hub.Netease:
+		return modeNetease
+	default:
+		return modeDouyin
+	}
+}
+
+func normalizeEnabledModes(modes []appMode) []appMode {
+	if len(modes) == 0 {
+		return nil
+	}
+	seen := make(map[appMode]bool, len(modes))
+	for _, m := range modes {
+		seen[m] = true
+	}
+	out := make([]appMode, 0, len(seen))
+	for _, m := range allAppModes {
+		if seen[m] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func parseEnabledModes(raw []string) []appMode {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[appMode]bool, len(raw))
+	for _, s := range raw {
+		if m, ok := parseAppModeStrict(s); ok {
+			seen[m] = true
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]appMode, 0, len(seen))
+	for _, m := range allAppModes {
+		if seen[m] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func enabledModeStrings(modes []appMode) []string {
+	norm := normalizeEnabledModes(modes)
+	if len(norm) == 0 || len(norm) == len(allAppModes) {
+		return nil
+	}
+	out := make([]string, len(norm))
+	for i, m := range norm {
+		out[i] = m.String()
+	}
+	return out
+}
+
+func normalizeModeStrings(raw []string) []string {
+	modes := parseEnabledModes(raw)
+	if len(modes) == 0 || len(modes) == len(allAppModes) {
+		return nil
+	}
+	out := make([]string, len(modes))
+	for i, m := range modes {
+		out[i] = m.String()
+	}
+	return out
+}
+
+// isModeEnabled reports whether m is installed/enabled for the current user.
+// An empty enabledModes slice means all four modes are enabled (backward compatible).
+func (a *app) isModeEnabled(m appMode) bool {
+	if len(a.enabledModes) == 0 {
+		return true
+	}
+	return slices.Contains(a.enabledModes, m)
+}
+
+func (a *app) enabledModeList() []appMode {
+	if len(a.enabledModes) == 0 {
+		out := make([]appMode, len(allAppModes))
+		copy(out, allAppModes[:])
+		return out
+	}
+	return normalizeEnabledModes(a.enabledModes)
+}
+
+func (a *app) disabledModeList() []appMode {
+	if len(a.enabledModes) == 0 {
+		return nil
+	}
+	var out []appMode
+	for _, m := range allAppModes {
+		if !a.isModeEnabled(m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func (a *app) firstEnabledMode() appMode {
+	list := a.enabledModeList()
+	if len(list) == 0 {
+		return modeDouyin
+	}
+	return list[0]
+}
+
+func (a *app) isHubSourceEnabled(src hub.Source) bool {
+	return a.isModeEnabled(hubSourceMode(src))
+}
+
+func (a *app) douyinDisableCleanup() {
+	a.setPip(false)
+	a.preload.close()
+	a.closeLiveRoom()
+	if a.held != nil {
+		a.release(a.held)
+	}
+	for _, p := range a.pages {
+		for _, s := range p.list {
+			a.release(s)
+		}
+	}
+	a.mainVideo.hide()
+	a.mainVideo.player = nil
+	a.loginOpen = false
+	a.web.destroy()
+	a.douyinStarted = false
+	if a.c != nil {
+		a.c.CloseIdleConnections()
+	}
+}
+
+func (a *app) hasWebView2Runtime() bool {
+	if a.hasWebView2Fn != nil {
+		return a.hasWebView2Fn()
+	}
+	return wv2.HasRuntime()
+}
+
+func (a *app) hasHEVCDecoder() bool {
+	if a.hasHEVCFn != nil {
+		return a.hasHEVCFn()
+	}
+	return media.HasHEVCDecoder()
+}
+
+func (a *app) installWebView2ForModule() {
+	if a.wv2ModInstalling {
+		return
+	}
+	a.wv2ModInstalling = true
+	a.wv2ModErr = ""
+	a.wv2ModStatus = "正在下载微软 Edge WebView2 运行时…"
+	install := a.installWebView2Mod
+	if install == nil {
+		install = installWebView2Fn
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		defer cancel()
+		err := install(ctx, func(stage string, frac float64) {
+			a.post(func() {
+				if !a.wv2ModInstalling {
+					return
+				}
+				if frac > 0 && frac < 1 {
+					a.wv2ModStatus = fmt.Sprintf("%s %d%%", stage, int(frac*100))
+				} else if stage != "" {
+					a.wv2ModStatus = stage
+				}
+			})
+		})
+		a.post(func() {
+			a.wv2ModInstalling = false
+			if err != nil {
+				a.wv2ModErr = err.Error()
+				a.wv2ModStatus = ""
+				return
+			}
+			a.wv2ModErr = ""
+			a.wv2ModStatus = ""
+			a.toast = "WebView2 运行时安装完成，抖音已就绪"
+		})
+	}()
+}
+
+// ensureModuleResources checks and automatically starts installing any missing
+// Windows runtime/codec required by a newly added platform module.
+func (a *app) ensureModuleResources(m appMode) string {
+	switch m {
+	case modeDouyin:
+		needWV2 := !a.hasWebView2Runtime()
+		needHEVC := !a.hasHEVCDecoder()
+		if needWV2 {
+			a.installWebView2ForModule()
+		}
+		if needHEVC {
+			a.startHEVCInstall(false, func() {
+				a.toast = "HEVC 视频扩展安装完成，高清硬解已就绪"
+			})
+		}
+		switch {
+		case needWV2 && needHEVC:
+			return "已添加 抖音，正在自动安装 WebView2 运行时与 HEVC 视频扩展…"
+		case needWV2:
+			return "已添加 抖音，正在自动安装所需的 WebView2 运行时…"
+		case needHEVC:
+			return "已添加 抖音，正在安装推荐的 HEVC 视频扩展…"
+		}
+	case modeHongguo:
+		if !a.hasHEVCDecoder() {
+			a.startHEVCInstall(false, func() {
+				a.toast = "HEVC 视频扩展安装完成，红果短剧已就绪"
+			})
+			return "已添加 红果短剧，正在自动安装必需的 HEVC 视频扩展…"
+		}
+	case modeBili:
+		if !a.hasHEVCDecoder() {
+			a.startHEVCInstall(false, func() {
+				a.toast = "HEVC 视频扩展安装完成，B站高清硬解已就绪"
+			})
+			return "已添加 哔哩哔哩，正在安装推荐的 HEVC 视频扩展…"
+		}
+	}
+	return "已添加 " + modeTitle(m)
+}
+
+// setModeEnabled turns a platform module on or off at runtime, ensuring at least
+// one module stays enabled, switching away cleanly if the active module is
+// disabled, releasing its runtime resources, and persisting settings immediately.
+func (a *app) setModeEnabled(m appMode, on bool) bool {
+	cur := a.enabledModeList()
+	has := slices.Contains(cur, m)
+	if on {
+		if has {
+			return true
+		}
+		a.enabledModes = normalizeEnabledModes(append(cur, m))
+		a.saveSettings()
+		a.toast = a.ensureModuleResources(m)
+		a.redraw()
+		return true
+	}
+	if !has {
+		return true
+	}
+	if len(cur) <= 1 {
+		a.toast = "至少需要保留一个功能模块"
+		return false
+	}
+	nextList := make([]appMode, 0, len(cur)-1)
+	for _, item := range cur {
+		if item != m {
+			nextList = append(nextList, item)
+		}
+	}
+	a.enabledModes = nextList
+	if a.mode == m {
+		a.switchMode(nextList[0])
+	}
+	switch m {
+	case modeDouyin:
+		a.douyinDisableCleanup()
+	case modeHongguo:
+		a.hgClose()
+	case modeBili:
+		a.biliClose()
+	case modeNetease:
+		a.neteaseClose()
+	}
+	if a.hubUI.filter != "" && !a.isHubSourceEnabled(a.hubUI.filter) {
+		a.hubUI.filter = ""
+	}
+	if !a.isSettingsPageVisible(a.settingsPage) {
+		a.settingsPage = settingsModules
+	}
+	a.saveSettings()
+	a.toast = "已停用 " + modeTitle(m) + "（可随时重新添加）"
+	a.redraw()
+	return true
 }
 
 // isShortVideo reports whether the Douyin short-video surface owns the active
@@ -380,7 +736,7 @@ func (a *app) neteaseClose() {
 // target mode.
 func (a *app) switchMode(next appMode) {
 	a.brandMenuOpen = false
-	if next == a.mode {
+	if next == a.mode || !a.isModeEnabled(next) {
 		return
 	}
 	a.sheet, a.notes, a.dms = nil, nil, nil
@@ -438,6 +794,9 @@ func (a *app) switchMode(next appMode) {
 		a.ensureNetease()
 		a.neteaseEnsureActiveLoaded()
 	default:
+		if err := a.ensureDouyin(); err != nil {
+			a.toast = "抖音初始化失败：" + err.Error()
+		}
 		a.startDouyinServices()
 	}
 	if a.isShortVideo() && len(a.pages) > 0 {
@@ -543,6 +902,9 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 	ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(220).Padding(6).Gap(4).Radius(14).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75).Children(func() {
 		for _, it := range items {
+			if !a.isModeEnabled(it.mode) {
+				continue
+			}
 			active := a.mode == it.mode
 			b := ui.ButtonBase(c.Key("mode:"+it.mode.String())).Row().Padding(8, 10).Gap(10).Radius(10).
 				AlignItems(ui.Center).FocusRing(false).Label("切换到 " + it.title)
@@ -565,6 +927,32 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			if b.Clicked() {
 				a.switchMode(it.mode)
 			}
+		}
+
+		ui.Box(c.Key("mode-manage-sep")).Height(1).Margin(2, 6).Background(pal.hairline)
+		disabledCount := len(a.disabledModeList())
+		manageLabel := "管理功能模块"
+		if disabledCount > 0 {
+			manageLabel = "添加更多功能"
+		}
+		mb := ui.ButtonBase(c.Key("mode:manage-modules")).Row().Padding(8, 10).Gap(8).Radius(10).
+			AlignItems(ui.Center).FocusRing(false).Label(manageLabel)
+		if mb.Hovered() {
+			mb.Background(pal.hover)
+		}
+		mb.Children(func() {
+			ui.Icon(c, onOff(disabledCount > 0, iconPlus, iconSettings)).Size(15, 15).
+				TextColor(onOff(disabledCount > 0, pal.accent, pal.muted))
+			ui.Text(c, manageLabel).FontSize(13).FontWeight(onOff(disabledCount > 0, 600, 500)).
+				TextColor(onOff(disabledCount > 0, pal.accent, pal.muted)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			if disabledCount > 0 {
+				ui.Text(c, fmt.Sprintf("+%d", disabledCount)).FontSize(11.5).FontWeight(600).
+					TextColor(pal.accent).SingleLine()
+			}
+		})
+		if mb.Clicked() {
+			a.brandMenuOpen = false
+			a.openSettings(settingsModules)
 		}
 	})
 }
