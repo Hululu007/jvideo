@@ -3471,29 +3471,50 @@ func (a *app) mixHead(c *ui.Context, sh *sheet) {
 // (sideRow) in a panel panelW wide, the one playing tinted; a row pressed
 // plays it.
 func (a *app) sheetVideoList(c *ui.Context, sh *sheet, t sheetTab, panelW float32) {
-	vs, busy, done, msg := sh.feed(t).videos()
-	ui.Scroll(c.Key(t)).Grow(1).Padding(4, 8, listFade, 8).Children(func() {
-		for i, v := range vs {
-			lead := "@" + v.Author
-			if t == sheetTabMix && v.Mix.Episode > 0 {
-				lead = fmt.Sprintf("第 %d 集", v.Mix.Episode)
-			}
-			b := sideRow(c, fmt.Sprint(i), v.Desc, true, a.img.getSized(v.Cover, thumbEdge), lengthLabel(v), panelW, v.ID == sh.v.ID, func() {
-				subLine(c, lead, v.Likes)
-			})
-			if b.Hovered() {
-				a.img.get(v.Poster) // what the stage shows until the video does
-			}
-			if b.Clicked() {
-				a.playSheetVideo(sh, t, i)
-			}
+	f := sh.feed(t)
+	vs, busy, done, msg := f.videos()
+	// Ask for the next page as scrolling nears the end, as TA的作品 does: a
+	// page only appends rows, so they keep their keys and the list its place.
+	f.list.KeepOffset = true
+	f.list.Key = func(i int) any {
+		if i == len(vs) {
+			return "foot"
 		}
-		a.feedFoot(c, sh, t, len(vs), busy, done, msg)
-	})
+		return i
+	}
+	f.list.NearEnd = 2
+	f.list.EndReached = func(last int) {
+		if !busy && !done && msg == "" && len(vs) > 0 {
+			a.moreFeed(sh, t)
+		}
+	}
+	ui.List(c.Key(t), &f.list, len(vs)+1, func(i int) {
+		if i == len(vs) {
+			ui.Column(c).Padding(0, 0, listFade, 0).Children(func() {
+				a.feedFoot(c, sh, t, len(vs), busy, done, msg)
+			})
+			return
+		}
+		v := vs[i]
+		lead := "@" + v.Author
+		if t == sheetTabMix && v.Mix.Episode > 0 {
+			lead = fmt.Sprintf("第 %d 集", v.Mix.Episode)
+		}
+		b := sideRow(c, fmt.Sprint(i), v.Desc, true, a.img.getSized(v.Cover, thumbEdge), lengthLabel(v), panelW, v.ID == sh.v.ID, func() {
+			subLine(c, lead, v.Likes)
+		})
+		if b.Hovered() {
+			a.img.get(v.Poster) // what the stage shows until the video does
+		}
+		if b.Clicked() {
+			a.playSheetVideo(sh, t, i)
+		}
+	}).Padding(4, 8, 0, 8)
 }
 
 // feedFoot ends a tab's videos: loading, why they failed, the press for
-// more, or what the tab says with none.
+// more, or what the tab says with none. Scrolling near the end loads the
+// next page; 更多 is for a first page too short to scroll.
 func (a *app) feedFoot(c *ui.Context, sh *sheet, t sheetTab, n int, busy, done bool, msg string) {
 	ui.Row(c).Padding(12, 0).Justify(ui.Center).Children(func() {
 		switch {

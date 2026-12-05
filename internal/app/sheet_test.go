@@ -517,6 +517,26 @@ func TestSubLineKeepsLikes(t *testing.T) {
 	}
 }
 
+// A first page of 相关推荐 too short to scroll never brings the list near
+// its end by scrolling: 更多 is there, and pressing it loads the next page
+// (#165 loads on scroll otherwise).
+func TestShortSheetListOffersMore(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	sh := &sheet{done: true, tab: sheetTabRelated, v: dy.Video{ID: "v"}}
+	sh.rel = &sheetFeed{
+		items: []dy.Video{{ID: "r1", Desc: "相关一"}, {ID: "r2", Desc: "相关二"}},
+		next:  func() ([]dy.Video, error) { return []dy.Video{{ID: "r3", Desc: "相关三"}}, nil },
+	}
+	tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, 1100, 760)
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("no 更多 under a short list: %v; texts %q", err, tt.Texts())
+	}
+	(<-a.posted)()
+	if len(sh.rel.items) != 3 {
+		t.Fatalf("更多 loaded %d videos, want 3", len(sh.rel.items))
+	}
+}
+
 // A search link in a comment ends in a magnifier, its own inline object;
 // the emoji on both sides of it still draw at theirs.
 func TestCommentSearchLinkIcon(t *testing.T) {
