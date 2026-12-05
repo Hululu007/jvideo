@@ -656,7 +656,7 @@ func (a *app) biliLiveLobbyView(c *ui.Context, b *biliApp) {
 			AlignItems(ui.Center).FocusRing(false).Label("换一换")
 		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 		rb.Children(func() {
-			ui.Icon(c, iconRefresh).Size(13, 13).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
+			spinningRefresh(c, rb, iconRefresh, 13).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
 			ui.Text(c, "换一换").FontSize(12.5).FontWeight(500).TextColor(onOff(rb.Hovered(), pal.accent, pal.text)).SingleLine()
 		})
 		if rb.Clicked() {
@@ -1077,7 +1077,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				if iconButton(c.Key("blive-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "继续", "暂停")).Clicked() {
 					a.biliToggleLivePlay()
 				}
-				if show[biliLiveBarReload] && iconButton(c.Key("blive-reload"), iconRefresh, 15, white, "刷新直播流").Clicked() {
+				if show[biliLiveBarReload] && refreshIconButton(c.Key("blive-reload"), 15, white, "刷新直播流").Clicked() {
 					a.biliLoadLiveStream(lp)
 				}
 				if show[biliLiveBarDanmaku] && chip(c.Key("blive-dm"), "弹", !a.dmOff).Clicked() {

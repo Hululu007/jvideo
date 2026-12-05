@@ -4066,24 +4066,64 @@ func (a *app) chatSticker(c *ui.Context, sticker *dy.Sticker, label string, colo
 // circle marks under the pointer and which gives a little as it is
 // pressed: MySpotify's.
 func iconButton(c *ui.Context, icon *ui.SVG, size float32, color ui.Color, label string) ui.Element {
+	return iconButtonWith(c, icon, size, color, label, pressedIcon)
+}
+
+// iconButtonWith is iconButton, drawing its icon with draw, so a refresh
+// button can turn its icon instead of shrinking it.
+func iconButtonWith(c *ui.Context, icon *ui.SVG, size float32, color ui.Color, label string, draw func(*ui.Context, ui.Element, *ui.SVG, float32) ui.Element) ui.Element {
 	b := ui.ButtonBase(c).Size(size+16, size+16).Center().Radius(999).Label(label).TextColor(color).FocusRing(false)
 	bg := ui.Transparent
 	if b.Hovered() {
 		bg = ui.RGBA(128, 128, 128, 0.2)
 	}
 	b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 120 * time.Millisecond}))
-	return b.Children(func() { pressedIcon(c, b, icon, size) })
+	return b.Children(func() { draw(c, b, icon, size) })
 }
 
 // pressedIcon is icon in b, shrinking while b is pressed. The icon shrinks,
 // not b, whose shrinking took its edge from a press soon after the last
 // (2026-11-19: 50 ms after) and, on the rail, would shrink the count with it.
-func pressedIcon(c *ui.Context, b ui.Element, icon *ui.SVG, size float32) {
+func pressedIcon(c *ui.Context, b ui.Element, icon *ui.SVG, size float32) ui.Element {
 	pose := ui.Pose{}
 	if b.Pressed() {
 		pose.Scale = 0.88
 	}
-	ui.Icon(c, icon).Size(size, size).AnimatePose(pose, ui.Snappy)
+	return ui.Icon(c, icon).Size(size, size).AnimatePose(pose, ui.Snappy)
+}
+
+// refreshSpinAnim turns a refresh glyph one full circle after a click.
+var refreshSpinAnim = ui.Animation{Duration: 480 * time.Millisecond, Ease: ui.EaseInOut}
+
+// refreshSpin is the accumulated turn of a refresh button. MyGo can build a
+// frame more than once after a click; last filters the repeats so one click
+// is one turn.
+type refreshSpin struct {
+	turn float32
+	last time.Time
+}
+
+// spinningRefresh draws icon in b, turning it a full circle on each click.
+// The angle accumulates, so a second click adds another turn instead of
+// undoing the first. Every refresh button uses it, so the feedback is the
+// same on 换一换, 刷新, 换一批 and the rest.
+func spinningRefresh(c *ui.Context, b ui.Element, icon *ui.SVG, size float32) ui.Element {
+	s := ui.Local(b, "refresh-spin", func() refreshSpin { return refreshSpin{} })
+	if n := b.Clicks(); n > 0 && time.Since(s.last) > 100*time.Millisecond {
+		s.turn += float32(n) * 360
+		s.last = time.Now()
+	}
+	pose := ui.Pose{Rotate: s.turn}
+	if b.Pressed() {
+		pose.Scale = 0.88
+	}
+	return ui.Icon(c, icon).Size(size, size).AnimatePose(pose, refreshSpinAnim)
+}
+
+// refreshIconButton is iconButton for iconRefresh, whose icon turns a full
+// circle when clicked.
+func refreshIconButton(c *ui.Context, size float32, color ui.Color, label string) ui.Element {
+	return iconButtonWith(c, iconRefresh, size, color, label, spinningRefresh)
 }
 
 // ago is when something was posted, as Douyin says it: minutes, hours or

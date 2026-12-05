@@ -407,7 +407,7 @@ func (a *app) neteaseDiscoverView(c *ui.Context, n *neteaseApp) {
 						ref.Background(pal.hover)
 					}
 					ref.Children(func() {
-						ui.Icon(c, iconRefresh).Size(13, 13).TextColor(pal.muted)
+						spinningRefresh(c, ref, iconRefresh, 13).TextColor(pal.muted)
 						ui.Text(c, "刷新").FontSize(12.5).TextColor(pal.muted)
 					})
 					if ref.Clicked() {

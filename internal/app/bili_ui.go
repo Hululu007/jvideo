@@ -406,7 +406,7 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 			Center().FocusRing(false).Label("换一换").Shrink(0)
 		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 		rb.Children(func() {
-			ui.Icon(c, iconRefresh).Size(16, 16).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
+			spinningRefresh(c, rb, iconRefresh, 16).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
 			ui.Text(c, refreshLabel).FontSize(11.5).FontWeight(500).TextColor(onOff(rb.Hovered(), pal.accent, pal.text)).SingleLine()
 		})
 		if rb.Clicked() {
@@ -431,7 +431,7 @@ func (a *app) biliPopularView(c *ui.Context, b *biliApp) {
 			AlignItems(ui.Center).FocusRing(false).Label("刷新热门")
 		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 		rb.Children(func() {
-			ui.Icon(c, iconRefresh).Size(13, 13).TextColor(pal.text)
+			spinningRefresh(c, rb, iconRefresh, 13).TextColor(pal.text)
 			ui.Text(c, "刷新").FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
 		})
 		if rb.Clicked() {
