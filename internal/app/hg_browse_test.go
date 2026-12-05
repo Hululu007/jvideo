@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -724,6 +725,44 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 	tt.Frame()
 	if len(a.hg.stack) != 0 {
 		t.Fatalf("Escape did not pop hgPageSearch: stack=%d", len(a.hg.stack))
+	}
+}
+
+// 红果 answers its first few search pages, then the same results again with
+// has_more still set: a page with nothing new ends the list instead of
+// asking again every time the end shows.
+func TestHGSearchEndsWhenPagesRepeat(t *testing.T) {
+	t.Parallel()
+	svc := &stubHGService{
+		searchFn: func(_ context.Context, _, cursor string, _ hg.SearchFilter) (hg.Page[hg.Series], error) {
+			if cursor == "" {
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "s1", Title: "万妖图录传第一季"}}, HasMore: true, Cursor: "6"}, nil
+			}
+			n, _ := strconv.Atoi(cursor)
+			return hg.Page[hg.Series]{
+				Items:   []hg.Series{{ID: "s1", Title: "万妖图录传第一季"}, {ID: "s2", Title: "万妖图录传第二季"}},
+				HasMore: true, Cursor: strconv.Itoa(n + 20),
+			}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgSearch("万妖图录")
+	waitUntil(t, a, tt, "the list ends", func() bool { return tt.HasText("没有更多了") })
+	for range 5 { // the end in view asks for nothing more
+		tt.Frame()
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	svc.mu.Lock()
+	calls := len(svc.searchCalls)
+	svc.mu.Unlock()
+	if calls != 3 || !tt.HasText("万妖图录传第二季") {
+		t.Fatalf("search requests = %d, want 3: first, the one that adds 第二季, the one that adds nothing", calls)
 	}
 }
 

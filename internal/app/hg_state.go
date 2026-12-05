@@ -798,8 +798,10 @@ func (a *app) hgLoadSearch(p *hgPage) {
 				return
 			}
 			l.loaded = true
-			l.appendUnique(page.Items)
-			l.hasMore = page.HasMore && page.Cursor != "" && page.Cursor != cursor
+			added := l.appendUnique(page.Items)
+			// Past a few pages 红果 answers the same results again, still
+			// saying has_more: a page with nothing new ends the list.
+			l.hasMore = page.HasMore && page.Cursor != "" && page.Cursor != cursor && added > 0
 			l.cursor = page.Cursor
 			if cursor == "" && l.hasMore && a.mode == modeHongguo && h.top() == p && s.filter == filter {
 				a.hgLoadSearch(p)
@@ -1627,9 +1629,9 @@ func (a *app) hgLoadPersonWorks(p *hgPage, reset bool) {
 			}
 			l.loaded = true
 			l.err = hg.ErrorInfo{}
-			l.appendUnique(page.Items)
+			added := l.appendUnique(page.Items)
 			nextCursor := page.Cursor
-			l.hasMore = page.HasMore && nextCursor != "" && nextCursor != cursor
+			l.hasMore = page.HasMore && nextCursor != "" && nextCursor != cursor && added > 0 // as hgLoadSearch
 			l.cursor = nextCursor
 		})
 	}()
