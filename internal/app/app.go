@@ -401,6 +401,8 @@ type app struct {
 
 	posted chan func() // what post runs, in a test without a window
 
+	collectFolders *collectFolderMenu
+
 	// The rail's share panel: open, its search, and how sending a video to an
 	// account went, by video and account ID: "sending", "done".
 	shareOpen    bool
@@ -419,9 +421,10 @@ type app struct {
 	// setSaved takes the item's dy.Video.AwemeType, 68 for a 图文 post.
 	setLiked    func(id string, on bool) error
 	setSaved    func(id string, awemeType int, on bool) error
-	setFollowed func(uid, secUID string, on bool) (int, error)
-	followState map[string]int  // latest follow_status by sec_uid (0, 1, 2)
-	followBusy  map[string]bool // follow/unfollow request in flight by sec_uid
+	setFollowed        func(uid, secUID string, on bool) (int, error)
+	followState        map[string]int  // latest follow_status by sec_uid (0, 1, 2)
+	followBusy         map[string]bool // follow/unfollow request in flight by sec_uid
+	followConfirmation followConfirmation
 	// likeComment likes a comment or a reply of a video, or takes it back; a test puts its own.
 	likeComment func(videoID, cid string, reply, on bool) error
 	// publishComment posts a comment or reply; a test puts its own.
@@ -771,6 +774,13 @@ func (a *app) followStatus(secUID string, fallback int) int {
 	return fallback
 }
 
+const followConfirmationTime = 800 * time.Millisecond
+
+type followConfirmation struct {
+	slot  *slot
+	until time.Time
+}
+
 // toggleFollow follows or unfollows a user from a video or their profile page,
 // syncing the result across all views referencing the same secUID.
 func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
@@ -809,6 +819,11 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 	a.followBusy[secUID] = true
 	a.adjustProfileFollowers(secUID, step)
 
+	var video *slot
+	nav := a.lastNav
+	if want && a.mode == modeDouyin {
+		video = a.shownVideo()
+	}
 	go func() {
 		targetUID := uid
 		if targetUID == "" && a.c != nil {
@@ -837,6 +852,9 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 				a.me.Following += step
 			}
 			if want {
+				if video != nil && video.v.AuthorID == secUID && a.mode == modeDouyin && a.shownVideo() == video && a.lastNav == nav {
+					a.followConfirmation = followConfirmation{video, a.clockNow().Add(followConfirmationTime)}
+				}
 				if name != "" {
 					a.toast = "已关注 " + name
 				} else {
