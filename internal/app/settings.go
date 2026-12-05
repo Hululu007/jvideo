@@ -1659,6 +1659,16 @@ func (a *app) settingsBody(c *ui.Context) {
 					}
 				}
 			})
+			row("诊断信息", "反馈问题时附上：版本、系统、显卡、最近的日志和闪退记录", func() {
+				if ui.Button(c.Key("diag-folder"), "打开文件夹").Clicked() {
+					if err := mygo.Shell.OpenPath(logDir()); err != nil {
+						a.toast = "打不开日志文件夹：" + err.Error()
+					}
+				}
+				if ui.Button(c.Key("diag-copy"), "复制").Clicked() {
+					a.copyDiagnostics()
+				}
+			})
 		})
 
 		if a.upd.found != nil {

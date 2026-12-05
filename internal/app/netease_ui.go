@@ -42,9 +42,6 @@ func neteasePageInset(winW float32) float32 {
 // audio player bar, full synced lyrics overlay, and slide-over play queue.
 func (a *app) neteaseView(c *ui.Context) {
 	n := a.ensureNetease()
-	if n.img != nil {
-		defer n.img.sweep()
-	}
 	a.neteaseEnsureActiveLoaded()
 
 	_, winH := c.Size()

@@ -78,6 +78,9 @@ type players struct {
 	// music plays its music, nil for a post without (album.go).
 	album bool
 	music musicPlayer
+	// shownErr is the error the screen last showed for this load, logged
+	// once (logShown).
+	shownErr string
 }
 
 // close stops and lets go of whatever of pl there is.
@@ -280,6 +283,8 @@ type app struct {
 	emojiList    []dy.Emoji               // Douyin's emojis in official order for the picker
 	emojiLoading bool                     // emoji list request in flight
 	emojiCache   map[emojiKey]emojiCached // parsed emoji spans, bounded and cleared when emoji loads
+	dmShapes     danmakuShapeCache
+	biliLinks    map[string][]bili.CommentSegment
 
 	// 图文 posts (album.go): their pictures' cache of their own, the
 	// slideshows' clock (a test puts its Tester's), and how their music
@@ -1556,7 +1561,7 @@ type sheetFeed struct {
 	// TA的作品's: its author, asked for once and filled in when Douyin
 	// answers (loadAuthorProfile), and where the grid is scrolled to.
 	profile *dy.User
-	scroll  ui.ScrollState
+	list    ui.ListState
 }
 
 // feed is the videos of tab t, made empty the first time.
@@ -2295,6 +2300,7 @@ func (a *app) more(p *page) {
 			}
 			p.fetching = false
 			if err != nil {
+				log.Printf("%s: %s: %v", a.mode, p.title, err)
 				p.msg = err.Error()
 				switch {
 				case !errors.Is(err, dy.ErrVerify) || p.verifyPath == "":
@@ -2465,6 +2471,8 @@ func (a *app) root(r *page) {
 	delete(a.stacks, r)
 	a.pages, a.sheet, a.paused = pages, nil, pages[len(pages)-1].paused
 	a.emojiCache = nil
+	a.dmShapes = danmakuShapeCache{}
+	a.clearDanmakuCanvases()
 	a.fill()
 }
 
@@ -3477,6 +3485,7 @@ func Run() error {
 			activeApp.showFromTray()
 		}
 	})
+	startLog(logDir()) // after the lock: a second instance would rotate the first's log
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return err

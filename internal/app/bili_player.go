@@ -1956,6 +1956,7 @@ func (a *app) biliStageStatusOverlay(c *ui.Context, bp *biliPlayer) {
 	if errMsg == "" && bp.detailErr != "" && bp.pl.vp == nil && !bp.loading {
 		errMsg = bp.detailErr
 	}
+	bp.pl.logShown("bilibili", bp.video.BVID, errMsg)
 	if errMsg != "" {
 		ui.Column(c.Key("bili-player-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(24).Children(func() {
 			a.biliErrorBanner(c, "player", errMsg, func() {

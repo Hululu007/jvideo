@@ -653,6 +653,7 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 			}
 			hp.listLoading = false
 			if err != nil {
+				log.Printf("hongguo: episodes of %s: %v", hp.series.ID, err)
 				hp.listErr = hg.ClassifyError(err)
 				return
 			}
@@ -1134,6 +1135,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			hp.pb, hp.nextRendition, hp.readerRetry = pb, nextRendition, readerRetry
 			if err != nil {
 				pl.close()
+				log.Printf("hongguo: play %s: %v", hp.series.ID, err)
 				hp.errInfo = hg.ClassifyError(err)
 				return
 			}
@@ -1175,6 +1177,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 					ep.Duration = dur
 				}
 				_ = h.hist.RecordProgressAsync(hp.series, ep, startPos)
+				h.trackRev++
 				hp.savedAt = time.Now()
 				a.hgRecordWatch(hp.series, ep, startPos, dur)
 			}
@@ -1236,6 +1239,7 @@ func (a *app) hgCheckpoint(force bool) {
 	hp.resume = pos
 	hp.savedAt = now
 	_ = h.hist.RecordProgressAsync(hp.series, ep, pos)
+	h.trackRev++
 	a.hgRecordWatch(hp.series, ep, pos, dur)
 	a.hgSyncProgress(hp.series, ep, pos, dur, force)
 }
@@ -1434,6 +1438,7 @@ func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 		hp.finished = true
 		if ep, ok := hp.currentEpisode(); ok && h.hist != nil && hp.series.ID != "" {
 			h.hist.ClearEpisodePositionAsync(hp.series.ID, ep.ID)
+			h.trackRev++
 		}
 		if !a.hgAutoNextOff && hp.epIdx+1 < len(hp.episodes) {
 			nextIdx := hp.epIdx + 1
@@ -1862,6 +1867,7 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer) {
 		errInfo = hp.errInfo
 		onRetry = a.hgRetryPlayback
 	case hp.pl.vp != nil && hp.pl.vp.Err() != nil && !errors.Is(hp.pl.vp.Err(), io.EOF):
+		hp.pl.logShown("hongguo", hp.series.ID, hp.pl.vp.Err().Error())
 		errInfo = hg.ClassifyError(hp.pl.vp.Err())
 		onRetry = a.hgRetryPlayback
 	}
