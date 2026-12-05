@@ -262,6 +262,10 @@ type app struct {
 	slides              int       // steps so far, each slide's own
 	swipeAt             time.Time // the last trackpad scroll of the swipe on the stage
 	picturePress        picturePress
+	pendingPictureClick pendingPictureClick
+	likeBurst           likeHeartBurst
+	likeHearts          []likeHeart
+	likeHeartSeq        int
 	sheet               *sheet // the comments open beside the video, or nil
 	group               groupPreview
 	picViewer           picViewer
@@ -3421,6 +3425,7 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 }
 
 func (a *app) toggle() {
+	a.clearPendingPictureClick()
 	a.paused = !a.paused
 	a.sync()
 	a.preloadNextVideo(a.cur())

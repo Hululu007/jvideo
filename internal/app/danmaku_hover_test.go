@@ -204,7 +204,7 @@ func TestDanmakuHoverDisabledByDefault(t *testing.T) {
 		t.Fatalf("comment should keep flying without a highlight pill: before=%v after=%v", flying, moved)
 	}
 	tt.ClickAt(float32(ptr.X), float32(ptr.Y))
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	if !a.paused {
 		t.Fatal("clicking where a danmaku flew should pause playback")
 	}
