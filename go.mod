@@ -14,6 +14,7 @@ require (
 	golang.org/x/image v0.46.0
 	golang.org/x/net v0.59.0
 	golang.org/x/sys v0.48.0
+	golang.org/x/text v0.43.0
 )
 
 require (
@@ -23,7 +24,6 @@ require (
 	github.com/ulikunitz/xz v0.5.15 // indirect
 	go.digitalxero.dev/rpm v0.3.4 // indirect
 	golang.org/x/crypto v0.57.0 // indirect
-	golang.org/x/text v0.43.0 // indirect
 )
 
 tool github.com/egoist/mygo/cmd/mygo
@@ -35,4 +35,4 @@ tool github.com/egoist/mygo/cmd/mygo
 // 更新方式：scripts/sync-dep.sh <openhongguo|mygo>。
 replace github.com/beilunyang/openhongguo => github.com/deepfry666/openhongguo v0.4.2-0.20261203031615-37a904767800
 
-replace github.com/egoist/mygo => github.com/deepfry666/mygo v0.11.2-0.20261204082055-4ccffb1c040b
+replace github.com/egoist/mygo => github.com/deepfry666/mygo v0.11.2-0.20261205034918-aaf69e80ffd0
