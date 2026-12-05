@@ -279,7 +279,7 @@ func TestSearchPromptAskedOnce(t *testing.T) {
 func TestSheetTabsFitNarrowPanel(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	sh := &sheet{total: 123456, done: true, v: dy.Video{ID: "v", AuthorID: "au", Mix: dy.Mix{ID: "m", Name: "某剧"}}}
-	labels := []string{"评论 " + count(sh.total), "合集", "TA的作品", "相关推荐", "关闭评论"}
+	labels := []string{"TA的作品", "评论 " + count(sh.total), "合集", "相关推荐", "关闭评论"}
 	widths := func(winW int) []ui.Rect {
 		tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, winW, 760)
 		var rs []ui.Rect

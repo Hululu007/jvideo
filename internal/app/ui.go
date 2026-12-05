@@ -3029,8 +3029,7 @@ func (a *app) sheetTabsRow(c *ui.Context, sh *sheet) {
 	row := ui.Row(c.Key("sheet-tabs")).Padding(10, 8, padB, 14).Gap(12).AlignItems(ui.Center)
 	row.Children(func() {
 		barX := float32(-1)
-		for t := range sheetTabs {
-			t := sheetTab(t)
+		for _, t := range sheetTabOrder {
 			if !a.tabShows(t, sh.v) {
 				continue
 			}

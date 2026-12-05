@@ -1586,6 +1586,10 @@ var sheetTabs = [...]struct{ label, empty string }{
 	sheetTabRelated:  {"相关推荐", "没有相关推荐"},
 }
 
+// sheetTabOrder is where each tab shows beside the video. TA的作品 leads,
+// left of 评论; the enum stays as it is so its values keep their meaning.
+var sheetTabOrder = []sheetTab{sheetTabAuthor, sheetTabComments, sheetTabMix, sheetTabRelated}
+
 // tabShows reports whether tab t has a place beside v.
 func (a *app) tabShows(t sheetTab, v dy.Video) bool {
 	switch t {
