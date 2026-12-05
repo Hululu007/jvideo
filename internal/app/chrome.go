@@ -19,6 +19,8 @@ const (
 	dockLeft       = float32(16)
 	dockCollapsedW = float32(58)
 	dockExpandedW  = float32(124)
+	dockRowH       = float32(42) // a dock entry, its name beside the icon
+	dockStackedH   = float32(52) // a dock entry with its name under the icon (#151)
 	// contentLeft is where a page's content starts, right of the dock at rest;
 	// the dock, opened, goes over it.
 	contentLeft = dockLeft + dockCollapsedW + 14
@@ -490,12 +492,41 @@ func (a *app) topRight(c *ui.Context) {
 	})
 }
 
+// dockLook is how a dock's entries show their names: beside the icons as the
+// pointer opens the dock, or always under them (设置 › 侧栏显示文字, #151),
+// the dock then as narrow as at rest.
+type dockLook struct {
+	stacked    bool
+	labelAlpha float32
+}
+
+// dockFrame starts a mode's left dock of rows entries and divs dividers,
+// centred down a window winH high, and tells its entries how to look.
+func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int) (ui.Element, dockLook) {
+	look := dockLook{stacked: a.dockLabels}
+	estH := 16 + float32(rows)*(onOff(look.stacked, dockStackedH, dockRowH)+5) + float32(divs)*9
+	dock := ui.Column(c.Key(key)).Absolute().Left(dockLeft).Top(max(66, (winH-estH)/2)).
+		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
+		Background(pal.dockTint).Border(1, pal.dockBorder).
+		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
+	if look.stacked {
+		return dock.Width(dockCollapsedW), look
+	}
+	progress := min(max(dock.AnimateTo("expand", onOff(dock.Hovered(), float32(1), 0), ui.Snappy), 0), 1)
+	look.labelAlpha = min(max((progress-0.2)/0.8, 0), 1)
+	return dock.Width(dockCollapsedW + (dockExpandedW-dockCollapsedW)*progress), look
+}
+
 // dockActionRow draws a drawer/toggle entry in the left dock (such as 历史,
-// 私信, 通知), with distinct accessible label vs display text and an optional
-// unread badge on the icon.
-func dockActionRow(c *ui.Context, key string, icon *ui.SVG, text, accessLabel string, on bool, activeText ui.Color, labelAlpha float32, badge int) bool {
-	b := ui.ButtonBase(c.Key(key)).Row().Height(42).PaddingX(11).
-		Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(accessLabel)
+// 私信, 通知), with distinct accessible label vs display text, an optional
+// unread badge, and an optional notification dot on the icon.
+func dockActionRow(c *ui.Context, key string, icon *ui.SVG, text, accessLabel string, on bool, activeText ui.Color, look dockLook, badge int, dot string) bool {
+	b := ui.ButtonBase(c.Key(key)).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(accessLabel)
+	if look.stacked {
+		b.Column().Height(dockStackedH).Gap(3).Justify(ui.Center)
+	} else {
+		b.Row().Height(dockRowH).PaddingX(11).Gap(10).Justify(ui.Start)
+	}
 	bg, color := ui.Transparent, pal.muted
 	switch {
 	case on:
@@ -514,32 +545,38 @@ func dockActionRow(c *ui.Context, key string, icon *ui.SVG, text, accessLabel st
 	b.Children(func() {
 		ui.Icon(c, icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
 		if badge > 0 {
-			ui.Box(c.Key(key+"-badge")).Absolute().Top(4).Left(22).MinWidth(15).Height(15).PaddingX(4).Radius(8).
+			ui.Box(c.Key(key+"-badge")).Absolute().Top(onOff(look.stacked, float32(3), 4)).Left(22).MinWidth(15).Height(15).PaddingX(4).Radius(8).
 				Background(pal.accent).Center().
 				HitTest(func(float32, float32, ui.Rect) bool { return false }).
 				Children(func() {
 					ui.Text(c, fmt.Sprint(min(badge, 99))).FontSize(9.5).FontWeight(700).TextColor(white)
 				})
 		}
-		if labelAlpha > 0.01 {
+		if dot != "" {
+			ui.Box(c.Key(key+"-dot")).Absolute().Top(onOff(look.stacked, float32(6), 8)).Left(27).Size(8, 8).Radius(4).
+				Background(pal.accent).Label(dot)
+		}
+		switch {
+		case look.stacked:
+			ui.Text(c, text).FontSize(11).FontWeight(onOff(on, 600, 500)).TextColor(color).SingleLine()
+		case look.labelAlpha > 0.01:
 			ui.Text(c, text).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
-				TextColor(color).SingleLine().Opacity(labelAlpha).
-				AnimatePose(ui.Pose{X: (1 - labelAlpha) * -6}, ui.Snappy)
+				TextColor(color).SingleLine().Opacity(look.labelAlpha).
+				AnimatePose(ui.Pose{X: (1 - look.labelAlpha) * -6}, ui.Snappy)
 		}
 	})
 	return b.Clicked()
 }
 
-// dockRow draws one entry of a mode's left dock, its label sliding in as the
-// dock opens, and reports whether it was clicked. Every mode's dock uses it for
-// the 历史 entry the hub adds; the rest of each dock keeps its own loop.
-func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, activeText ui.Color, labelAlpha float32) bool {
-	return dockActionRow(c, key, icon, label, label, on, activeText, labelAlpha, 0)
+// dockRow draws one entry of a mode's left dock and reports whether it was
+// clicked. A dot, when named, marks something new behind the entry.
+func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, activeText ui.Color, look dockLook, dot string) bool {
+	return dockActionRow(c, key, icon, label, label, on, activeText, look, 0, dot)
 }
 
 // dock is the navigation down the left of every page: icons at rest, their
-// names as the pointer comes over it. The root shown is marked; pressed
-// again it is refreshed.
+// names as the pointer comes over it, or always under them (#151). The root
+// shown is marked; pressed again it is refreshed.
 func (a *app) dock(c *ui.Context, h float32) {
 	type dockItem struct {
 		key   string
@@ -567,64 +604,28 @@ func (a *app) dock(c *ui.Context, h float32) {
 		items = append(items, dockItem{key: "drama", icon: iconDrama, label: "短剧", page: a.drama})
 	}
 
-	const dockItemH = float32(42)
-	// 历史 + divider + content roots + divider + 私信 & 通知.
-	estH := float32(16) + float32(len(items)+3)*(dockItemH+5) + 2*9
 	root := a.pages[0]
-	dock := ui.Column(c.Key("dock")).Absolute().Left(dockLeft).Top(max(66, (h-estH)/2)).
-		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
-		Background(pal.dockTint).Border(1, pal.dockBorder).
-		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
-	progress := dock.AnimateTo("expand", onOff(dock.Hovered(), float32(1), 0), ui.Snappy)
-	progress = min(max(progress, 0), 1)
-	labelAlpha := min(max((progress-0.2)/0.8, 0), 1)
-	dock.Width(dockCollapsedW + (dockExpandedW-dockCollapsedW)*progress)
-
+	// 历史 + content roots + 私信 & 通知, with 2 dividers.
+	dock, look := a.dockFrame(c, "dock", h, len(items)+3, 2)
 	dock.Children(func() {
-		if dockRow(c, "dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, labelAlpha) {
+		if dockRow(c, "dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, look, "") {
 			a.openHubHistory()
 		}
 		ui.Box(c.Key("div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
-			on := it.page == root
-			b := ui.ButtonBase(c.Key("dock:" + it.key)).Row().Height(dockItemH).PaddingX(11).
-				Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(it.label)
-			bg, color := ui.Transparent, pal.muted
-			switch {
-			case on:
-				bg, color = pal.dockActiveBg, pal.strong
-			case b.Hovered():
-				bg, color = pal.dockHoverBg, pal.text
-			}
-			b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 140 * time.Millisecond, Oklab: true}))
-			iconScale := float32(1)
-			switch {
-			case b.Pressed():
-				iconScale = 0.9
-			case b.Hovered():
-				iconScale = 1.1
-			}
-			b.Children(func() {
-				ui.Icon(c, it.icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
-				if labelAlpha > 0.01 {
-					ui.Text(c, it.label).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
-						TextColor(color).SingleLine().Opacity(labelAlpha).
-						AnimatePose(ui.Pose{X: (1 - labelAlpha) * -6}, ui.Snappy)
-				}
-			})
-			if b.Clicked() && it.page != nil {
+			if dockRow(c, "dock:"+it.key, it.icon, it.label, it.page == root, pal.strong, look, "") && it.page != nil {
 				a.root(it.page)
 			}
 		}
 		ui.Box(c.Key("div-msg")).Height(1).Margin(2, 10).Background(pal.hairline)
-		if dockActionRow(c, "dock:dm", iconChat, "私信", onOff(a.dms != nil, "收起私信", "私信"), a.dms != nil, pal.strong, labelAlpha, 0) {
+		if dockActionRow(c, "dock:dm", iconChat, "私信", onOff(a.dms != nil, "收起私信", "私信"), a.dms != nil, pal.strong, look, 0, "") {
 			if a.dms != nil {
 				a.dms = nil
 			} else {
 				a.openDMs()
 			}
 		}
-		if dockActionRow(c, "dock:bell", iconBell, "通知", onOff(a.notes != nil, "收起通知", "通知"), a.notes != nil, pal.strong, labelAlpha, a.unread) {
+		if dockActionRow(c, "dock:bell", iconBell, "通知", onOff(a.notes != nil, "收起通知", "通知"), a.notes != nil, pal.strong, look, a.unread, "") {
 			if a.notes != nil {
 				a.notes = nil
 			} else {

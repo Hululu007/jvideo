@@ -353,6 +353,7 @@ type app struct {
 	startMuted          bool           // muted by 启动时静音, not by the user: never saved
 	soundChosen         bool           // the user set the sound since launch
 	clear               bool           // 清屏: the video alone, without its text, rail or bullet comments
+	dockLabels          bool           // 侧栏显示文字: the dock's names stay under its icons (#151)
 	theater             bool           // 网页全屏: the video fills the window, the dock and bars away
 	theaterPrev         bool           // theater as it was when full screen came on, which leaving it by toggle restores (#24)
 	portrait            bool           // 小竖屏模式: compact 9:16 companion player docked on the side

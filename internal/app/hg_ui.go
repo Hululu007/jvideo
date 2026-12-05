@@ -97,56 +97,20 @@ func (a *app) hgDock(c *ui.Context, h *hgApp, winH float32) {
 		{key: "track", icon: iconDrama, label: "追剧", root: hgRootTrack},
 	}
 
-	const dockItemH = float32(42)
-	estH := float32(16) + float32(len(items))*(dockItemH+5) + dockItemH + 5 + 9 // 历史 and its divider
-	dock := ui.Column(c.Key("hg-dock")).Absolute().Left(dockLeft).Top(max(66, (winH-estH)/2)).
-		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
-		Background(pal.dockTint).Border(1, pal.dockBorder).
-		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
-	progress := dock.AnimateTo("expand", onOff(dock.Hovered(), float32(1), 0), ui.Snappy)
-	progress = min(max(progress, 0), 1)
-	labelAlpha := min(max((progress-0.2)/0.8, 0), 1)
-	dock.Width(dockCollapsedW + (dockExpandedW-dockCollapsedW)*progress)
-
+	dock, look := a.dockFrame(c, "hg-dock", winH, len(items)+1, 1) // 历史 and its divider
 	dock.Children(func() {
-		if dockRow(c, "hg-dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, labelAlpha) {
+		if dockRow(c, "hg-dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, look, "") {
 			a.openHubHistory()
 		}
 		ui.Box(c.Key("hg-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
-			on := h.root == it.root
-			b := ui.ButtonBase(c.Key("hg-dock:" + it.key)).Row().Height(dockItemH).PaddingX(11).
-				Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(it.label)
-			bg, color := ui.Transparent, pal.muted
-			switch {
-			case on:
-				bg, color = pal.dockActiveBg, pal.strong
-			case b.Hovered():
-				bg, color = pal.dockHoverBg, pal.text
-			}
-			b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 140 * time.Millisecond, Oklab: true}))
-			iconScale := float32(1)
-			switch {
-			case b.Pressed():
-				iconScale = 0.9
-			case b.Hovered():
-				iconScale = 1.1
-			}
-			b.Children(func() {
-				ui.Icon(c, it.icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
-				if it.root == hgRootTrack && h.res != nil {
-					if n := h.res.UnreadOnlineCount(); n > 0 {
-						ui.Box(c.Key("hg-dock-track-dot")).Absolute().Top(8).Left(27).Size(8, 8).Radius(4).
-							Background(pal.accent).Label(fmt.Sprintf("%d 部预约已上线", n))
-					}
+			dot := ""
+			if it.root == hgRootTrack && h.res != nil {
+				if n := h.res.UnreadOnlineCount(); n > 0 {
+					dot = fmt.Sprintf("%d 部预约已上线", n)
 				}
-				if labelAlpha > 0.01 {
-					ui.Text(c, it.label).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
-						TextColor(color).SingleLine().Opacity(labelAlpha).
-						AnimatePose(ui.Pose{X: (1 - labelAlpha) * -6}, ui.Snappy)
-				}
-			})
-			if b.Clicked() {
+			}
+			if dockRow(c, "hg-dock:"+it.key, it.icon, it.label, h.root == it.root, pal.strong, look, dot) {
 				a.hgSelectRoot(it.root)
 			}
 		}

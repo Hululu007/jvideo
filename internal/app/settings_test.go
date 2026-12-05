@@ -902,3 +902,52 @@ func TestSettingsFilePermissionsOwnerOnly(t *testing.T) {
 		}
 	}
 }
+
+// #151: 侧栏显示文字 puts each dock entry's name under its icon with the
+// pointer away, the dock no wider than at rest, and it stays on after a restart.
+func TestDockLabelsSetting(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.loadSettings(file)
+	tt := newTester(a)
+	tt.Frame()
+	names := func() int { return strings.Count(strings.Join(tt.Texts(), "\n"), "精选") }
+	if n := names(); n != 1 {
+		t.Fatalf("dock at rest should name 精选 once, for its button: %d in %q", n, tt.Texts())
+	}
+	rest, _ := tt.Find("精选")
+
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("播放"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	body, _ := tt.Find("声音标准化")
+	for i := 0; tt.Click("侧栏显示文字开关") != nil; i++ { // in 窗口, below the fold
+		if i == 10 {
+			t.Fatalf("settings missing 侧栏显示文字: %q", tt.Texts())
+		}
+		tt.Scroll(body.X, body.Y, 0, 200)
+		tt.Frame()
+	}
+	a.settingsOpen = false
+	tt.Move(600, 400)
+	tt.Frame()
+	if n := names(); n != 2 {
+		t.Fatalf("侧栏显示文字 on: 精选 should show as text under its icon: %d in %q", n, tt.Texts())
+	}
+	if on, _ := tt.Find("精选"); on.W > rest.W+0.5 {
+		t.Fatalf("侧栏显示文字 widened the dock: %v, at rest %v", on.W, rest.W)
+	}
+
+	a.saveSettings()
+	reloaded := &app{}
+	reloaded.loadSettings(file)
+	if !reloaded.dockLabels {
+		t.Fatal("reloaded settings lost 侧栏显示文字")
+	}
+}

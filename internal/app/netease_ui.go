@@ -97,51 +97,16 @@ func (a *app) neteaseDock(c *ui.Context, n *neteaseApp, winH float32) {
 		{key: "mine", icon: iconUser, label: "我的", root: neteaseRootMine},
 	}
 
-	const dockItemH = float32(42)
-	estH := float32(16) + float32(len(items))*(dockItemH+5) + dockItemH + 5 + 9
 	usableH := max(200, winH-neteasePlayerBarH)
-	dock := ui.Column(c.Key("netease-dock")).Absolute().Left(dockLeft).Top(max(66, (usableH-estH)/2)).
-		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
-		Background(pal.dockTint).Border(1, pal.dockBorder).
-		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
-	progress := dock.AnimateTo("expand", onOff(dock.Hovered(), float32(1), 0), ui.Snappy)
-	progress = min(max(progress, 0), 1)
-	labelAlpha := min(max((progress-0.2)/0.8, 0), 1)
-	dock.Width(dockCollapsedW + (dockExpandedW-dockCollapsedW)*progress)
-
+	dock, look := a.dockFrame(c, "netease-dock", usableH, len(items)+1, 1) // 历史 and its divider
 	dock.Children(func() {
-		if dockRow(c, "netease-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, labelAlpha) {
+		if dockRow(c, "netease-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
 			a.openHubHistory()
 		}
 		ui.Box(c.Key("netease-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
 			on := len(n.stack) == 0 && n.root == it.root && !n.lyricsOpen
-			btn := ui.ButtonBase(c.Key("netease-dock:" + it.key)).Row().Height(dockItemH).PaddingX(11).
-				Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(it.label)
-			bg, color := ui.Transparent, pal.muted
-			switch {
-			case on:
-				bg, color = pal.dockActiveBg, pal.accent
-			case btn.Hovered():
-				bg, color = pal.dockHoverBg, pal.text
-			}
-			btn.Background(btn.AnimateColor("bg", bg, ui.Animation{Duration: 140 * time.Millisecond, Oklab: true}))
-			iconScale := float32(1)
-			switch {
-			case btn.Pressed():
-				iconScale = 0.9
-			case btn.Hovered():
-				iconScale = 1.1
-			}
-			btn.Children(func() {
-				ui.Icon(c, it.icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
-				if labelAlpha > 0.01 {
-					ui.Text(c, it.label).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
-						TextColor(color).SingleLine().Opacity(labelAlpha).
-						AnimatePose(ui.Pose{X: (1 - labelAlpha) * -6}, ui.Snappy)
-				}
-			})
-			if btn.Clicked() {
+			if dockRow(c, "netease-dock:"+it.key, it.icon, it.label, on, pal.accent, look, "") {
 				a.neteaseSelectRoot(it.root)
 			}
 		}
