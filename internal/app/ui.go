@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
+	"douyin/internal/hg"
 	"douyin/internal/media"
 )
 
@@ -1263,7 +1264,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			}
 			a.syncAndDrawAISubtitle(c, "dy", a.slotAISubSource(s), subAt, a.paused, false, subBottom, bounds.H)
 		}
-		if !a.clear && !s.v.IsAlbum() && (s.v.Live == nil || !a.paused) {
+		if !a.clear && !a.pipOn && !s.v.IsAlbum() && (s.v.Live == nil || !a.paused) { // 小窗 flies them meanwhile
 			isLive := s.v.Live != nil && a.liveChat != nil
 			clock := func(late time.Duration) time.Duration { // as at: the player's, read again as each frame paints, at the frame's time
 				if s.vp == nil {
@@ -1819,9 +1820,11 @@ func (a *app) inPip(c *ui.Context, cover *ui.Bitmap) {
 }
 
 // pipView is 小窗: the current video alone, or B站/红果's active player, which
-// drags the window; under the pointer a play button, 回到主窗口 and a close
-// one, which pauses as it leaves the main window minimized (#177), as a
-// browser's picture-in-picture does. Escape is 回到主窗口.
+// drags the window, with its bullet comments as the main window would show
+// them. Under the pointer the progress, the previous and next video or
+// episode, a play button, 回到主窗口 and a close one, which pauses as it
+// leaves the main window minimized (#177), as a browser's
+// picture-in-picture does (#178). Escape is 回到主窗口.
 func (a *app) pipView(c *ui.Context) {
 	var hp *hgPlayer
 	if a.mode == modeHongguo && a.hg != nil && a.hg.player != nil && a.hg.player.pl.vp != nil {
@@ -1878,17 +1881,47 @@ func (a *app) pipView(c *ui.Context) {
 			a.biliPipContent(c, box)
 			return
 		}
+		p := a.cur()
 		var s *slot
-		if p := a.cur(); a.isShortVideo() && p.plays() && p.idx < len(p.list) {
+		if a.isShortVideo() && p.plays() && p.idx < len(p.list) {
 			s = p.list[p.idx]
 		}
 		paused, title := a.paused, ""
+		// What the bar has for what plays: the progress, the step to the
+		// previous (-1) or next (+1) one, and the comments flying at w×h.
+		var (
+			progress             func()
+			step                 func(d int)
+			canPrev, canNext     bool
+			prevLabel, nextLabel = "上一个", "下一个"
+			fly                  func(w, h float32, late time.Duration) ([]dmFlying, time.Duration)
+		)
+		rated := func(flying []dmFlying, next time.Duration) ([]dmFlying, time.Duration) {
+			if next > 0 {
+				next = time.Duration(float64(next) / a.rate())
+			}
+			return flying, next
+		}
 		switch {
 		case hp != nil:
 			a.pipVideo.video(c, hp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
 			paused, title = hp.paused, hp.series.Title
 			if _, ok := hp.currentEpisode(); ok {
 				title += fmt.Sprintf(" · 第%d集", hp.episodeNumber(hp.epIdx))
+			}
+			progress = func() { a.hgProgress(c, hp, hp.at(), hp.duration()) }
+			step = func(d int) {
+				hp.lastNav = time.Time{}
+				a.hgStepEpisode(d)
+			}
+			canPrev, canNext = hp.epIdx > 0, hp.epIdx+1 < len(hp.episodes)
+			prevLabel, nextLabel = "上一集", "下一集"
+			fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
+				if hp.seeking && hp.isSeeking() {
+					return nil, seekPollEvery
+				}
+				at := hp.at() - time.Duration(float64(late)*a.rate())
+				return rated(flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, dmPointer{}))
 			}
 		case s == nil || !s.opened():
 			box.Center().Children(func() {
@@ -1906,13 +1939,54 @@ func (a *app) pipView(c *ui.Context) {
 			a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
 			a.switchStream(s)
 			title = "@" + s.v.Author
+			if s.v.Live == nil {
+				at, of := s.at(), s.v.Duration
+				if s.ap != nil && s.ap.Duration() > 0 {
+					of = s.ap.Duration()
+				}
+				progress = func() { a.progress(c, s, at, of) }
+				a.loadDanmaku(s, at) // as the stage does, which a minimized window builds none of
+				fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
+					at := s.at() - time.Duration(float64(late)*a.rate())
+					return rated(flyDanmakuArea(a, &s.dm, s.danmaku, func(d dy.Danmaku) dy.Danmaku { return d }, at, w, h, dmPointer{}))
+				}
+			}
 		}
-		if box.Hovered() || paused {
-			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Height(40).PaddingX(8).Gap(4).AlignItems(ui.Center).
-				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
+		if s != nil && hp == nil {
+			step = func(d int) { a.stepVideo(p, d, time.Now()) }
+			canPrev, canNext = p.idx > 0, p.idx+1 < len(p.list)
+		}
+		if fly != nil && !a.clear {
+			a.danmakuLayer(c, "pip-danmaku", !paused, func(w, h float32, late time.Duration, _ dmPointer) ([]dmFlying, time.Duration) {
+				return fly(w, h, late)
+			})
+		}
+		if !box.Hovered() && !paused {
+			return
+		}
+		ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
+			if progress != nil {
+				progress()
+			}
+			ui.Row(c).Height(36).PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
+				stepButton := func(key string, icon *ui.SVG, label string, can bool, d int) {
+					b := iconButton(c.Key(key), icon, 15, onOff(can, white, vid.faint), label)
+					if !can {
+						b.Disabled(true)
+					} else if b.Clicked() {
+						step(d)
+						a.redraw()
+					}
+				}
+				if step != nil {
+					stepButton("pip-prev", iconBack, prevLabel, canPrev, -1)
+				}
 				if iconButton(c.Key("pip-toggle"), onOff(paused, iconPlay, iconPause), 16, white, onOff(paused, "播放", "暂停")).Clicked() {
 					toggle()
 					a.redraw()
+				}
+				if step != nil {
+					stepButton("pip-next", iconNext, nextLabel, canNext, 1)
 				}
 				ui.Text(c, title).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				if iconButton(c.Key("pip-back"), iconPipBack, 16, white, "回到主窗口").Clicked() {
@@ -1927,7 +2001,7 @@ func (a *app) pipView(c *ui.Context) {
 					a.redraw()
 				}
 			})
-		}
+		})
 	})
 }
 

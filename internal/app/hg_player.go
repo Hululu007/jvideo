@@ -1742,7 +1742,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		dur := hp.duration()
 		a.hgTick(hp, at, dur)
 
-		if !a.clear {
+		if !a.clear && !a.pipOn { // 小窗 flies them meanwhile
 			a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 				if hp.seeking && hp.isSeeking() {
 					return nil, seekPollEvery
