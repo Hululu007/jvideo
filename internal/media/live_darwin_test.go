@@ -3,6 +3,8 @@ package media
 import (
 	"image"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -126,5 +128,54 @@ func TestLiveBuffersLongAndLargeVideos(t *testing.T) {
 		if waits != c.waits || buffer != c.buffer {
 			t.Errorf("%s: waits to minimize stalling %v, forward buffer %g s; want %v, %g s", filepath.Base(c.path), waits, buffer, c.waits, c.buffer)
 		}
+	}
+}
+
+// An episode that autoplays at 2.5× or 3× gets its rate before its item is
+// ready: AVPlayer must not be handed more than 2× until the item can play
+// fast forward, or its layer keeps the first picture as the sound plays on;
+// once ready it plays at the rate asked (#195).
+func TestLiveTakesFastRatesOnceReady(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
+	path, err := filepath.Abs("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.ServeFile(w, r, path) }))
+	defer srv.Close()
+	l, err := OpenNative(t.Context(), srv.URL+"/fast.mp4", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	state := func() (status int, rate float32) {
+		defer autorelease()()
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		return objc.Send[int](l.item, sel("status")), objc.Send[float32](l.player, sel("rate"))
+	}
+	l.Pause()
+	l.SetSpeed(3)
+	l.Play()
+	if status, rate := state(); status != 1 && rate > 2 {
+		t.Fatalf("an item not ready yet plays at %g×", rate)
+	}
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		status, _ := state()
+		if _, err := l.Frame(); err != nil {
+			t.Fatal(err)
+		}
+		if status == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the item never became ready")
+		}
+	}
+	if _, rate := state(); rate != 3 {
+		t.Fatalf("the ready item plays at %g×, want 3×", rate)
 	}
 }
