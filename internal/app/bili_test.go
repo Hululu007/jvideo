@@ -2074,7 +2074,6 @@ func TestBiliCommentSearchWordAndBVID(t *testing.T) {
 // A video's tags show under it; clicking one searches for it over the
 // video, which stays to come back to.
 func TestBiliVideoTagSearches(t *testing.T) {
-	t.Parallel()
 	svc := &stubBiliService{}
 	a, tt := newBiliPlayingApp(t, svc)
 	svc.detailFn = func(_ context.Context, bvid string) (bili.VideoDetail, error) {

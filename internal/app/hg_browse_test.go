@@ -732,7 +732,6 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 // has_more still set: a page with nothing new ends the list instead of
 // asking again every time the end shows.
 func TestHGSearchEndsWhenPagesRepeat(t *testing.T) {
-	t.Parallel()
 	svc := &stubHGService{
 		searchFn: func(_ context.Context, _, cursor string, _ hg.SearchFilter) (hg.Page[hg.Series], error) {
 			if cursor == "" {
@@ -1113,7 +1112,6 @@ func TestHGTrackOpensOnRecentWithoutFavorites(t *testing.T) {
 // #155: 收起筛选 folds the filter rows to one of what is picked, the 全部
 // options left out, and 展开筛选 in its place, or a pick, unfolds them.
 func TestHGFilterFold(t *testing.T) {
-	t.Parallel()
 	svc := &stubHGService{
 		filterPanelFn: func(context.Context, string) ([]hg.FilterRow, error) {
 			return []hg.FilterRow{

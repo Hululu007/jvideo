@@ -1394,7 +1394,6 @@ func TestMine(t *testing.T) {
 // 我的 opened from elsewhere shows its own back button and name, and that
 // button goes back to the page it was opened from, over it as it was.
 func TestMineBackReturnsToWhereItCameFrom(t *testing.T) {
-	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, me: dy.User{ID: "me", Name: "我自己"}})
 	a.mine = map[string]*page{}
 	for _, n := range mineTabs {
@@ -2343,7 +2342,6 @@ func TestRefresh(t *testing.T) {
 // #147: 推荐 has a 刷新推荐 button by the mark, which loads the feed anew from
 // the first video, as the dock's 推荐 pressed again does.
 func TestFeedRefreshButton(t *testing.T) {
-	t.Parallel()
 	batch := 0
 	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
 		batch++

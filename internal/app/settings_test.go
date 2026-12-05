@@ -906,7 +906,6 @@ func TestSettingsFilePermissionsOwnerOnly(t *testing.T) {
 // #151: 侧栏显示文字 puts each dock entry's name under its icon with the
 // pointer away, the dock no wider than at rest, and it stays on after a restart.
 func TestDockLabelsSetting(t *testing.T) {
-	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	a.loadSettings(file)

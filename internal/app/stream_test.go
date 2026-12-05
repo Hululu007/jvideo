@@ -202,7 +202,6 @@ func TestFeedReopensVideoThatShowsNoPicture(t *testing.T) {
 	if testing.Short() {
 		t.Skip("opens a real stream")
 	}
-	t.Parallel()
 	path, err := filepath.Abs("../../testdata/silent.mp4")
 	if err != nil {
 		t.Fatal(err)

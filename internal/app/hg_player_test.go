@@ -2056,7 +2056,6 @@ func TestHGTheaterFitWindow(t *testing.T) {
 // main window shows 小窗播放中 meanwhile, 小窗 pauses it, and leaving 红果
 // closes it.
 func TestHGPlayerPip(t *testing.T) {
-	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),

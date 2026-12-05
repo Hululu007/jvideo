@@ -302,7 +302,6 @@ func BenchmarkPictureDecode(b *testing.B) {
 // #153: a minimized window builds no frame, yet 连播 moves on as the video
 // loops, not once the window shows again.
 func TestMinimizedFeedMovesOnAsVideoLoops(t *testing.T) {
-	t.Parallel()
 	p := stub("推荐", 2)
 	a := withRoots(&app{pages: []*page{p}, autoNext: true, posted: make(chan func(), 8)})
 	s := p.list[0]
