@@ -221,6 +221,7 @@ type hgApp struct {
 	filterGenre        string
 	filterRows         []hg.FilterRow
 	filterSelected     map[string]string
+	filterFolded       bool // the rows folded to one of what is picked, for more of the grid (#155)
 	filterResult       *hgSeriesList
 	filterPanelLoaded  bool
 	filterPanelLoading bool

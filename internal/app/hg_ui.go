@@ -573,6 +573,37 @@ func (a *app) hgFilterView(c *ui.Context, h *hgApp) {
 		})
 	} else if len(h.filterRows) > 0 {
 		ui.Column(c.Key("hg-filter-panel")).Padding(4, 24, 6, 24).Gap(6).Children(func() {
+			// 收起 folds the rows to one of what is picked, the grid taking
+			// their room; 展开, in the same place, or a pick, unfolds them (#155).
+			fold := func() {
+				b := ui.ButtonBase(c.Key("hg-filter-fold")).Row().Height(28).PaddingX(10).Gap(3).Radius(14).Margin(0, 0, barGutter, 0).
+					AlignItems(ui.Center).FocusRing(false).Label(onOff(h.filterFolded, "展开筛选", "收起筛选"))
+				color := onOff(b.Hovered(), pal.text, pal.muted)
+				b.Children(func() {
+					ui.Text(c, onOff(h.filterFolded, "展开", "收起")).FontSize(12.5).TextColor(color).SingleLine()
+					ui.Icon(c, iconChevronDown).Size(14, 14).TextColor(color).AnimatePose(ui.Pose{Rotate: onOff(h.filterFolded, float32(0), 180)}, ui.Snappy)
+				})
+				if b.Clicked() {
+					h.filterFolded = !h.filterFolded
+				}
+			}
+			pills := func(key string, fill func()) {
+				ui.ScrollHorizontal(c.Key(key)).Grow(1).Height(30+barGutter).Padding(0, 0, barGutter, 0).Gap(6).AlignItems(ui.Center).Children(fill)
+			}
+			if h.filterFolded {
+				ui.Row(c.Key("frow:folded")).Gap(10).AlignItems(ui.Center).Children(func() {
+					pills("fopts:folded", func() {
+						for _, name := range hgFilterPicks(h) {
+							if a.hgPill(c, "fpick:"+name, name, true) {
+								h.filterFolded = false
+							}
+						}
+					})
+					fold()
+				})
+				return
+			}
+			first := true
 			for _, row := range h.filterRows {
 				if len(row.Options) == 0 {
 					continue
@@ -580,7 +611,7 @@ func (a *app) hgFilterView(c *ui.Context, h *hgApp) {
 				selectedVal := h.filterSelected[row.Key]
 				ui.Row(c.Key("frow:" + row.Key)).Gap(10).AlignItems(ui.Center).Children(func() {
 					// No name before the row: its first pill, 全部主题, names it (#55).
-					ui.ScrollHorizontal(c.Key("fopts:"+row.Key)).Grow(1).Height(30+barGutter).Padding(0, 0, barGutter, 0).Gap(6).AlignItems(ui.Center).Children(func() {
+					pills("fopts:"+row.Key, func() {
 						for _, opt := range row.Options {
 							on := opt.Value == selectedVal
 							if a.hgPill(c, "fopt:"+row.Key+":"+opt.Value+":"+opt.Name, opt.Name, on) {
@@ -588,7 +619,11 @@ func (a *app) hgFilterView(c *ui.Context, h *hgApp) {
 							}
 						}
 					})
+					if first {
+						fold()
+					}
 				})
+				first = false
 			}
 		})
 	}
@@ -598,6 +633,28 @@ func (a *app) hgFilterView(c *ui.Context, h *hgApp) {
 	}, func() {
 		a.hgLoadFilterResults(len(l.items) == 0)
 	})
+}
+
+// hgFilterPicks names what the filter rows have picked other than each row's
+// first, 全部 option, or 全部短剧 when nothing is.
+func hgFilterPicks(h *hgApp) []string {
+	var names []string
+	for _, row := range h.filterRows {
+		sel, ok := h.filterSelected[row.Key]
+		if !ok || len(row.Options) == 0 || sel == row.Options[0].Value {
+			continue
+		}
+		for _, opt := range row.Options {
+			if opt.Value == sel {
+				names = append(names, opt.Name)
+				break
+			}
+		}
+	}
+	if len(names) == 0 {
+		return []string{"全部短剧"}
+	}
+	return names
 }
 
 func (a *app) hgNewView(c *ui.Context, h *hgApp) {

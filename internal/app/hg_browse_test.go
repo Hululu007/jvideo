@@ -1070,3 +1070,55 @@ func TestHGTrackOpensOnRecentWithoutFavorites(t *testing.T) {
 		t.Fatalf("picking 我的追剧 should show favorites only: %q", tt.Texts())
 	}
 }
+
+// #155: 收起筛选 folds the filter rows to one of what is picked, the 全部
+// options left out, and 展开筛选 in its place, or a pick, unfolds them.
+func TestHGFilterFold(t *testing.T) {
+	t.Parallel()
+	svc := &stubHGService{
+		filterPanelFn: func(context.Context, string) ([]hg.FilterRow, error) {
+			return []hg.FilterRow{
+				{Key: "theme", Options: []hg.FilterOption{{Name: "全部题材", Value: "", Selected: true}, {Name: "古装", Value: "ancient"}}},
+				{Key: "sort", Options: []hg.FilterOption{{Name: "全部推荐", Value: "0", Selected: true}, {Name: "最高热度", Value: "2"}}},
+			}, nil
+		},
+		filterFn: func(context.Context, string, map[string]string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "1", Title: "某部剧"}}}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	if err := tt.Click("分类"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "filter loaded", func() bool { return a.hg.filterPanelLoaded && a.hg.filterResult.loaded })
+	if err := tt.Click("古装"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "古装 loaded", func() bool { return a.hg.filterResult.loaded && !a.hg.filterResult.loading })
+
+	if err := tt.Click("收起筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("古装") || tt.HasText("全部题材") || tt.HasText("最高热度") || !tt.HasText("某部剧") {
+		t.Fatalf("folded: %q", tt.Texts())
+	}
+	if err := tt.Click("展开筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("全部题材") || !tt.HasText("最高热度") {
+		t.Fatalf("unfolded: %q", tt.Texts())
+	}
+	tt.Click("收起筛选")
+	tt.Frame()
+	if err := tt.Click("古装"); err != nil { // the pick unfolds too
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("全部题材") {
+		t.Fatalf("a pick clicked, still folded: %q", tt.Texts())
+	}
+}
