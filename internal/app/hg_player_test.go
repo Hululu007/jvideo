@@ -1857,7 +1857,7 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 
 	// An extension Windows refuses as unlicensed (#84): 一键修复 replaces it.
 	if runtime.GOOS == "windows" {
-		if !tt.HasText("收集日志") {
+		if !tt.HasText("诊断信息") {
 			t.Fatal("diagnostics missing after both decoders failed")
 		}
 		a.hgRetryPlayback()

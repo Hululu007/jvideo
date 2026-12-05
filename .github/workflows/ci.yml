@@ -45,7 +45,7 @@ jobs:
       - name: 运行全量单元测试
         shell: pwsh
         run: |
-          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/media ./internal/netease ./internal/sign ./internal/wv2
+          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/aisub ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/media ./internal/netease ./internal/sign ./internal/wv2
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Skip 4 pre-existing tests in internal/app that depend on macOS font metrics / keyframe seek / non-headless Media Foundation loop timing.
           go test -count=1 -p 1 -timeout 15m -skip '^(TestPacedSeek|TestToastReadable|TestStreamPlayerDrawsAndLoops|TestUpdatePillAndDialog)$' ./internal/app
@@ -77,7 +77,7 @@ jobs:
       - name: 运行全量单元测试
         run: |
           set -euo pipefail
-          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/aisub ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
           # Skip TestFLVPlaysInAVPlayer on headless macOS runners where AppleM2ScalerParavirtDriver / live AVPlayer video frames time out.
           go test -count=1 -p 1 -timeout 15m -skip '^TestFLVPlaysInAVPlayer$' ./internal/media
 
@@ -101,7 +101,7 @@ jobs:
       - name: 运行 -race 单元测试
         run: |
           set -euo pipefail
-          go test -race -count=1 -p 1 -timeout 30m ./cmd/... ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          go test -race -count=1 -p 1 -timeout 30m ./cmd/... ./internal/aisub ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
           # Skip TestFLVPlaysInAVPlayer on headless macOS runners where AppleM2ScalerParavirtDriver / live AVPlayer video frames time out.
           go test -race -count=1 -p 1 -timeout 30m -skip '^TestFLVPlaysInAVPlayer$' ./internal/media
 
