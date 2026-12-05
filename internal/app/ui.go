@@ -232,7 +232,7 @@ func (a *app) view(c *ui.Context) {
 						case p.user != nil:
 							a.profileHeader(c, *p.user, false)
 						case len(p.users) > 0:
-							a.usersRow(c.Key("users"), p.users)
+							a.usersRow(c.Key("users"), p.users, nil)
 						}
 					}
 					ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
@@ -456,30 +456,52 @@ func (a *app) searchList(c *ui.Context) {
 	})
 }
 
-// followsRow runs along the top of 关注: the accounts followed, each a
-// picture over its name, which opens its videos.
+// followsRow shows live accounts first, then the other accounts followed.
 func (a *app) followsRow(c *ui.Context) {
-	if a.followMsg != "" {
-		ui.Text(c, a.followMsg).FontSize(12).TextColor(pal.faint).Margin(4, 24, 8, 24)
-		return
+	if a.signedIn && a.c != nil {
+		a.refreshFollowLive()
+		if !a.followLiveSync.busy {
+			c.After(max(time.Second, time.Until(a.followLiveSync.at.Add(accountCooldown))))
+		}
+	}
+	visible := func(id string) bool {
+		st, changed := a.followState[id]
+		return !changed || st > 0 || a.followBusy[id]
 	}
 	var us []dy.User
 	for _, u := range a.follows {
-		if st, changed := a.followState[u.ID]; !changed || st > 0 || a.followBusy[u.ID] {
+		if visible(u.ID) {
 			us = append(us, u)
 		}
 	}
-	a.usersRow(c.Key("follows"), us)
+	var rooms []dy.Video
+	for _, v := range a.followLive {
+		if visible(v.AuthorID) {
+			rooms = append(rooms, v)
+		}
+	}
+	a.usersRow(c.Key("follows"), us, rooms)
+	if a.followMsg != "" {
+		ui.Text(c, a.followMsg).FontSize(12).TextColor(pal.faint).Margin(4, 24, 8, 24)
+	}
 }
 
-// usersRow is accounts in a row, each a picture over its name, which opens
-// its videos: the ones followed atop 关注, the ones found atop a search.
-func (a *app) usersRow(c *ui.Context, us []dy.User) {
-	if len(us) == 0 {
+// usersRow shows followed or searched accounts. A live account's avatar
+// opens its broadcast, and its name still opens the profile.
+func (a *app) usersRow(c *ui.Context, us []dy.User, rooms []dy.Video) {
+	if len(us) == 0 && len(rooms) == 0 {
 		return
 	}
 	ui.ScrollHorizontal(c).Height(84+barGutter).Padding(0, 18, barGutter, 18).Gap(4).AlignItems(ui.Center).Children(func() {
+		live := make(map[string]bool, len(rooms))
+		for _, v := range rooms {
+			live[v.AuthorID] = true
+			a.followLiveAvatar(c.Key(v.Live.WebRID), v)
+		}
 		for _, u := range us {
+			if u.ID != "" && live[u.ID] {
+				continue
+			}
 			b := ui.ButtonBase(c.Key("u:"+u.ID)).Column().Width(68).Padding(6, 2).Gap(6).Radius(10).AlignItems(ui.Center).FocusRing(false).Label(u.Name)
 			if b.Hovered() {
 				b.Background(pal.hover)
@@ -491,6 +513,40 @@ func (a *app) usersRow(c *ui.Context, us []dy.User) {
 			if b.Clicked() {
 				a.openAuthor(a.cur(), u.Name, u.ID)
 			}
+		}
+	})
+}
+
+func (a *app) followLiveAvatar(c *ui.Context, v dy.Video) {
+	ui.Column(c).Width(68).Gap(2).AlignItems(ui.Center).Children(func() {
+		b := ui.ButtonBase(c.Key("watch")).Size(62, 54).Radius(10).Center().FocusRing(false).
+			Cursor(ui.CursorPointer).Label("观看" + v.Author + "的直播")
+		if b.Hovered() {
+			b.Background(pal.hover)
+		}
+		b.Children(func() {
+			ui.Box(c).Size(46, 46).Radius(23).Border(2, pal.accent).Center().Margin(0, 0, 5, 0).Children(func() {
+				a.avatar(c, pal, v.Avatar, v.Author, 38)
+			})
+			ui.Box(c).Absolute().Left(10).Right(10).Bottom(0).Height(15).Radius(5).Center().Background(pal.accent).Children(func() {
+				ui.Text(c, "直播中").FontSize(10).FontWeight(700).TextColor(white).SingleLine()
+			})
+		})
+		if b.Clicked() {
+			a.openAccountLive(v)
+		}
+		if v.AuthorID == "" {
+			ui.Text(c, v.Author).FontSize(11.5).TextColor(pal.muted).SingleLine().MaxWidth(64)
+			return
+		}
+		name := ui.ButtonBase(c.Key("profile")).Width(64).Height(22).Radius(6).Center().FocusRing(false).
+			Cursor(ui.CursorPointer).Label(v.Author)
+		if name.Hovered() {
+			name.Background(pal.hover)
+		}
+		name.Children(func() { ui.Text(c, v.Author).FontSize(11.5).TextColor(pal.muted).SingleLine().MaxWidth(64) })
+		if name.Clicked() {
+			a.openAuthor(a.cur(), v.Author, v.AuthorID)
 		}
 	})
 }
@@ -552,6 +608,18 @@ func (a *app) profileHeader(c *ui.Context, u dy.User, isSelf bool) {
 		ui.Column(c).Gap(8).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 			ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, u.Name).FontSize(20).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+				if u.Live != nil {
+					watch := ui.ButtonBase(c.Key("profile-live")).Height(28).PaddingX(9).Gap(5).Radius(8).
+						AlignItems(ui.Center).FocusRing(false).Cursor(ui.CursorPointer).Label("观看直播")
+					watch.Background(pal.accent.Alpha(onOff[float32](watch.Hovered(), 0.23, 0.14)))
+					watch.Children(func() {
+						ui.Icon(c, iconLive).Size(14, 14).TextColor(pal.accent)
+						ui.Text(c, "直播中").FontSize(12).FontWeight(700).TextColor(pal.accent).SingleLine()
+					})
+					if watch.Clicked() {
+						a.openAccountLive(*u.Live)
+					}
+				}
 				if !isSelf && u.ID != "" && u.ID != a.me.ID {
 					a.followPill(c, u.ID, u.UID, u.Name, u.FollowStatus)
 				}
@@ -964,11 +1032,50 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 // pointer activity or switching to a video before fading out during playback.
 const controlsHideAfter = 2500 * time.Millisecond
 
-// stage is p's current video, with its author and text over its foot, the
-// play controls along its bottom and its actions down its right side. All of
-// it takes the wheel, which steps through the list; the picture takes
-// clicks, which pause. Not the stage: a handler there would take the press
-// from the buttons over the picture.
+type picturePress struct {
+	page  *page
+	slot  *slot
+	nav   time.Time
+	x, y  float32
+	mouse bool
+	moved bool
+}
+
+func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
+	if ev.Button != 0 {
+		return false
+	}
+	if ev.Kind == ui.InputPointerDown {
+		a.picturePress = picturePress{page: p, slot: a.shownVideo(), nav: a.lastNav, x: ev.X, y: ev.Y, mouse: ev.Pointer == ui.PointerMouse}
+		return true
+	}
+	press := &a.picturePress
+	if press.page == nil {
+		return false
+	}
+	const clickSlop, swipeDistance = 8, 48
+	dx, dy := math.Abs(float64(ev.X-press.x)), math.Abs(float64(ev.Y-press.y))
+	switch ev.Kind {
+	case ui.InputPointerMove:
+		press.moved = press.moved || max(dx, dy) >= clickSlop
+		return true
+	case ui.InputPointerUp:
+		started := *press
+		*press = picturePress{}
+		if !ev.Canceled && started.page == p && a.cur() == p && started.slot == a.shownVideo() && started.nav == a.lastNav {
+			if started.mouse && started.slot != nil && dy >= swipeDistance && dy > dx {
+				a.stepVideo(p, onOff(ev.Y < started.y, 1, -1), time.Now())
+			} else if !started.mouse || !started.moved && max(dx, dy) < clickSlop {
+				a.toggle()
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// The stage takes the wheel. Only its picture takes a press so the controls
+// above it keep their own click and drag gestures.
 func (a *app) stage(c *ui.Context, p *page) {
 	var albumWait time.Duration
 	if p.idx < len(p.list) {
@@ -1017,14 +1124,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 	box.Children(func() {
 		a.drawVideoFeedback(c, p)
 		picture := ui.Box(c.Key("picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
-			switch {
-			case ev.Kind == ui.InputPointerDown && ev.Button == 0:
-				return true // taking the press is what brings its release here
-			case ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0:
-				a.toggle()
-				return true
-			}
-			return false
+			return a.pictureInput(p, ev)
 		})
 		if p.idx >= len(p.list) {
 			text := "载入中…"

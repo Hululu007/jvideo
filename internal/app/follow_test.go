@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -317,6 +319,110 @@ func TestDouyinUnfollowAfterOpeningFollowingVideo(t *testing.T) {
 				t.Fatal("cancelled author is still in the following row")
 			}
 		})
+	}
+}
+
+func TestFollowAndProfileLiveEntrances(t *testing.T) {
+	const owner = `{"id_str":"42","sec_uid":"sec-anchor","nickname":"主播甲","web_rid":"9001"}`
+	const stream = "https://example.test/live.m3u8"
+	var ended atomic.Bool
+	c, asked := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/webcast/feed/follow_top/":
+			if r.Method != http.MethodPost || r.FormValue("source_key") != "web_homepage_follow_top" {
+				http.Error(w, "missing follow feed parameters", http.StatusBadRequest)
+				return
+			}
+			status := 2
+			if ended.Load() {
+				status = 4
+			}
+			fmt.Fprintf(w, `{"data":[{"web_rid":"9001","data":{"id_str":"123","status":%d,"owner":`+owner+`}}]}`, status)
+		case "/aweme/v1/web/user/profile/other/":
+			fmt.Fprintf(w, `{"user":{"sec_uid":"sec-anchor","uid":"42","nickname":"主播甲","live_status":1,"room_id_str":"123","room_data":%q}}`, `{"status":2,"owner":`+owner+`}`)
+		case "/aweme/v1/web/aweme/post/":
+			fmt.Fprint(w, `{"aweme_list":[]}`)
+		case "/webcast/room/web/enter/":
+			if r.URL.Query().Get("web_rid") != "9001" {
+				http.NotFound(w, r)
+				return
+			}
+			fmt.Fprint(w, `{"data":{"data":[{"id_str":"123","status":2,"title":"真实房间标题","owner":`+owner+`,"stream_url":{"hls_pull_url":"`+stream+`"}}]}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	p := &page{title: "关注", grid: true, done: true}
+	a := withRoots(&app{
+		c: c, pages: []*page{p}, follow: p, signedIn: true, skipLive: true,
+		follows: []dy.User{{ID: "sec-offline", Name: "离线作者"}, {ID: "sec-anchor", Name: "主播甲"}},
+		posted:  make(chan func(), 8),
+		openLive: func(_ context.Context, address string, _ bool) (players, error) {
+			if address != stream {
+				return players{}, fmt.Errorf("unexpected live stream %s", address)
+			}
+			vp, err := ui.NewVideoPlayer(still{})
+			return players{vp: vp}, err
+		},
+	})
+	tt := newTester(a)
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("click %q: %v", label, err)
+		}
+		tt.Frame()
+	}
+	assertPlays := func() {
+		t.Helper()
+		if a.cur() == p || len(a.cur().list) != 1 {
+			t.Fatal("click did not open a room")
+		}
+		s := a.cur().list[0]
+		drain(t, a, func() bool { return !s.loading })
+		if s.err != nil || s.vp == nil || s.v.Live.RoomID != "123" || s.v.Desc != "真实房间标题" {
+			t.Fatalf("live room did not play: video=%+v error=%v", s.v, s.err)
+		}
+	}
+
+	tt.Frame()
+	drain(t, a, func() bool { return !a.followLiveSync.busy })
+	tt.Frame()
+	if !tt.HasText("直播中") || !tt.HasText("离线作者") {
+		t.Fatalf("following row = %v", tt.Texts())
+	}
+	click("观看主播甲的直播")
+	assertPlays()
+	click("返回")
+	click("主播甲")
+	drain(t, a, func() bool { return a.cur().user != nil })
+	tt.Frame()
+	if !tt.HasText("直播中") {
+		t.Fatalf("profile header = %v", tt.Texts())
+	}
+	click("观看直播")
+	assertPlays()
+	click("返回")
+	if a.cur().user == nil || a.cur().user.ID != "sec-anchor" {
+		t.Fatal("back did not return to the profile")
+	}
+	var roomRequests int
+	for _, u := range asked() {
+		if u.Path == "/webcast/room/web/enter/" {
+			roomRequests++
+		}
+	}
+	if roomRequests != 2 {
+		t.Fatalf("room refreshes = %d, want one per entrance", roomRequests)
+	}
+
+	ended.Store(true)
+	a.followLiveSync.at = time.Now().Add(-accountCooldown)
+	click("返回")
+	drain(t, a, func() bool { return !a.followLiveSync.busy })
+	tt.Frame()
+	if tt.HasText("直播中") || !tt.HasText("主播甲") {
+		t.Fatalf("following row after the room ended = %v", tt.Texts())
 	}
 }
 

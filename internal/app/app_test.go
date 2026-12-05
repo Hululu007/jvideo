@@ -146,6 +146,52 @@ func TestControls(t *testing.T) {
 	}
 }
 
+func TestVideoPictureMouseSwipe(t *testing.T) {
+	for _, theater := range []bool{false, true} {
+		t.Run(fmt.Sprintf("theater=%t", theater), func(t *testing.T) {
+			p := stub("推荐", 3)
+			a := withRoots(&app{pages: []*page{p}, theater: theater})
+			tt := newTester(a)
+			tt.Frame()
+			const x, y = 610, 350
+			assert := func(idx int, paused bool) {
+				t.Helper()
+				tt.Frame()
+				if p.idx != idx || a.paused != paused {
+					t.Fatalf("video=%d paused=%t, want video=%d paused=%t", p.idx, a.paused, idx, paused)
+				}
+			}
+			drag := func(dx, dy float32) {
+				tt.Press(x, y)
+				tt.Move(x+dx, y+dy)
+				tt.Release(x+dx, y+dy)
+			}
+
+			drag(2, -3)
+			assert(0, true)
+			drag(0, 100) // dragging past the first video leaves it paused
+			assert(0, true)
+			drag(100, -55)
+			assert(0, true)
+			tt.Press(x, y)
+			tt.Move(x, y-130)
+			assert(0, true) // release is what advances
+			tt.CancelPress()
+			assert(0, true)
+
+			drag(15, -130)
+			assert(1, false)
+			drag(0, 130)
+			assert(0, false)
+			tt.Press(x, y)
+			tt.Move(x, y-110)
+			tt.Move(x, y)
+			tt.Release(x, y)
+			assert(0, false) // a drag that comes back does not become a click
+		})
+	}
+}
+
 // Closing the window respects the configured close action (ask / tray / quit),
 // and an explicit quit always lets the window close.
 func TestCloseToTray(t *testing.T) {

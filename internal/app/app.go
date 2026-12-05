@@ -252,7 +252,8 @@ type app struct {
 	slide               *slide    // the step to the video shown, sliding in over the last, or nil
 	slides              int       // steps so far, each slide's own
 	swipeAt             time.Time // the last trackpad scroll of the swipe on the stage
-	sheet               *sheet    // the comments open beside the video, or nil
+	picturePress        picturePress
+	sheet               *sheet // the comments open beside the video, or nil
 	group               groupPreview
 	picViewer           picViewer
 	liveChat            *liveRoomView
@@ -260,9 +261,11 @@ type app struct {
 	searchBox ui.Handle
 	toast     string    // a message to show once
 	indicator indicator // the speed or volume a key set, in the stage's middle (#26)
-	me        dy.User   // the account logged in, once known
-	follows   []dy.User // the accounts it follows, atop 关注
-	followMsg string    // why they did not load
+	me             dy.User    // the account logged in, once known
+	follows        []dy.User  // the accounts it follows, atop 关注
+	followMsg      string     // why they did not load
+	followLive     []dy.Video // the followed accounts currently broadcasting
+	followLiveSync syncGate
 
 	dySync    accountSync    // when Douyin's account and follows were last fetched (platform.go)
 	relations relationDialog // the 关注 / 粉丝 lists, opened from the counts (chrome.go)
@@ -2604,6 +2607,7 @@ func (a *app) prepare(s *slot) {
 	go func() {
 		var fresh *dy.Video
 		var freshAt time.Time
+		var liveRefreshErr error
 		var refreshedVideo *dy.Video
 		if cached && v.Live == nil && v.ID != "" && v.PlayURL == "" && a.c != nil {
 			if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.PlayURL != "" {
@@ -2631,6 +2635,9 @@ func (a *app) prepare(s *slot) {
 				})
 				return
 			}
+			if ferr != nil && len(liveCandidates(v, quality, media.PreferH264)) == 0 {
+				liveRefreshErr = ferr
+			}
 			if ferr == nil && fv.Live != nil {
 				fresh = &fv
 				freshAt = time.Now()
@@ -2639,7 +2646,11 @@ func (a *app) prepare(s *slot) {
 				v.Qualities = fv.Qualities
 			}
 		}
-		pl, err := a.build(ctx, v, quality, resume, from, preload)
+		var pl players
+		err := liveRefreshErr
+		if err == nil {
+			pl, err = a.build(ctx, v, quality, resume, from, preload)
+		}
 		if err != nil && cached && refreshedVideo == nil && v.Live == nil && v.ID != "" && a.c != nil && ctx.Err() == nil {
 			if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.PlayURL != "" {
 				v = fv
@@ -2655,6 +2666,12 @@ func (a *app) prepare(s *slot) {
 			}
 			if fresh != nil && s.v.Live != nil && fresh.Live != nil {
 				// Update Live fields in place so a.liveChat.room == s.v.Live stays intact.
+				if s.v.Desc == "" {
+					s.v.Desc = fresh.Desc
+				}
+				if s.v.Poster == "" {
+					s.v.Poster = fresh.Poster
+				}
 				if fresh.Live.RoomID != "" {
 					s.v.Live.RoomID = fresh.Live.RoomID
 				}
@@ -3144,12 +3161,14 @@ func (a *app) step(d int) {
 	if now.Sub(a.lastNav) < 400*time.Millisecond {
 		return
 	}
-	p := a.cur()
+	a.stepVideo(a.cur(), d, now)
+}
+
+func (a *app) stepVideo(p *page, d int, now time.Time) {
 	i := p.idx + d
-	if !p.plays() || i < 0 || i >= len(p.list) {
-		return
+	if p.plays() && i >= 0 && i < len(p.list) {
+		a.moveVideo(p, i, d, now)
 	}
-	a.moveVideo(p, i, d, now)
 }
 
 func (a *app) moveVideo(p *page, i, d int, now time.Time) {
