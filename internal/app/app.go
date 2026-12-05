@@ -572,6 +572,8 @@ type app struct {
 	acctBusy       bool    // the client's login is being changed
 	startLoginBusy bool    // startup login check is in flight
 	acctGen        int     // counts the accounts used: what one before asked for lands nowhere
+
+	feedSeen map[string][]string // per account session, the IDs 推荐 showed (feed_seen.go); nil until read
 }
 
 // notes is the notifications, loaded a page at a time.
@@ -2253,8 +2255,11 @@ func (a *app) skips(p *page, v dy.Video) bool {
 	return (v.Live != nil && a.skipsLive(p)) || (v.Ad && a.skipsAds(p))
 }
 
-// filters reports whether p leaves anything out, which can empty a batch.
-func (a *app) filters(p *page) bool { return a.skipsLive(p) || a.skipsAds(p) }
+// filters reports whether p leaves anything out, which can empty a batch:
+// 推荐 always leaves out what it showed before (feed_seen.go).
+func (a *app) filters(p *page) bool {
+	return a.skipsLive(p) || a.skipsAds(p) || (p != nil && p == a.feed)
+}
 
 // setSkipLive enables or disables automatic skipping of live rooms across mixed
 // video feeds while leaving dedicated live tabs untouched.
@@ -2413,9 +2418,17 @@ func (a *app) more(p *page) {
 					existing[s.v.ID] = true
 				}
 			}
-			added := 0
+			isFeed := p == a.feed
+			if isFeed {
+				for _, id := range a.shownInFeed() {
+					existing[id] = true
+				}
+			}
+			added, skipped := 0, 0
+			var shown []string
 			for _, v := range vs {
 				if a.skips(p, v) {
+					skipped++
 					continue
 				}
 				if v.ID != "" && existing[v.ID] {
@@ -2423,9 +2436,15 @@ func (a *app) more(p *page) {
 				}
 				if v.ID != "" {
 					existing[v.ID] = true
+					if isFeed && v.Live == nil { // a live room goes on, and may well be worth showing again
+						shown = append(shown, v.ID)
+					}
 				}
 				p.list = append(p.list, &slot{v: v})
 				added++
+			}
+			if len(shown) > 0 {
+				a.keepShownInFeed(shown)
 			}
 			if added > 0 {
 				p.emptyBatches = 0
@@ -2437,9 +2456,13 @@ func (a *app) more(p *page) {
 			if added == 0 && !p.done && a.filters(p) && p.emptyBatches < maxEmptySkipBatches {
 				p.emptyBatches++
 				if p.emptyBatches == maxEmptySkipBatches {
-					what := "直播"
-					if a.skipsAds(p) {
+					what := "看过的视频"
+					switch {
+					case skipped == 0 && isFeed:
+					case a.skipsAds(p):
 						what = onOff(a.skipsLive(p), "直播和广告", "广告")
+					default:
+						what = "直播"
 					}
 					p.msg = "接连几批都是" + what + "，已先停下。再点一次左侧栏可刷新"
 				}
