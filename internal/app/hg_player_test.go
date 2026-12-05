@@ -2051,3 +2051,49 @@ func TestHGTheaterFitWindow(t *testing.T) {
 		})
 	}
 }
+
+// #150: 红果's bar has 小窗, which plays the episode over other windows; the
+// main window shows 小窗播放中 meanwhile, 小窗 pauses it, and leaving 红果
+// closes it.
+func TestHGPlayerPip(t *testing.T) {
+	t.Parallel()
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}}}, nil
+		},
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgOpenPlayer(hg.Series{ID: "s1", Title: "闪婚总裁", EpisodeCount: 2}, []hg.Episode{{ID: "e1", Index: 1}, {ID: "e2", Index: 2}}, 1)
+	tt.Frame()
+	waitUntil(t, a, tt, "episode playing", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	if err := tt.Click("小窗"); err != nil {
+		t.Fatalf("no 小窗 on 红果's bar: %v", err)
+	}
+	tt.Frame()
+	if !a.pipOn || !tt.HasText("小窗播放中") {
+		t.Fatalf("小窗 on: %v, main window %q", a.pipOn, tt.Texts())
+	}
+	pip := ui.NewTester(a.pipView, 320, 180)
+	pip.Frame()
+	if pip.HasText("在主窗口里") {
+		t.Fatalf("小窗 plays nothing: %q", pip.Texts())
+	}
+	pip.Move(160, 90) // its bar shows under the pointer
+	pip.Frame()
+	if err := pip.Click("暂停"); err != nil {
+		t.Fatal(err)
+	}
+	pip.Frame()
+	if !a.hg.player.paused || !pip.HasText("闪婚总裁 · 第2集") {
+		t.Fatalf("小窗 暂停: paused %v, %q", a.hg.player.paused, pip.Texts())
+	}
+	a.switchMode(modeDouyin)
+	if a.pipOn {
+		t.Fatal("小窗 stayed open out of 红果")
+	}
+}

@@ -312,7 +312,7 @@ func (a *app) view(c *ui.Context) {
 		c.Toast(a.toast)
 		a.toast = ""
 	}
-	if (a.isShortVideo() || a.mode == modeBili) && a.pip != nil { // 小窗 follows what this window plays
+	if (a.isShortVideo() || a.mode == modeBili || a.mode == modeHongguo) && a.pip != nil { // 小窗 follows what this window plays
 		a.pip.Invalidate()
 	}
 }
@@ -1184,16 +1184,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 					ui.Text(c, label).FontSize(15).FontWeight(600).TextColor(white)
 				})
 			} else if s.opened() && a.pipOn { // playing in 小窗: a player shows in one place at a time
-				if bmp := a.img.get(s.v.Poster); bmp != nil {
-					ui.Image(c, bmp).Fill().Fit(ui.Contain).Opacity(0.3)
-				}
-				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(14).Children(func() {
-					ui.Icon(c, iconPip).Size(44, 44).TextColor(white)
-					ui.Text(c, "小窗播放中").FontSize(15).FontWeight(600).TextColor(white)
-					if ui.Button(c.Key("pip-back"), "回到这里播放").Clicked() {
-						a.setPip(false)
-					}
-				})
+				a.inPip(c, a.img.get(s.v.Poster))
 			} else if s.v.IsAlbum() {
 				a.albumPicture(c, s, &a.mainVideo, radius)
 			} else {
@@ -1791,9 +1782,33 @@ func danmakuField(c *ui.Context, key string, text *string, box *ui.Handle, send 
 	})
 }
 
-// pipView is 小窗: the current video alone, which drags the window; under
-// the pointer a play button and a close one. Escape closes it.
+// inPip is where the main window's player was while 小窗 plays it: the
+// cover, dimmed, and a way back.
+func (a *app) inPip(c *ui.Context, cover *ui.Bitmap) {
+	if cover != nil {
+		ui.Image(c, cover).Fill().Fit(ui.Contain).Opacity(0.3)
+	}
+	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(14).Children(func() {
+		ui.Icon(c, iconPip).Size(44, 44).TextColor(white)
+		ui.Text(c, "小窗播放中").FontSize(15).FontWeight(600).TextColor(white)
+		if ui.Button(c.Key("pip-back"), "回到这里播放").Clicked() {
+			a.setPip(false)
+		}
+	})
+}
+
+// pipView is 小窗: the current video alone, or B站/红果's active player, which
+// drags the window; under the pointer a play button and a close one. Escape
+// closes it.
 func (a *app) pipView(c *ui.Context) {
+	var hp *hgPlayer
+	if a.mode == modeHongguo && a.hg != nil && a.hg.player != nil && a.hg.player.pl.vp != nil {
+		hp = a.hg.player
+	}
+	toggle := a.toggle
+	if a.mode == modeHongguo {
+		toggle = a.hgTogglePlay
+	}
 	c.OnShortcut(0, ui.KeyEscape, func() { a.setPip(false); a.redraw() })
 	for _, k := range a.bound(actPlayPause).combos {
 		c.OnShortcut(k.mods, k.key, func() {
@@ -1803,7 +1818,7 @@ func (a *app) pipView(c *ui.Context) {
 			case a.mode == modeBili && a.bili != nil && a.bili.live != nil:
 				a.biliToggleLivePlay()
 			default:
-				a.toggle()
+				toggle()
 			}
 			a.redraw()
 		})
@@ -1842,33 +1857,42 @@ func (a *app) pipView(c *ui.Context) {
 			return
 		}
 		var s *slot
-		if p := a.cur(); p.plays() && p.idx < len(p.list) {
+		if p := a.cur(); a.isShortVideo() && p.plays() && p.idx < len(p.list) {
 			s = p.list[p.idx]
 		}
-		if s == nil || !s.opened() {
+		paused, title := a.paused, ""
+		switch {
+		case hp != nil:
+			a.pipVideo.video(c, hp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			paused, title = hp.paused, hp.series.Title
+			if _, ok := hp.currentEpisode(); ok {
+				title += fmt.Sprintf(" · 第%d集", hp.episodeNumber(hp.epIdx))
+			}
+		case s == nil || !s.opened():
 			box.Center().Children(func() {
-				ui.Text(c, "在主窗口里选一个视频播放").FontSize(13).TextColor(vid.muted)
+				ui.Text(c, onOff(a.mode == modeHongguo, "在主窗口里选一部剧播放", "在主窗口里选一个视频播放")).FontSize(13).TextColor(vid.muted)
 			})
 			return
-		}
-		if s.albumOpen() { // the picture shown, moving on here too: the main window may draw nothing meanwhile
+		case s.albumOpen(): // the picture shown, moving on here too: the main window may draw nothing meanwhile
 			if wait := a.tickAlbum(s, a.clockNow()); wait > 0 {
 				c.After(wait)
 			}
 			a.syncClip()
 			a.albumPicture(c, s, &a.pipVideo, 0)
-		} else {
+			title = "@" + s.v.Author
+		default:
 			a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
 			a.switchStream(s)
+			title = "@" + s.v.Author
 		}
-		if box.Hovered() || a.paused {
+		if box.Hovered() || paused {
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Height(40).PaddingX(8).Gap(4).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
-				if iconButton(c.Key("pip-toggle"), onOff(a.paused, iconPlay, iconPause), 16, white, onOff(a.paused, "播放", "暂停")).Clicked() {
-					a.toggle()
+				if iconButton(c.Key("pip-toggle"), onOff(paused, iconPlay, iconPause), 16, white, onOff(paused, "播放", "暂停")).Clicked() {
+					toggle()
 					a.redraw()
 				}
-				ui.Text(c, "@"+s.v.Author).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				ui.Text(c, title).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				if iconButton(c.Key("pip-close"), iconClose, 15, white, "关闭小窗").Clicked() {
 					a.setPip(false)
 					a.redraw()
