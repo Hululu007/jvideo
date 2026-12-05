@@ -2670,7 +2670,7 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 			if share.Clicked() {
 				a.shareOpen, a.shareQuery = !a.shareOpen, ""
 				if a.shareOpen {
-					a.loadShareFriends()
+					a.openShare(s.v)
 				}
 			}
 			a.sharePanel(c, share, s)

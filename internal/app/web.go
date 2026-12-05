@@ -316,11 +316,20 @@ func (w *web) evalFullPageNow(ctx context.Context, js string) ([]byte, error) {
 func (w *web) Load(ctx context.Context, url string, layout bool) error {
 	defer w.use()()
 	var err error
+	var there bool
 	w.a.call(func() {
 		w.layout = layout
-		err = w.open(url)
+		// There already, as a video's page is once its share panel opened or
+		// after one friend it went to (#134): Eval waits for it, not a reload.
+		if url != "" && w.v != nil && !w.signOnly {
+			at, _, _ := strings.Cut(w.v.Page().URL(), "?") // the page may add a query of its own
+			there = at == url
+		}
+		if !there {
+			err = w.open(url)
+		}
 	})
-	if err != nil || url == "" {
+	if err != nil || url == "" || there {
 		return err
 	}
 	time.Sleep(500 * time.Millisecond) // past the page before, still complete

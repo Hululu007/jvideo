@@ -633,6 +633,20 @@ func (c *Client) ShareFriends() ([]Sharee, error) {
 	return slices.Concat(out, byStatus[2], byStatus[1], byStatus[0]), nil
 }
 
+// PrepareShare loads v's page, where ShareTo shares it from, as its share
+// panel opens: by the time a friend is picked the page is there, as on the
+// web, rather than loaded then (#134).
+func (c *Client) PrepareShare(v Video) error {
+	writeGate.lock(true)
+	defer writeGate.unlock()
+	if c.web == nil {
+		return errNoWeb
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	return c.web.Load(ctx, v.PageURL(), false)
+}
+
 // ShareTo sends the video with the given ID to one of ShareFriends in a
 // direct message, as the web page's share panel does. With dry it goes as
 // far as the message leaving and stops it there, which tests the way
@@ -743,19 +757,20 @@ if (!window.__mdHooked) {
   };
 }
 window.__mdDecode = decode;
-let icon;
-for (let i = 0; i < 40 && !icon; i++) { await sleep(500); icon = document.querySelector('[data-e2e="video-share-icon-container"]'); }
+// Looked for at once and then every 100 ms: the page is often up already (#134).
+let icon = document.querySelector('[data-e2e="video-share-icon-container"]');
+for (let i = 0; i < 200 && !icon; i++) { await sleep(100); icon = document.querySelector('[data-e2e="video-share-icon-container"]'); }
 if (!icon) return { reply: "视频页没载入分享按钮" };
 document.querySelectorAll("video").forEach(v => { v.muted = true; v.pause(); });
 const hover = (e) => { for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) e.dispatchEvent(new MouseEvent(t, { bubbles: t !== "mouseenter" && t !== "pointerenter", cancelable: true, view: window })); };
 hover(icon);
 let btn = "", stuck = 0, seen = false;
-for (let i = 0; i < 40 && !(btn instanceof Element); i++) {
-  await sleep(500);
+for (let i = 0; i < 200 && !(btn instanceof Element); i++) {
+  if (i > 0) await sleep(100);
   btn = rowButton();
   seen = seen || btn !== "no panel";
-  if (btn === "no panel") i == 3 ? icon.click() : hover(icon); // open it, or again where it closed
-  if (btn === "not listed" && !scrollOn() && ++stuck > 3) break; // the list's end, once no more rows come
+  if (btn === "no panel" && i % 5 == 4) i == 19 ? icon.click() : hover(icon); // open it, or again where it closed
+  if (btn === "not listed" && i % 5 == 4 && !scrollOn() && ++stuck > 3) break; // the list's end, once no more rows come
 }
 if (!(btn instanceof Element)) return { reply: !seen ? "分享面板没打开" : "抖音的分享面板里没有「" + name + "」" };
 btn.click();
