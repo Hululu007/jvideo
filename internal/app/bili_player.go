@@ -1723,6 +1723,23 @@ func (a *app) biliWatchToolbarAndDesc(c *ui.Context, bp *biliPlayer, winH float3
 				bp.drawerOpen = true
 			}
 		})
+		// The tags close the foot, as on bilibili.com: each searches for itself
+		// over the video, as a search word in a comment does.
+		if len(bp.detail.Tags) > 0 {
+			ui.Row(c.Key("bili-watch-tags")).Wrap().Gap(8).Children(func() {
+				for _, tag := range bp.detail.Tags {
+					pill := ui.ButtonBase(c.Key("bili-tag:" + tag)).Height(24).PaddingX(10).Radius(12).Center().
+						FocusRing(false).Label("标签 " + tag)
+					hov := pill.Hovered()
+					pill.Background(onOff(hov, pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
+						ui.Text(c, tag).FontSize(12).TextColor(onOff(hov, pal.accent, pal.muted)).SingleLine().MaxWidth(240)
+					})
+					if pill.Clicked() {
+						a.biliSearchWord(tag)
+					}
+				}
+			})
+		}
 	})
 }
 

@@ -2071,6 +2071,32 @@ func TestBiliCommentSearchWordAndBVID(t *testing.T) {
 	waitUntil(t, a, tt, "BV link plays it", func() bool { bp := a.bili.player; return bp != nil && bp.video.BVID == "BV1Lk0000009" })
 }
 
+// A video's tags show under it; clicking one searches for it over the
+// video, which stays to come back to.
+func TestBiliVideoTagSearches(t *testing.T) {
+	t.Parallel()
+	svc := &stubBiliService{}
+	a, tt := newBiliPlayingApp(t, svc)
+	svc.detailFn = func(_ context.Context, bvid string) (bili.VideoDetail, error) {
+		v := bili.Video{AID: 300, BVID: bvid, CID: 3001, Title: "评论区测试片", Duration: time.Minute}
+		return bili.VideoDetail{Video: v, Pages: []bili.Page{{CID: 3001, Index: 1, Duration: time.Minute}}, Tags: []string{"原神", "游戏攻略"}}, nil
+	}
+	a.biliLoadDetail(a.bili.player)
+	waitUntil(t, a, tt, "tags shown", func() bool { return tt.HasText("游戏攻略") })
+
+	if err := tt.Click("标签 游戏攻略"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	b := a.bili
+	if top := b.top(); top == nil || top.kind != biliPageSearch || top.query != "游戏攻略" {
+		t.Fatalf("tag opened %+v", top)
+	}
+	if len(b.stack) < 2 || b.stack[len(b.stack)-2].kind != biliPagePlayer {
+		t.Fatal("the video was closed for the tag search")
+	}
+}
+
 func TestBiliDrawerShowsUploaderFansForGuest(t *testing.T) {
 	up := bili.Author{MID: 9, Name: "讲师甲"}
 	svc := &stubBiliService{
