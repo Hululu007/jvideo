@@ -90,6 +90,7 @@ func (a *app) accountCard(c *ui.Context, anchor ui.Element) {
 	hover = hover && !a.accountMute
 	if hover {
 		a.refreshMe() // its counts as they are now, at most once in accountCooldown
+		a.warmLikes()
 	}
 
 	// Leaving it is not closing it at once: a pointer on its way somewhere
@@ -340,8 +341,22 @@ func (a *app) relationsFoot(c *ui.Context, l *relationList) {
 	})
 }
 
+// warmLikes asks for 我的喜欢's first page as the account card opens, so its
+// three covers are there before 主页-喜欢 has been entered. It asks only for a
+// page that has nothing yet, nothing in flight and no error: a failed fetch
+// would otherwise be retried every frame the card is open.
+func (a *app) warmLikes() {
+	p := a.mine["喜欢"]
+	if p == nil || p.next == nil || len(p.list) > 0 || p.fetching || p.done || p.msg != "" {
+		return
+	}
+	a.more(p)
+}
+
 // accountLikeBlock is 我的喜欢 in the card: its first covers, a press away
-// from the list itself.
+// from the list itself. The covers come from the page's first fetch, which
+// accountCard asks for as the card opens (warmLikes), not only once 主页-喜欢
+// has been entered.
 func (a *app) accountLikeBlock(c *ui.Context, p *page) {
 	b := ui.ButtonBase(c.Key("acc:喜欢")).Column().Gap(8).Padding(8).Radius(10).
 		AlignItems(ui.Stretch).FocusRing(false).Label("我的喜欢").Cursor(ui.CursorPointer)
