@@ -17,6 +17,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/aisub"
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/media"
@@ -126,6 +127,7 @@ type hgPlayer struct {
 	qualityOpen    bool
 	speedOpen      bool
 	volumeOpen     bool
+	subtitleOpen   bool
 	dmSettingsOpen bool
 
 	// 75% next-episode pre-resolve & stream pre-warm cache (never populated from browse grids).
@@ -1699,7 +1701,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		pinned := hp.paused || hp.dragging || hp.loading || hp.listLoading ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
-			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay
+			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay
 		epKey := hp.epKey(hp.epIdx)
 		wantControls, hideIn := hp.hud.want(epKey, now, px, py, over, pinned)
 		if hideIn > 0 {
@@ -1755,6 +1757,8 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 
 		a.hgStageStatusOverlay(c, hp)
 		a.stageIndicator(c)
+		subBottom := onOff(wantControls, float32(76), 28)
+		a.syncAndDrawAISubtitle(c, "hg", hp.aiSubSource(), at, hp.paused, false, subBottom, bounds.H)
 
 		// 网页全屏 draws no top bar: the stage's top edge moves the window.
 		if a.theater && !a.fullScreen() {
@@ -1977,7 +1981,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 			}
 			if show[hgBarDanmakuSet] {
 				a.danmakuSettingsButton(c, "hg-dm-set", &hp.dmSettingsOpen, func() {
-					hp.qualityOpen, hp.speedOpen, hp.volumeOpen = false, false, false
+					hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.subtitleOpen = false, false, false, false
 				})
 			}
 			if show[hgBarInput] {
@@ -1988,6 +1992,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 
 			if show[hgBarClear] && toggleChip(c.Key("hg-clear"), "清屏", a.clear).Clicked() {
 				a.clear = !a.clear
+			}
+			if show[hgBarSubtitle] {
+				a.hgSubtitleMenu(c, hp)
 			}
 			if show[hgBarQuality] {
 				a.hgQualityMenu(c, hp)
@@ -2040,6 +2047,7 @@ const (
 	hgBarDanmaku
 	hgBarSpeed
 	hgBarQuality
+	hgBarSubtitle
 	hgBarDanmakuSet
 	hgBarClear
 	hgBarInput
@@ -2049,7 +2057,7 @@ const (
 // hgBarWidth is how much of the bar each takes with the gap before it, as
 // laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
 // 弹幕 input as Douyin's barInput).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 49, 36, 49, 76, 34, 73, 270}
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 49, 36, 49, 76, 49, 34, 73, 270}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.
@@ -2154,6 +2162,50 @@ func (a *app) hgProgress(c *ui.Context, hp *hgPlayer, at, dur time.Duration) {
 	}
 }
 
+func (hp *hgPlayer) aiSubKey() string {
+	if hp == nil || hp.series.ID == "" {
+		return ""
+	}
+	return "hg:" + hp.epKey(hp.epIdx)
+}
+
+func (hp *hgPlayer) aiSubSource() aisub.StreamSource {
+	if hp == nil || hp.series.ID == "" {
+		return aisub.StreamSource{}
+	}
+	rawURL := hp.pb.AudioURL
+	if rawURL == "" && len(hp.pb.Streams) > 0 {
+		rawURL = hp.pb.Streams[0].URL
+	}
+	return aisub.StreamSource{
+		Key:      hp.aiSubKey(),
+		URL:      rawURL,
+		Duration: hp.duration(),
+		Media:    hp.pl.live,
+	}
+}
+
+func (a *app) hgSubtitleMenu(c *ui.Context, hp *hgPlayer) {
+	label := onOff(a.aiSub.on, "AI 字幕", "字幕")
+	b := chip(c.Key("hg-subtitle"), label, a.aiSub.on)
+	b.Label("字幕：" + label)
+	if b.Clicked() {
+		hp.subtitleOpen = !hp.subtitleOpen
+		if hp.subtitleOpen {
+			hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
+		}
+	}
+	key := hp.aiSubKey()
+	barMenu(c, "hg-subtitle-menu", b, &hp.subtitleOpen, 184, func() {
+		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
+			hp.subtitleOpen = false
+			a.setAISubEnabled(false, key)
+		}
+		a.aiSubMenuItems(c, "hg-sub", key, func() { hp.subtitleOpen = false }, nil)
+		a.subtitleSizeRow(c, "hg-sub-size")
+	})
+}
+
 func (a *app) hgQualityMenu(c *ui.Context, hp *hgPlayer) {
 	cur := hp.quality
 	if cur == "" {
@@ -2179,7 +2231,7 @@ func (a *app) hgQualityMenu(c *ui.Context, hp *hgPlayer) {
 	if b.Clicked() {
 		hp.qualityOpen = !hp.qualityOpen
 		if hp.qualityOpen {
-			hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false
+			hp.speedOpen, hp.volumeOpen, hp.subtitleOpen, hp.dmSettingsOpen = false, false, false, false
 		}
 	}
 	barMenu(c, "hg-quality-menu", b, &hp.qualityOpen, 96, func() {
@@ -2202,7 +2254,7 @@ func (a *app) hgSpeedMenu(c *ui.Context, hp *hgPlayer) {
 	if b.Clicked() {
 		hp.speedOpen = !hp.speedOpen
 		if hp.speedOpen {
-			hp.qualityOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false
+			hp.qualityOpen, hp.volumeOpen, hp.subtitleOpen, hp.dmSettingsOpen = false, false, false, false
 		}
 	}
 	barMenu(c, "hg-speed-menu", b, &hp.speedOpen, 84, func() {
@@ -2237,7 +2289,7 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 	if b.Clicked() {
 		hp.volumeOpen = !hp.volumeOpen
 		if hp.volumeOpen {
-			hp.qualityOpen, hp.speedOpen, hp.dmSettingsOpen = false, false, false
+			hp.qualityOpen, hp.speedOpen, hp.subtitleOpen, hp.dmSettingsOpen = false, false, false, false
 		}
 	}
 	barMenu(c, "hg-volume-menu", b, &hp.volumeOpen, 48, func() {

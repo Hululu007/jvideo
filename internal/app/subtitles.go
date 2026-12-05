@@ -1,6 +1,11 @@
 package app
 
-import "github.com/egoist/mygo/ui"
+import (
+	"github.com/egoist/mygo/ui"
+
+	"douyin/internal/aisub"
+	"douyin/internal/media"
+)
 
 // subSizes are 字幕大小's choices, each scaling the size the stage gives
 // subtitles; every player's take it.
@@ -43,5 +48,67 @@ func (a *app) subtitleSizeRow(c *ui.Context, key string) {
 				a.subSize = s.scale
 			}
 		}
+	})
+}
+
+func (a *app) slotAISubKey(s *slot) string {
+	if s == nil || s.v.ID == "" {
+		return ""
+	}
+	return "dy:" + s.v.ID
+}
+
+func (a *app) slotAISubSource(s *slot) aisub.StreamSource {
+	if s == nil || s.v.ID == "" {
+		return aisub.StreamSource{}
+	}
+	rawURL := s.v.PlayURL
+	var opts media.StreamOptions
+	if a.aiSub.on || a.aiSub.autoEnable && a.aiSub.cfg.Ready() {
+		if s.v.Live != nil {
+			opts = a.liveOptions()
+		} else {
+			opts = a.videoOptions(s.v)
+		}
+	}
+	if s.v.Live != nil {
+		if cands := liveCandidates(s.v, a.liveQuality, media.PreferH264); len(cands) > 0 {
+			idx := min(max(s.stream, 0), len(cands)-1)
+			rawURL = cands[idx]
+		}
+	}
+	return aisub.StreamSource{
+		Key:      a.slotAISubKey(s),
+		URL:      rawURL,
+		Headers:  opts.Headers,
+		Client:   opts.Client,
+		Live:     s.v.Live != nil,
+		Duration: s.v.Duration,
+		Media:    s.live,
+	}
+}
+
+// subtitleMenu renders the Douyin player-bar AI real-time subtitle controls.
+func (a *app) subtitleMenu(c *ui.Context, s *slot) {
+	if s == nil || s.v.IsAlbum() {
+		return
+	}
+	label := onOff(a.aiSub.on, "AI 字幕", "字幕")
+	b := chip(c.Key("subtitle"), label, a.aiSub.on)
+	b.Label("字幕：" + label)
+	if b.Clicked() {
+		a.subtitleOpen = !a.subtitleOpen
+		if a.subtitleOpen {
+			a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false
+		}
+	}
+	key := a.slotAISubKey(s)
+	barMenu(c, "subtitle-menu", b, &a.subtitleOpen, 184, func() {
+		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
+			a.subtitleOpen = false
+			a.setAISubEnabled(false, key)
+		}
+		a.aiSubMenuItems(c, "dy-sub", key, func() { a.subtitleOpen = false }, nil)
+		a.subtitleSizeRow(c, "subtitle-size")
 	})
 }

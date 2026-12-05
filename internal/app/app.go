@@ -507,6 +507,8 @@ type app struct {
 	hgQuality     string // "" or 智能 for Hongguo's pick
 
 	subSize              float32 // 字幕大小, a scale of subSizes; 0 for 标准
+	subtitleOpen         bool
+	aiSub                aiSubState
 	hgDirect             bool
 	hgSignerURL          string
 	hgSignerToken        string
@@ -3608,6 +3610,7 @@ func Run() error {
 					a.release(s)
 				}
 			}
+			a.closeAISubSession()
 			a.setPip(false)
 		})
 		a.win.OnLeaveFullScreen(func() {

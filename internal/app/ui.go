@@ -1150,7 +1150,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
 		autoHide := a.autoHideHUD || a.clear
 		pinned := !autoHide || a.paused || a.dragging || a.listen || a.pipOn ||
-			a.qualityOpen || a.speedOpen || a.volumeOpen || a.dmSettingsOpen || a.moreOpen || a.shareOpen ||
+			a.qualityOpen || a.speedOpen || a.volumeOpen || a.subtitleOpen || a.dmSettingsOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open ||
 			c.Focused(a.dmBox) || overBar || overOverlay
 		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned)
@@ -1240,6 +1240,17 @@ func (a *app) stage(c *ui.Context, p *page) {
 				}
 				a.loadDanmaku(s, at)
 			}
+		}
+		if !s.v.IsAlbum() {
+			subAt := at
+			if s.vp == nil {
+				subAt = s.at()
+			}
+			subBottom := float32(130)
+			if !wantControls {
+				subBottom = 72
+			}
+			a.syncAndDrawAISubtitle(c, "dy", a.slotAISubSource(s), subAt, a.paused, false, subBottom, bounds.H)
 		}
 		if !a.clear && !s.v.IsAlbum() && (s.v.Live == nil || !a.paused) {
 			isLive := s.v.Live != nil && a.liveChat != nil
@@ -1622,6 +1633,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 			if show[barQuality] && (!live || len(s.v.Qualities) > 0) {
 				a.qualityMenu(c, s)
 			}
+			a.subtitleMenu(c, s)
 			if !live && show[barSpeed] {
 				a.speedMenu(c)
 			}
