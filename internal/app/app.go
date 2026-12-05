@@ -514,9 +514,10 @@ type app struct {
 	biliAutoNextOff bool   // false (default): auto-advance Bilibili parts / PGC episodes
 	biliQuality     int    // 0 for auto, or Bilibili QN (120, 116, 112, 80, 64, 32, 16)
 
-	hgStartPage   string // "", "rank", "filter", "new", "track"
-	hgAutoNextOff bool   // false (default): auto-advance Hongguo episodes
-	hgQuality     string // "" or 智能 for Hongguo's pick
+	hgStartPage     string // "", "rank", "filter", "new", "track"
+	hgAutoNextOff   bool   // false (default): auto-advance Hongguo episodes
+	hgNextSeasonOff bool   // a season's last episode ends there, not on the next season's first (#189)
+	hgQuality       string // "" or 智能 for Hongguo's pick
 
 	subSize              float32 // 字幕大小, a scale of subSizes; 0 for 标准
 	subtitleOpen         bool

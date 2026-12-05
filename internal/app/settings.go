@@ -56,6 +56,7 @@ type settings struct {
 	EnabledModes     []string `json:"enabledModes,omitempty"`
 	HGStartPage      string   `json:"hgStartPage,omitempty"`      // Hongguo: "" (发现), "rank", "filter", "new", "track"
 	HGAutoNext       *bool  `json:"hgAutoNext,omitempty"`       // nil or true: auto-advance Hongguo episodes
+	HGNextSeason     *bool  `json:"hgNextSeason,omitempty"`     // nil or true: a season's last episode goes on to the next season's first (#189)
 	HGQuality        string `json:"hgQuality,omitempty"`        // "" or 智能 for Hongguo's pick
 	BiliStartPage    string `json:"biliStartPage,omitempty"`    // Bilibili: "" (首页), "dynamic", "popular", "rank", "pgc", "live", "mine"
 	BiliAutoPip      *bool  `json:"biliAutoPip,omitempty"`      // nil or true: auto-open 小窗 when leaving a playing Bilibili video/live
@@ -145,6 +146,7 @@ func (s settings) equal(other settings) bool {
 		slices.Equal(normalizeModeStrings(s.EnabledModes), normalizeModeStrings(other.EnabledModes)) &&
 		s.HGStartPage == other.HGStartPage &&
 		eqBoolPtr(s.HGAutoNext, other.HGAutoNext, true) &&
+		eqBoolPtr(s.HGNextSeason, other.HGNextSeason, true) &&
 		s.HGQuality == other.HGQuality &&
 		s.BiliStartPage == other.BiliStartPage &&
 		eqBoolPtr(s.BiliAutoPip, other.BiliAutoPip, true) &&
@@ -229,6 +231,7 @@ func (a *app) loadSettings(file string) {
 	}
 	a.hgStartPage = parseHGStartPage(s.HGStartPage)
 	a.hgAutoNextOff = s.HGAutoNext != nil && !*s.HGAutoNext
+	a.hgNextSeasonOff = s.HGNextSeason != nil && !*s.HGNextSeason
 	a.hgQuality = parseHGQuality(s.HGQuality)
 	a.biliStartPage = parseBiliStartPage(s.BiliStartPage)
 	a.biliAutoPipOff = s.BiliAutoPip != nil && !*s.BiliAutoPip
@@ -329,6 +332,7 @@ func (a *app) current() settings {
 		EnabledModes:     enabledModeStrings(a.enabledModes),
 		HGStartPage:      a.hgStartPage,
 		HGAutoNext:       boolFalse(a.hgAutoNextOff),
+		HGNextSeason:     boolFalse(a.hgNextSeasonOff),
 		HGQuality:        a.hgQuality,
 		BiliStartPage:    a.biliStartPage,
 		BiliAutoPip:      boolFalse(a.biliAutoPipOff),
@@ -1454,6 +1458,12 @@ func (a *app) settingsBody(c *ui.Context) {
 			row("自动连播下一集", "播完当前剧集后自动切换到下一集", func() {
 				if ui.Switch(c.Key("hgAutoNext"), &hgAutoNext).Label("红果自动连播开关").Changed() {
 					a.hgAutoNextOff = !hgAutoNext
+				}
+			})
+			hgNextSeason := !a.hgNextSeasonOff
+			row("自动连播下一季", "多季短剧播完一季的最后一集，接着播下一季第 1 集", func() {
+				if ui.Switch(c.Key("hgNextSeason"), &hgNextSeason).Label("自动连播下一季开关").Changed() {
+					a.hgNextSeasonOff = !hgNextSeason
 				}
 			})
 			row("清晰度", "智能：按网速自动选择", func() {

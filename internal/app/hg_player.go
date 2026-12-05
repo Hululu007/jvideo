@@ -95,6 +95,7 @@ type hgPlayer struct {
 	listLoaded  bool
 	listErr     hg.ErrorInfo
 	listGen     int
+	fromStart   bool // the list, once loaded, plays from its first episode, not where history left off
 
 	pb            hg.Playback
 	quality       string
@@ -681,11 +682,12 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 				return
 			}
 			idx := 0
-			if h.hist != nil {
+			if h.hist != nil && !hp.fromStart {
 				if entry, ok := hgMergedProgress(h, id); ok {
 					idx = hgResumeEpisodeIndex(eps, entry)
 				}
 			}
+			hp.fromStart = false
 			a.hgPlayEpisode(idx)
 		})
 	}()
@@ -834,7 +836,9 @@ func (a *app) hgSetQuality(q string) {
 	a.hgLoadEpisodeStream(hp, ep, cachedPB, nil, "", pos, hgPlaybackStart{})
 }
 
-func (a *app) hgPlayerSwitchSeason(sn hg.Season) {
+// hgPlayerSwitchSeason plays season sn in the player: the episode history
+// left off at, or with fromStart its first, as the season before ending does.
+func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool) {
 	h := a.hg
 	if h == nil || h.player == nil || sn.SeriesID == "" || sn.SeriesID == h.player.series.ID {
 		return
@@ -862,6 +866,7 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season) {
 	hp.episodes = nil
 	hp.listLoaded = false
 	hp.listErr = hg.ErrorInfo{}
+	hp.fromStart = fromStart
 	hp.epIdx = 0
 	hp.epGroup = 0
 	hp.pb = hg.Playback{}
@@ -883,6 +888,22 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season) {
 		top.epIdx = 0
 	}
 	a.hgFetchPlayerEpisodes(hp)
+}
+
+// hgNextSeason is the season after the one playing (seriesID) in the
+// player's list, which the SDK orders by season number, and its index there;
+// false at the last season, or when the one playing is not in the list.
+func hgNextSeason(seasons []hg.Season, seriesID string) (hg.Season, int, bool) {
+	i := slices.IndexFunc(seasons, func(s hg.Season) bool { return s.SeriesID == seriesID })
+	if i < 0 {
+		return hg.Season{}, 0, false
+	}
+	for j := i + 1; j < len(seasons); j++ {
+		if s := seasons[j]; s.SeriesID != "" && s.SeriesID != seriesID {
+			return s, j, true
+		}
+	}
+	return hg.Season{}, 0, false
 }
 
 func (a *app) openHGStreamDefault(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error) {
@@ -1460,10 +1481,27 @@ func (a *app) hgTick(hp *hgPlayer, at, dur time.Duration) {
 					a.hgRecordWatch(hp.series, ep, donePos, dur)
 				}
 			}
+			done := "全剧播放完毕"
+			if hp.epIdx+1 >= len(hp.episodes) {
+				if next, n, ok := hgNextSeason(hp.seasons, hp.series.ID); ok && !a.hgAutoNextOff && !a.hgNextSeasonOff {
+					label := hgSeasonBaseLabel(next, n)
+					if !next.IsUpcoming() {
+						id := hp.series.ID
+						a.post(func() {
+							if a.hg == h && h.player == hp && hp.series.ID == id {
+								a.hgPlayerSwitchSeason(next, true)
+								a.toast = "已自动连播下一季：" + label
+							}
+						})
+						return
+					}
+					done = "本季播放完毕，" + label + "暂未上线"
+				}
+			}
 			hp.paused = true
 			hp.pauseMedia()
 			if hp.epIdx+1 >= len(hp.episodes) {
-				a.toast = "全剧播放完毕"
+				a.toast = done
 			}
 		}
 		return
@@ -2469,7 +2507,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 					label := a.hgSeasonLabel(sn, i)
 					on := sn.SeriesID == hp.series.ID
 					if a.hgSeasonPill(c, fmt.Sprintf("pseason:%s:%d", sn.SeriesID, i), label, on, sn.IsUpcoming()) {
-						a.hgPlayerSwitchSeason(sn)
+						a.hgPlayerSwitchSeason(sn, false)
 					}
 				}
 			})
