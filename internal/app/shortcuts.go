@@ -95,20 +95,20 @@ var keyActions = [actCount]keyAction{
 		}
 	}},
 	actComments: {"comments", scopeDouyin, "打开/关闭评论", key1(ui.KeyX), func(a *app, s *slot) {
-		switch {
-		case s.v.Live != nil:
-		case a.sheet != nil:
-			a.sheet = nil
-		default:
-			a.comments(s)
-		}
+		a.toggleVideoSheet(s, sheetTabComments)
 	}},
 	actCollect: {"collect", scopeDouyin, "收藏", key1(ui.KeyC), func(a *app, s *slot) {
 		if s.v.Live == nil && !s.saving {
 			a.collect(s)
 		}
 	}},
-	actAuthor: {"author", scopeDouyin, "进入作者主页", key1(ui.KeyF), func(a *app, s *slot) { a.openAuthor(a.cur(), s.v.Author, s.v.AuthorID) }},
+	actAuthor: {"author", scopeDouyin, "打开/关闭 TA的作品", key1(ui.KeyF), func(a *app, s *slot) {
+		if s.v.Live != nil {
+			a.openAuthor(a.cur(), s.v.Author, s.v.AuthorID)
+			return
+		}
+		a.toggleVideoSheet(s, sheetTabAuthor)
+	}},
 	actFollow: {"follow", scopeDouyin, "关注/取消关注", key1(ui.KeyG), func(a *app, s *slot) {
 		a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
 	}},

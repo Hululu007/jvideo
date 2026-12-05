@@ -197,7 +197,10 @@ func (a *app) view(c *ui.Context) {
 				a.stage(c, p)
 				if a.sheet != nil {
 					w, _ := c.Size()
-					a.theaterSide(c, "theater-comments", sideW(w), func() { a.commentPanel(c, a.sheet) })
+					panel := a.theaterSide(c, "theater-comments", sideW(w), func() { a.commentPanel(c, a.sheet) })
+					if a.mode == modeDouyin {
+						panel.Transition(videoSheetMotion)
+					}
 				}
 			})
 			return
@@ -965,6 +968,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 	}
 	radius := onOff(a.portrait && a.sheet == nil, float32(0), 12)
 	box := ui.Box(c.Key("stage")).Grow(1).Radius(radius).Clip().Background(ui.RGB(0, 0, 0))
+	if a.mode == modeDouyin {
+		box.Transition(ui.ElementTransition{Width: true, Duration: videoSheetMotion.Duration, Ease: smoothstep})
+	}
 	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativePlayer(p.list[p.idx].vp) || nativePlayer(a.clipPlayer(p.list[p.idx]))) {
 		box.Background(ui.Color{})
 	}
@@ -1766,7 +1772,7 @@ const (
 // theaterSide is a panel w wide in 网页全屏, the comments or the episodes: beside
 // the video where the window leaves it theaterVideoW, else over it at the
 // right, as a phone's sheet, the window as narrow as the user made it.
-func (a *app) theaterSide(c *ui.Context, key string, w float32, panel func()) {
+func (a *app) theaterSide(c *ui.Context, key string, w float32, panel func()) ui.Element {
 	// Inset 16 all round: apart from the video beside it as from the window's
 	// edges. Where the window's own buttons sit over its top (Windows' on the
 	// right, or macOS's when the window leaves no room left of it), it starts
@@ -1781,7 +1787,7 @@ func (a *app) theaterSide(c *ui.Context, key string, w float32, panel func()) {
 	if !panelBeside(winW, w) {
 		box.Absolute().Top(0).Right(0).Bottom(0).ZIndex(40)
 	}
-	box.Children(panel)
+	return box.Children(panel)
 }
 
 // theaterVideoW is the least the video keeps beside a panel in 网页全屏: room
@@ -2397,7 +2403,7 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 		canFollow := s.v.AuthorID != "" && s.v.AuthorID != a.me.ID
 		ui.Box(c.Key("author-wrap")).Size(avatarSize, avatarSize+onOff(canFollow, badgeSize/2, float32(0))).Margin(0, 0, 2, 0).Children(func() {
 			// The avatar opens TA的作品 beside the video (#29); the name
-			// under it and F open the author's page.
+			// opens the author's page.
 			works := s.v.Live == nil && a.tabShows(sheetTabAuthor, s.v)
 			ab := ui.ButtonBase(c.Key("avatar")).Absolute().Top(0).Left(0).FocusRing(false).Label(onOff(works, "TA的作品", "作者主页")).
 				Radius(999).Border(2, white)
@@ -2406,13 +2412,8 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 				switch {
 				case !works:
 					a.openAuthor(p, s.v.Author, s.v.AuthorID)
-				case a.sheet == nil:
-					a.comments(s)
-					a.showSheetTab(a.sheet, sheetTabAuthor)
-				case a.sheet.tab == sheetTabAuthor:
-					a.sheet = nil
 				default:
-					a.pickSheetTab(a.sheet, sheetTabAuthor)
+					a.toggleVideoSheet(s, sheetTabAuthor)
 				}
 			}
 			if canFollow {
@@ -2466,14 +2467,7 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 				a.like(s)
 			}
 			if action("comments", iconComment, "评论", count(s.v.Comments), white).Clicked() {
-				switch {
-				case a.sheet == nil:
-					a.comments(s)
-				case a.sheet.tab == sheetTabComments:
-					a.sheet = nil
-				default:
-					a.pickSheetTab(a.sheet, sheetTabComments)
-				}
+				a.toggleVideoSheet(s, sheetTabComments)
 			}
 			if b := action("collects", iconStar, onOff(s.v.Saved, "取消收藏", "收藏"), count(s.v.Collects), onOff(s.v.Saved, starColor, white)); s.saving {
 				b.Opacity(0.55)
@@ -2772,12 +2766,24 @@ func sideW(winW float32) float32 {
 	return 380
 }
 
+var videoSheetMotion = ui.ElementTransition{
+	Duration: 180 * time.Millisecond,
+	Ease:     smoothstep,
+	Position: true,
+	Enter:    &ui.Motion{X: 16, XPercent: 100},
+	Exit:     &ui.Motion{X: 16, XPercent: 100},
+}
+
 // commentPanel is the panel beside the video: its tabs, and under them the
 // tab on screen, which dissolves into the one pressed next rather than cuts.
 func (a *app) commentPanel(c *ui.Context, sh *sheet) {
 	winW, _ := c.Size()
 	panelW := sideW(winW)
-	ui.Column(c.Key("comments")).Width(panelW).Radius(12).Clip().Background(pal.raised).Children(func() {
+	panel := ui.Column(c.Key("comments")).Width(panelW).Radius(12).Clip().Background(pal.raised)
+	if a.mode == modeDouyin && !a.theater {
+		panel.Transition(videoSheetMotion)
+	}
+	panel.Children(func() {
 		a.sheetTabsRow(c, sh)
 		dissolve := ui.Animation{Duration: 150 * time.Millisecond, Ease: smoothstep, NonMotion: true}
 		body := ui.Column(c.Key("sheet-body")).Grow(1).MinHeight(0)
@@ -3540,7 +3546,22 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 						if it.Text != "" {
 							ui.Text(c, it.Text).FontSize(13).TextColor(pal.text).MaxLines(2)
 						}
-						ui.Text(c, ago(it.Time, time.Now())).FontSize(11).TextColor(pal.faint)
+						ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, ago(it.Time, time.Now())).FontSize(11).TextColor(pal.faint)
+							if it.VideoID == "" {
+								return
+							}
+							v := ui.ButtonBase(c.Key("video")).FocusRing(false).Label("查看视频")
+							v.Children(func() {
+								t := ui.Text(c, "查看视频").FontSize(11).TextColor(pal.muted)
+								if v.Hovered() {
+									t.Underline()
+								}
+							})
+							if v.Clicked() {
+								a.openDouyinVideo(it.VideoID)
+							}
+						})
 					})
 				})
 			}
@@ -3587,7 +3608,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 		ui.Column(c).Grow(1).MinHeight(0).Children(func() { // the list, above the note at the foot
 			listFoot(c)
 			if open != nil {
-				a.chatView(c, open)
+				a.chatView(c, d, open)
 			} else {
 				ui.Scroll(c.Key("chat-list")).Grow(1).Padding(0, 0, listFade, 0).Children(func() {
 					for i, ch := range d.chats {
@@ -3614,7 +3635,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 							})
 						})
 						if b.Clicked() {
-							d.open = i
+							a.openChat(d, i)
 						}
 					}
 					ui.Row(c).Padding(12, 16).Justify(ui.Center).Children(func() {
@@ -3635,8 +3656,10 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 }
 
 // chatView is a chat's messages as bubbles, the user's on the right in the
-// accent, the peer's on the left, Douyin's tips small in the middle.
-func (a *app) chatView(c *ui.Context, ch *dy.Chat) {
+// accent, the peer's on the left, Douyin's tips small in the middle, and a
+// shared work as its cover, a shared comment with its work's, as Douyin's
+// web page shows them; one clicked plays.
+func (a *app) chatView(c *ui.Context, d *dms, ch *dy.Chat) {
 	ui.Scroll(c.Key("chat:"+ch.ID)).Grow(1).Padding(8, 14, listFade, 14).Gap(10).Children(func() {
 		for i, m := range ch.Msgs {
 			if m.Tip {
@@ -3654,24 +3677,86 @@ func (a *app) chatView(c *ui.Context, ch *dy.Chat) {
 				if sender {
 					ui.Column(c).Gap(4).AlignItems(ui.Start).Children(func() {
 						ui.Text(c, m.Sender.Name).FontSize(11).TextColor(pal.faint).SingleLine().MaxWidth(250).Margin(0, 4)
-						a.chatMessage(c, m, bg, ink, when)
+						a.chatMessage(c, d, m, bg, ink, when)
 					})
 				} else {
-					a.chatMessage(c, m, bg, ink, when)
+					a.chatMessage(c, d, m, bg, ink, when)
 				}
 			})
 		}
 	})
 }
 
-func (a *app) chatMessage(c *ui.Context, m dy.Message, bg, ink, when ui.Color) {
+func (a *app) chatMessage(c *ui.Context, d *dms, m dy.Message, bg, ink, when ui.Color) {
 	if m.Sticker != nil {
 		a.chatSticker(c, m.Sticker, m.Text, pal.muted)
 		return
 	}
-	ui.Column(c).MaxWidth(250).Padding(8, 12).Radius(12).Background(bg).Gap(3).Children(func() {
-		a.chatText(c, m.Text, 13.5, ink).Selectable()
-		ui.Text(c, ago(m.Time, time.Now())).FontSize(10).TextColor(when)
+	s := m.Share
+	switch {
+	case s.ID == "":
+		ui.Column(c).MaxWidth(250).Padding(8, 12).Radius(12).Background(bg).Gap(3).Children(func() {
+			a.chatText(c, m.Text, 13.5, ink).Selectable()
+			ui.Text(c, ago(m.Time, time.Now())).FontSize(10).TextColor(when)
+		})
+	case s.Comment != "":
+		w := d.works[s.ID]
+		b := ui.ButtonBase(c.Key("share")).Column().AlignItems(ui.Stretch).Width(230).Padding(10, 12).Radius(12).Background(bg).Gap(6).FocusRing(false).Label(m.Text)
+		b.Children(func() {
+			if s.Commenter != "" {
+				ui.Text(c, "分享 @"+s.Commenter+" 的评论").FontSize(11.5).TextColor(when).SingleLine()
+			}
+			ui.Text(c, s.Comment).FontSize(13.5).TextColor(ink).MaxLines(4)
+			ui.Box(c).Height(1).Background(when).Margin(2, 0)
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				a.shareCover(c, b, onOff(s.Cover != "", s.Cover, w.Cover), 56, 56, 18)
+				ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, onOff(s.Album || w.IsAlbum(), "来自图文", "来自视频")).FontSize(11).TextColor(when)
+					if t := strings.TrimSpace(w.Desc); t != "" {
+						ui.Text(c, t).FontSize(12.5).TextColor(ink).MaxLines(2)
+					}
+				})
+			})
+		})
+		if b.Clicked() {
+			a.playShare(d, s)
+		}
+	default:
+		w := d.works[s.ID]
+		b := ui.ButtonBase(c.Key("share")).Size(120, 160).Radius(10).Clip().FocusRing(false).Label(m.Text)
+		b.Children(func() {
+			a.shareCover(c, b, onOff(s.Cover != "", s.Cover, w.Cover), 120, 160, 30)
+			if s.Album {
+				ui.Icon(c, iconImages).Size(16, 16).TextColor(white).Absolute().Top(7).Right(7)
+			}
+			if w.Author != "" {
+				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 7, 6, 7).Gap(5).AlignItems(ui.Center).
+					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
+					a.avatar(c, pal, w.Avatar, w.Author, 16)
+					ui.Text(c, w.Author).FontSize(11.5).FontWeight(500).TextColor(white).SingleLine().Shrink(1).MinWidth(0)
+				})
+			}
+		})
+		if b.Clicked() {
+			a.playShare(d, s)
+		}
+	}
+}
+
+// shareCover is a shared work's cover, w by h, with a play mark in the
+// middle that grows a little while b, the card, is under the pointer.
+func (a *app) shareCover(c *ui.Context, b ui.Element, url string, w, h, mark float32) {
+	ui.Box(c).Size(w, h).Radius(8).Clip().Background(ui.RGBA(0, 0, 0, 0.35)).Children(func() {
+		if bmp := a.img.getSized(url, coverEdge); bmp != nil {
+			ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+		}
+		pose := ui.Pose{}
+		if b.Hovered() {
+			pose.Scale = 1.12
+		}
+		ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() { // over the cover
+			ui.Icon(c, iconPlay).Size(mark, mark).TextColor(ui.RGBA(255, 255, 255, 0.92)).AnimatePose(pose, ui.Snappy)
+		})
 	})
 }
 
@@ -3835,6 +3920,7 @@ var (
 	iconZoomOut     = strokeIcon(`<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M8 11h6"/>`)
 	iconCopy        = strokeIcon(`<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>`)
 	iconSmile       = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M8.5 14.5c1 1.5 2.2 2.2 3.5 2.2s2.5-.7 3.5-2.2"/><circle cx="9" cy="9.5" r=".8" fill="currentColor"/><circle cx="15" cy="9.5" r=".8" fill="currentColor"/>`)
+	iconImages      = strokeIcon(`<rect x="7" y="7" width="14" height="14" rx="2"/><path d="M17 3H5a2 2 0 0 0-2 2v12"/>`)
 	iconImage       = strokeIcon(`<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5-6 6-2-2-5 5"/>`)
 	iconPlus        = strokeIcon(`<path d="M12 5v14"/><path d="M5 12h14"/>`)
 	iconChevronDown = strokeIcon(`<path d="m6 9 6 6 6-6"/>`)

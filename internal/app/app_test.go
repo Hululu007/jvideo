@@ -375,6 +375,7 @@ func TestComments(t *testing.T) {
 	open := func() {
 		a.sheet = &sheet{total: 2, done: true, items: []dy.Comment{{Author: "甲", Text: "第一条", Replies: 3}, {Author: "乙", Text: "第二条"}}}
 		tt.Frame()
+		tt.Advance(videoSheetMotion.Duration)
 		if !tt.HasText("第一条") || !tt.HasText("评论 2") || !tt.HasText("展开 3 条回复") || tt.HasText("展开 0 条回复") {
 			t.Fatalf("panel shows %q", tt.Texts())
 		}
@@ -1160,6 +1161,51 @@ func TestDMs(t *testing.T) {
 	if a.dms != nil || len(a.pages) != 1 {
 		t.Fatal("Escape on the list did not close it, or closed the page")
 	}
+}
+
+// A video shared in a chat, and the one a notification is about, open on a
+// page of their own when clicked (#68).
+func TestSharedVideosOpen(t *testing.T) {
+	const id = "7097473243912621351"
+	a := withRoots(&app{
+		pages:  []*page{stub("推荐", 1)},
+		posted: make(chan func(), 16),
+		fetchVideo: func(got string) (dy.Video, error) {
+			return dy.Video{ID: got, Author: "作者", Desc: "猫"}, nil
+		},
+	})
+	tt := newTester(a)
+	opened := func(how string) {
+		t.Helper()
+		waitFor(t, a, tt, func() bool { return len(a.pages) == 2 })
+		if p := a.cur(); len(a.pages) != 2 || len(p.list) != 1 || p.list[0].v.ID != id {
+			t.Fatalf("%s: %d pages, toast %q", how, len(a.pages), a.toast)
+		}
+		a.pages = a.pages[:1]
+	}
+	// Opening the chat reads the work, which shows its author on the card and
+	// plays at once when clicked.
+	a.dms = &dms{open: -1, chats: []dy.Chat{{ID: "a", Peer: dy.User{Name: "甲"}, Msgs: []dy.Message{{Text: "[视频] 猫", Share: dy.Share{ID: id}}}}}}
+	tt.Frame()
+	if err := tt.Click("甲"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool { return a.dms.works[id].ID == id })
+	tt.Frame()
+	if w := a.dms.works[id]; w.Author == "" || !tt.HasText(w.Author) {
+		t.Fatalf("card shows %q, work %+v", tt.Texts(), w.ID)
+	}
+	if err := tt.Click("[视频] 猫"); err != nil {
+		t.Fatal(err)
+	}
+	opened("chat")
+	a.dms = nil
+	a.notes = &notes{done: true, items: []dy.Notice{{User: dy.User{Name: "某人"}, Action: "评论了你的作品", Text: "好看", VideoID: id}}}
+	tt.Frame()
+	if err := tt.Click("查看视频"); err != nil {
+		t.Fatal(err)
+	}
+	opened("notice")
 }
 
 // A group chat lists as the group, its last message after who sent it; in
