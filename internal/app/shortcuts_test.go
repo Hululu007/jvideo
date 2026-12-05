@@ -123,6 +123,13 @@ func TestReboundPlayerKeys(t *testing.T) {
 	}
 }
 
+func TestRecommendDefaultPreservesCustomP(t *testing.T) {
+	b := resolveKeys(map[string]string{"playPause": "P"})
+	if b[actPlayPause].name != "P" || len(b[actRecommend].combos) != 0 {
+		t.Fatalf("custom P = %q, recommend = %q", b[actPlayPause].name, b[actRecommend].name)
+	}
+}
+
 // 哔哩哔哩's player seeks with 前进's keys too, and holding one plays at 2x.
 func TestReboundSeekBili(t *testing.T) {
 	a, tt := newBiliPlayingApp(t, &stubBiliService{})

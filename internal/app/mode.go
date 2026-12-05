@@ -599,8 +599,11 @@ func (a *app) hgSuspend() {
 // hgClose cleans up Hongguo resources on window close.
 func (a *app) hgClose() {
 	a.hgSuspend()
-	if a.hg != nil && a.hg.hist != nil {
-		_ = a.hg.hist.Flush()
+	if a.hg != nil {
+		a.hg.discardStack()
+		if a.hg.hist != nil {
+			_ = a.hg.hist.Flush()
+		}
 	}
 	a.hg = nil
 }
@@ -741,9 +744,10 @@ func (a *app) switchMode(next appMode) {
 	if next == a.mode || !a.isModeEnabled(next) {
 		return
 	}
+	a.closeAISubSession()
 	a.sheet, a.notes, a.dms = nil, nil, nil
 	a.sugSeq++
-	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
+	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.subtitleOpen, a.dmSettingsOpen = false, false, false, false, false, false, false
 	a.group.open = false
 	a.picViewer.open = false
 	if a.liveChat != nil {

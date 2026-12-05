@@ -55,6 +55,18 @@ func (a *app) openDouyinLink(raw string) bool {
 	return false
 }
 
+// openDouyinVideo opens a Douyin video by ID using fetchVideo (test hook) or a.c.Video.
+func (a *app) openDouyinVideo(id string) {
+	fetch := a.fetchVideo
+	if fetch == nil && a.c != nil {
+		fetch = a.c.Video
+	}
+	if fetch == nil || id == "" {
+		return
+	}
+	a.openVideoByID(id, fetch)
+}
+
 // openVideoByID opens the video id on a page of its own once fetch (Douyin's
 // or TikTok's Video) has read it: an id from a link or the history carries no
 // play address.

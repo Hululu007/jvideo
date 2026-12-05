@@ -78,6 +78,9 @@ type players struct {
 	// music plays its music, nil for a post without (album.go).
 	album bool
 	music musicPlayer
+	// shownErr is the error the screen last showed for this load, logged
+	// once (logShown).
+	shownErr string
 }
 
 // close stops and lets go of whatever of pl there is.
@@ -252,7 +255,8 @@ type app struct {
 	slide               *slide    // the step to the video shown, sliding in over the last, or nil
 	slides              int       // steps so far, each slide's own
 	swipeAt             time.Time // the last trackpad scroll of the swipe on the stage
-	sheet               *sheet    // the comments open beside the video, or nil
+	picturePress        picturePress
+	sheet               *sheet // the comments open beside the video, or nil
 	group               groupPreview
 	picViewer           picViewer
 	liveChat            *liveRoomView
@@ -260,9 +264,11 @@ type app struct {
 	searchBox ui.Handle
 	toast     string    // a message to show once
 	indicator indicator // the speed or volume a key set, in the stage's middle (#26)
-	me        dy.User   // the account logged in, once known
-	follows   []dy.User // the accounts it follows, atop 关注
-	followMsg string    // why they did not load
+	me             dy.User    // the account logged in, once known
+	follows        []dy.User  // the accounts it follows, atop 关注
+	followMsg      string     // why they did not load
+	followLive     []dy.Video // the followed accounts currently broadcasting
+	followLiveSync syncGate
 
 	dySync    accountSync    // when Douyin's account and follows were last fetched (platform.go)
 	relations relationDialog // the 关注 / 粉丝 lists, opened from the counts (chrome.go)
@@ -277,6 +283,8 @@ type app struct {
 	emojiList    []dy.Emoji               // Douyin's emojis in official order for the picker
 	emojiLoading bool                     // emoji list request in flight
 	emojiCache   map[emojiKey]emojiCached // parsed emoji spans, bounded and cleared when emoji loads
+	dmShapes     danmakuShapeCache
+	biliLinks    map[string][]bili.CommentSegment
 
 	// 图文 posts (album.go): their pictures' cache of their own, the
 	// slideshows' clock (a test puts its Tester's), and how their music
@@ -401,6 +409,8 @@ type app struct {
 
 	posted chan func() // what post runs, in a test without a window
 
+	collectFolders *collectFolderMenu
+
 	// The rail's share panel: open, its search, and how sending a video to an
 	// account went, by video and account ID: "sending", "done".
 	shareOpen    bool
@@ -415,13 +425,19 @@ type app struct {
 	friendsToShare func() ([]dy.Sharee, error)
 	sendShare      func(v dy.Video, u dy.Sharee) error
 
+	markNotInterested func(id string) error
+	setRecommended    func(id string, on bool) error
+	videoFeedback     map[string]*videoFeedbackState
+	feedbackNotice    *videoFeedbackNotice
+
 	// setLiked, setSaved, and setFollowed write to Douyin; a test puts its own.
 	// setSaved takes the item's dy.Video.AwemeType, 68 for a 图文 post.
 	setLiked    func(id string, on bool) error
 	setSaved    func(id string, awemeType int, on bool) error
-	setFollowed func(uid, secUID string, on bool) (int, error)
-	followState map[string]int  // latest follow_status by sec_uid (0, 1, 2)
-	followBusy  map[string]bool // follow/unfollow request in flight by sec_uid
+	setFollowed        func(uid, secUID string, on bool) (int, error)
+	followState        map[string]int  // latest follow_status by sec_uid (0, 1, 2)
+	followBusy         map[string]bool // follow/unfollow request in flight by sec_uid
+	followConfirmation followConfirmation
 	// likeComment likes a comment or a reply of a video, or takes it back; a test puts its own.
 	likeComment func(videoID, cid string, reply, on bool) error
 	// publishComment posts a comment or reply; a test puts its own.
@@ -431,6 +447,7 @@ type app struct {
 	// replies pages through a comment's replies; a test puts its own.
 	replies       func(videoID, commentID string) dy.Pager[dy.Comment]
 	openAuthorFn  func(p *page, name, id string) // test override for openAuthor
+	fetchVideo    func(id string) (dy.Video, error)
 	fetchLiveRoom func(ctx context.Context, webRID string) (dy.Video, error)
 	openLive      func(ctx context.Context, url string, native bool) (players, error)
 	// keepAwake keeps the computer, and with display the display, from
@@ -490,6 +507,8 @@ type app struct {
 	hgQuality     string // "" or 智能 for Hongguo's pick
 
 	subSize              float32 // 字幕大小, a scale of subSizes; 0 for 标准
+	subtitleOpen         bool
+	aiSub                aiSubState
 	hgDirect             bool
 	hgSignerURL          string
 	hgSignerToken        string
@@ -545,12 +564,61 @@ type notes struct {
 	msg      string
 }
 
-// dms is the inbox, and the chat open in it, -1 for the list.
+// dms is the inbox, and the chat open in it, -1 for the list. works are
+// the works its chats share, by ID, read as a chat opens: what the cards
+// show of them that the messages leave out, and what a click plays at once;
+// one asked for and not yet read has no ID.
 type dms struct {
 	chats   []dy.Chat
 	open    int
 	loading bool
 	msg     string
+	works   map[string]dy.Video
+}
+
+// openChat shows chat i of the inbox and reads the works it shares, the
+// latest first, as the latest are what shows.
+func (a *app) openChat(d *dms, i int) {
+	d.open = i
+	if d.works == nil {
+		d.works = map[string]dy.Video{}
+	}
+	var ids []string
+	msgs := d.chats[i].Msgs
+	for j := len(msgs) - 1; j >= 0; j-- {
+		if id := msgs[j].Share.ID; id != "" {
+			if _, asked := d.works[id]; !asked {
+				d.works[id] = dy.Video{}
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	fetch := a.fetchVideo
+	if fetch == nil && a.c != nil {
+		fetch = a.c.Video
+	}
+	if fetch == nil {
+		return
+	}
+	go func() {
+		for _, id := range ids {
+			if v, err := fetch(id); err == nil {
+				a.post(func() { d.works[id] = v })
+			}
+		}
+	}()
+}
+
+// playShare opens what a message shares: at once once read, else when it is.
+func (a *app) playShare(d *dms, s dy.Share) {
+	if v := d.works[s.ID]; v.ID != "" {
+		a.open(&page{title: "视频", done: true, list: []*slot{{v: v}}})
+		return
+	}
+	a.openDouyinVideo(s.ID)
 }
 
 // openDMs shows the direct messages, in the place of the comments and the
@@ -721,6 +789,13 @@ func (a *app) followStatus(secUID string, fallback int) int {
 	return fallback
 }
 
+const followConfirmationTime = 800 * time.Millisecond
+
+type followConfirmation struct {
+	slot  *slot
+	until time.Time
+}
+
 // toggleFollow follows or unfollows a user from a video or their profile page,
 // syncing the result across all views referencing the same secUID.
 func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
@@ -759,6 +834,11 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 	a.followBusy[secUID] = true
 	a.adjustProfileFollowers(secUID, step)
 
+	var video *slot
+	nav := a.lastNav
+	if want && a.mode == modeDouyin {
+		video = a.shownVideo()
+	}
 	go func() {
 		targetUID := uid
 		if targetUID == "" && a.c != nil {
@@ -787,6 +867,9 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 				a.me.Following += step
 			}
 			if want {
+				if video != nil && video.v.AuthorID == secUID && a.mode == modeDouyin && a.shownVideo() == video && a.lastNav == nav {
+					a.followConfirmation = followConfirmation{video, a.clockNow().Add(followConfirmationTime)}
+				}
 				if name != "" {
 					a.toast = "已关注 " + name
 				} else {
@@ -1480,7 +1563,7 @@ type sheetFeed struct {
 	// TA的作品's: its author, asked for once and filled in when Douyin
 	// answers (loadAuthorProfile), and where the grid is scrolled to.
 	profile *dy.User
-	scroll  ui.ScrollState
+	list    ui.ListState
 }
 
 // feed is the videos of tab t, made empty the first time.
@@ -1534,10 +1617,8 @@ type thread struct {
 	verified   bool // Douyin's verification passed for it once: not asked again
 }
 
-// comments opens s's comments beside it; the video goes on playing. Their
-// first page is there already if s played a moment (prefetchComments).
-func (a *app) comments(s *slot) {
-	a.notes, a.dms = nil, nil
+// videoSheet reuses the tabs and any prefetched comments for this video.
+func (a *app) videoSheet(s *slot) *sheet {
 	if s.comments == nil {
 		var next dy.Pager[dy.Comment]
 		if a.c != nil {
@@ -1545,12 +1626,30 @@ func (a *app) comments(s *slot) {
 		}
 		s.comments = &sheet{total: s.v.Comments, next: next, done: next == nil, v: s.v, searchPrompt: s.v.CommentSearch}
 	}
-	a.sheet = s.comments
-	if len(a.sheet.items) == 0 && a.sheet.next != nil { // not fetched ahead, or that failed: again
-		a.moreComments(a.sheet)
+	return s.comments
+}
+
+// comments opens s's comments beside it; the video goes on playing. Their
+// first page is there already if s played a moment (prefetchComments).
+func (a *app) comments(s *slot) {
+	a.notes, a.dms = nil, nil
+	a.sheet = a.videoSheet(s)
+	a.showSheetTab(a.sheet, sheetTabComments)
+}
+
+func (a *app) toggleVideoSheet(s *slot, tab sheetTab) {
+	if s.v.Live != nil || !a.tabShows(tab, s.v) {
+		return
 	}
-	if a.signedIn {
-		a.web.warm() // for the replies, which Douyin gives only the page, and the likes
+	switch {
+	case a.sheet == nil:
+		a.notes, a.dms = nil, nil
+		a.sheet = a.videoSheet(s)
+		a.showSheetTab(a.sheet, tab)
+	case a.sheet.tab == tab:
+		a.sheet = nil
+	default:
+		a.pickSheetTab(a.sheet, tab)
 	}
 }
 
@@ -1562,9 +1661,14 @@ func (a *app) followSheet(s *slot, prev *sheet) {
 		a.sheet = nil
 		return
 	}
-	a.comments(s)
-	sh := a.sheet
-	if prev == nil || prev == sh {
+	if prev == nil {
+		a.comments(s)
+		return
+	}
+	a.notes, a.dms = nil, nil
+	sh := a.videoSheet(s)
+	a.sheet = sh
+	if prev == sh {
 		return
 	}
 	if prev.mix != nil && prev.v.Mix.ID != "" && prev.v.Mix.ID == sh.v.Mix.ID {
@@ -1583,7 +1687,14 @@ func (a *app) showSheetTab(sh *sheet, t sheetTab) {
 		t = sheetTabComments
 	}
 	sh.tab, sh.fading, sh.draft.emojiOpen = t, false, false
-	if f := sh.feed(t); f != nil && len(f.items) == 0 && f.page == nil {
+	if t == sheetTabComments {
+		if len(sh.items) == 0 && sh.next != nil {
+			a.moreComments(sh)
+		}
+		if a.signedIn {
+			a.web.warm()
+		}
+	} else if f := sh.feed(t); f != nil && len(f.items) == 0 && f.page == nil {
 		a.moreFeed(sh, t)
 	}
 }
@@ -2191,6 +2302,7 @@ func (a *app) more(p *page) {
 			}
 			p.fetching = false
 			if err != nil {
+				log.Printf("%s: %s: %v", a.mode, p.title, err)
 				p.msg = err.Error()
 				switch {
 				case !errors.Is(err, dy.ErrVerify) || p.verifyPath == "":
@@ -2361,6 +2473,8 @@ func (a *app) root(r *page) {
 	delete(a.stacks, r)
 	a.pages, a.sheet, a.paused = pages, nil, pages[len(pages)-1].paused
 	a.emojiCache = nil
+	a.dmShapes = danmakuShapeCache{}
+	a.clearDanmakuCanvases()
 	a.fill()
 }
 
@@ -2503,6 +2617,7 @@ func (a *app) prepare(s *slot) {
 	go func() {
 		var fresh *dy.Video
 		var freshAt time.Time
+		var liveRefreshErr error
 		var refreshedVideo *dy.Video
 		if cached && v.Live == nil && v.ID != "" && v.PlayURL == "" && a.c != nil {
 			if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.PlayURL != "" {
@@ -2530,6 +2645,9 @@ func (a *app) prepare(s *slot) {
 				})
 				return
 			}
+			if ferr != nil && len(liveCandidates(v, quality, media.PreferH264)) == 0 {
+				liveRefreshErr = ferr
+			}
 			if ferr == nil && fv.Live != nil {
 				fresh = &fv
 				freshAt = time.Now()
@@ -2538,7 +2656,11 @@ func (a *app) prepare(s *slot) {
 				v.Qualities = fv.Qualities
 			}
 		}
-		pl, err := a.build(ctx, v, quality, resume, from, preload)
+		var pl players
+		err := liveRefreshErr
+		if err == nil {
+			pl, err = a.build(ctx, v, quality, resume, from, preload)
+		}
 		if err != nil && cached && refreshedVideo == nil && v.Live == nil && v.ID != "" && a.c != nil && ctx.Err() == nil {
 			if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.PlayURL != "" {
 				v = fv
@@ -2554,6 +2676,12 @@ func (a *app) prepare(s *slot) {
 			}
 			if fresh != nil && s.v.Live != nil && fresh.Live != nil {
 				// Update Live fields in place so a.liveChat.room == s.v.Live stays intact.
+				if s.v.Desc == "" {
+					s.v.Desc = fresh.Desc
+				}
+				if s.v.Poster == "" {
+					s.v.Poster = fresh.Poster
+				}
 				if fresh.Live.RoomID != "" {
 					s.v.Live.RoomID = fresh.Live.RoomID
 				}
@@ -3043,23 +3171,31 @@ func (a *app) step(d int) {
 	if now.Sub(a.lastNav) < 400*time.Millisecond {
 		return
 	}
-	p := a.cur()
+	a.stepVideo(a.cur(), d, now)
+}
+
+func (a *app) stepVideo(p *page, d int, now time.Time) {
 	i := p.idx + d
-	if !p.plays() || i < 0 || i >= len(p.list) {
-		return
+	if p.plays() && i >= 0 && i < len(p.list) {
+		a.moveVideo(p, i, d, now)
 	}
+}
+
+func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 	a.lastNav = now
 	prev := a.sheet
 	if prev == nil {
 		prev = p.sheetAway
 	}
 	p.sheetAway = nil
-	if p.idx < len(p.list) { // past the end, 载入中… shows: nothing slides away
+	if p.idx < len(p.list) && i < len(p.list) {
 		a.slides++
 		a.slide = &slide{n: a.slides, from: p.list[p.idx].v.Poster, to: p.list[i], dir: d}
 	}
 	p.idx, p.emptyBatches, a.paused = i, 0, false
-	if prev != nil {
+	if i >= len(p.list) {
+		a.slide, a.sheet = nil, nil
+	} else if prev != nil {
 		a.followSheet(p.list[i], prev)
 		if a.sheet == nil { // a live room, which has no panel
 			p.sheetAway = prev
@@ -3302,6 +3438,7 @@ func (a *app) attachDouyinClient(c *dy.Client) {
 	a.replies = c.Replies
 	a.friendsToShare = c.ShareFriends
 	a.sendShare = func(v dy.Video, u dy.Sharee) error { return c.ShareTo(v, u, false) }
+	a.markNotInterested, a.setRecommended = c.MarkNotInterested, c.SetRecommended
 	a.setLater = c.SetWatchLater
 	a.sendWatched = c.Watched
 	a.sendDanmaku = func(id string, at time.Duration, text string) error {
@@ -3350,6 +3487,7 @@ func Run() error {
 			activeApp.showFromTray()
 		}
 	})
+	startLog(logDir()) // after the lock: a second instance would rotate the first's log
 	cache, err := os.UserCacheDir()
 	if err != nil {
 		return err
@@ -3472,6 +3610,7 @@ func Run() error {
 					a.release(s)
 				}
 			}
+			a.closeAISubSession()
 			a.setPip(false)
 		})
 		a.win.OnLeaveFullScreen(func() {

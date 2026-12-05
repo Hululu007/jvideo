@@ -1851,13 +1851,13 @@ func TestHGPlayerAutoRecoversOnceOnPlaybackNetworkErrorAndStopsOnCodecError(t *t
 	vp4.setErr(errors.New("video: Media Foundation could not play the video (error 4, 0xc00d36b4)"))
 	tt.Frame()
 	waitUntil(t, a, tt, "installed extension diagnostic", func() bool { return !a.hg.player.loading && tt.HasText("错误码 0xc00d36b4") })
-	if !tt.HasText("错误码 0xc00d36b4") || !tt.HasText("收集日志") {
+	if !tt.HasText("错误码 0xc00d36b4") || !tt.HasText("诊断信息") {
 		t.Fatalf("installed banner lacks the error code: %q", tt.Texts())
 	}
 
 	// An extension Windows refuses as unlicensed (#84): 一键修复 replaces it.
 	if runtime.GOOS == "windows" {
-		if !tt.HasText("收集日志") {
+		if !tt.HasText("诊断信息") {
 			t.Fatal("diagnostics missing after both decoders failed")
 		}
 		a.hgRetryPlayback()

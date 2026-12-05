@@ -301,3 +301,97 @@ func TestBiliDockOpensHubHistory(t *testing.T) {
 		t.Fatal("Escape left the panel open")
 	}
 }
+
+// 继续观看 filters the history timeline to items with resumable mid-playback
+// progress, and combines cleanly with the per-source chips.
+func TestHubContinueWatchingFilter(t *testing.T) {
+	a := newHubApp(t)
+	a.hub.Record(hub.Item{Source: hub.Douyin, ID: "d1", Title: "抖音无进度"})
+	a.hub.Record(hub.Item{Source: hub.Hongguo, ID: "h1", Title: "红果未看完", Episode: 2, Progress: 12 * time.Second})
+	a.hub.Record(hub.Item{Source: hub.Bili, ID: "b1", Title: "B站看一半", Progress: 45 * time.Second, Duration: 5 * time.Minute})
+	a.hub.Record(hub.Item{Source: hub.Bili, ID: "b2", Title: "B站已看完", Progress: 4*time.Minute + 58*time.Second, Duration: 5 * time.Minute})
+	a.hub.Record(hub.Item{Source: hub.Bili, ID: "b3", Title: "B站直播", Live: true, Progress: 30 * time.Second})
+
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("历史"); err != nil {
+		t.Fatal(err)
+	}
+	drainPost(t, a)
+	tt.Frame()
+
+	// Toggle 继续观看 on: only unfinished items appear.
+	if err := tt.Click("继续观看"); err != nil {
+		t.Fatalf("click 继续观看: %v, texts = %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.hubUI.unfinished {
+		t.Fatal("unfinished filter not enabled")
+	}
+	if !tt.HasText("红果未看完") || !tt.HasText("B站看一半") {
+		t.Fatalf("unfinished items missing: %q", tt.Texts())
+	}
+	if tt.HasText("抖音无进度") || tt.HasText("B站已看完") || tt.HasText("B站直播") {
+		t.Fatalf("finished/non-resumable items leaked: %q", tt.Texts())
+	}
+
+	// Combine with B站 chip: only B站看一半 remains.
+	if err := tt.Click("B站"); err != nil {
+		t.Fatalf("click B站: %v, texts = %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("B站看一半") || tt.HasText("红果未看完") {
+		t.Fatalf("B站 + 继续观看 = %q", tt.Texts())
+	}
+
+	// Switching to a source with no unfinished items shows the unfinished empty state.
+	a.hubUI.filter = hub.Douyin
+	tt.Frame()
+	if !tt.HasText("没有未看完的记录") {
+		t.Fatalf("expected unfinished empty state, got %q", tt.Texts())
+	}
+
+	// Toggle 继续观看 back off: 抖音无进度 reappears.
+	if err := tt.Click("继续观看"); err != nil {
+		t.Fatalf("toggle off 继续观看: %v", err)
+	}
+	tt.Frame()
+	if a.hubUI.unfinished || !tt.HasText("抖音无进度") {
+		t.Fatalf("after toggle off: unfinished=%v texts=%q", a.hubUI.unfinished, tt.Texts())
+	}
+}
+
+// Each watch history row can be deleted individually without opening it or
+// affecting other entries.
+func TestHubForgetSingleItem(t *testing.T) {
+	a := newHubApp(t)
+	a.hub.Record(hub.Item{Source: hub.Douyin, ID: "v1", Title: "要删除的视频"})
+	a.hub.Record(hub.Item{Source: hub.Hongguo, ID: "s1", Title: "保留的短剧", Progress: 15 * time.Second})
+
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("历史"); err != nil {
+		t.Fatal(err)
+	}
+	drainPost(t, a)
+	tt.Frame()
+
+	if err := tt.Click("删除 要删除的视频"); err != nil {
+		t.Fatalf("click row ×: %v, texts = %q", err, tt.Texts())
+	}
+	tt.Frame()
+
+	if !a.hubUI.open {
+		t.Fatal("deleting an item should not close the panel or open the video")
+	}
+	if tt.HasText("要删除的视频") || !tt.HasText("保留的短剧") {
+		t.Fatalf("after single delete: texts = %q", tt.Texts())
+	}
+	if got := a.hub.Recent(0); len(got) != 1 || got[0].ID != "s1" {
+		t.Fatalf("local log after single delete = %+v", got)
+	}
+	// Server copy of the forgotten item is hidden by the tombstone.
+	if vis := a.hub.Visible([]hub.Item{{Source: hub.Douyin, ID: "v1"}}); len(vis) != 0 {
+		t.Fatalf("server copy not hidden: %+v", vis)
+	}
+}

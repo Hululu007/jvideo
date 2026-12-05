@@ -15,9 +15,6 @@ import (
 // controls, and the active root or pushed sub-page.
 func (a *app) hgView(c *ui.Context) {
 	h := a.ensureHG()
-	if h.img != nil {
-		defer h.img.sweep()
-	}
 	a.hgEnsureActiveLoaded()
 
 	_, winH := c.Size()
@@ -659,8 +656,38 @@ func (a *app) hgNewView(c *ui.Context, h *hgApp) {
 	})
 }
 
+type hgTrackVersion struct {
+	local, cloud uint64
+	account      int
+	signedIn     bool
+}
+
+type hgTrackCache struct {
+	initialized         bool
+	watch, reservations hgTrackVersion
+	favs, recent        []hgTrackEntry
+	resv                []hgReservation
+	unread              int
+}
+
 func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
-	favs, recent, resv := hgMergedFavorites(h), hgMergedHistory(h), hgMergedReservations(h)
+	cache, auth := &h.trackCache, &h.auth
+	watch := hgTrackVersion{h.trackRev, auth.trackRev, auth.gen, auth.signedIn}
+	if !cache.initialized || cache.watch != watch {
+		cache.favs, cache.recent = hgMergedFavorites(h), hgMergedHistory(h)
+		cache.watch = watch
+	}
+	reservations := hgTrackVersion{h.resRev, auth.resRev, auth.gen, auth.signedIn}
+	if !cache.initialized || cache.reservations != reservations {
+		cache.resv = hgMergedReservations(h)
+		cache.unread = 0
+		if h.res != nil {
+			cache.unread = h.res.UnreadOnlineCount()
+		}
+		cache.reservations = reservations
+	}
+	cache.initialized = true
+	favs, recent, resv := cache.favs, cache.recent, cache.resv
 	label := func(name string, n int) string {
 		if n > 0 {
 			return fmt.Sprintf("%s (%d)", name, n)
@@ -668,10 +695,8 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		return name
 	}
 	resLabel := label("我的预约", len(resv))
-	if h.res != nil {
-		if n := h.res.UnreadOnlineCount(); n > 0 {
-			resLabel = fmt.Sprintf("我的预约 · %d 部上线", n)
-		}
+	if cache.unread > 0 {
+		resLabel = fmt.Sprintf("我的预约 · %d 部上线", cache.unread)
 	}
 
 	tab := h.trackTab
@@ -823,18 +848,16 @@ func hgTag(c *ui.Context, text string, tone ui.Color) {
 }
 
 func (a *app) hgSearchView(c *ui.Context, h *hgApp, p *hgPage) {
+	s := p.search
 	ui.Row(c.Key("hg-search-filters")).Height(40).PaddingX(24).Gap(8).AlignItems(ui.Center).Children(func() {
 		for _, f := range hgSearchFilters {
-			if a.hgPill(c, "sf:"+f.label, f.label, p.searchFilter == f.value) {
+			if a.hgPill(c, "sf:"+f.label, f.label, s.filter == f.value) {
 				a.hgSetSearchFilter(p, f.value)
 			}
 		}
 	})
-	a.hgSeriesGrid(c, h, "search:"+p.query+":"+p.searchFilter, p.results, "没有找到相关短剧或漫剧", func() {
-		a.hgLoadSearch(p, false)
-	}, func() {
-		a.hgLoadSearch(p, len(p.results.items) == 0)
-	})
+	load := func() { a.hgLoadSearch(p) }
+	a.hgSeriesGrid(c, h, "search:"+s.query+":"+string(s.filter), s.active(), "没有找到相关短剧或漫剧", load, load)
 }
 
 func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {

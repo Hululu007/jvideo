@@ -1853,7 +1853,11 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		if !a.pipOn {
 			a.biliStageStatusOverlay(c, bp)
 			a.stageIndicator(c)
-			a.biliSubtitleOverlay(c, bp, at, wantControls, bounds.H)
+			subBottom := onOff(wantControls, float32(78), 28)
+			hasNative := bp.activeSubIdx >= 0 && len(bp.subCues) > 0
+			if !a.syncAndDrawAISubtitle(c, "bili", bp.aiSubSource(), at, bp.paused, hasNative, subBottom, bounds.H) {
+				a.biliSubtitleOverlay(c, bp, at, wantControls, bounds.H)
+			}
 		}
 
 		// 网页全屏 draws no top bar: the stage's top edge moves the window,
@@ -1956,6 +1960,7 @@ func (a *app) biliStageStatusOverlay(c *ui.Context, bp *biliPlayer) {
 	if errMsg == "" && bp.detailErr != "" && bp.pl.vp == nil && !bp.loading {
 		errMsg = bp.detailErr
 	}
+	bp.pl.logShown("bilibili", bp.video.BVID, errMsg)
 	if errMsg != "" {
 		ui.Column(c.Key("bili-player-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(24).Children(func() {
 			a.biliErrorBanner(c, "player", errMsg, func() {
@@ -1988,7 +1993,6 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 		return
 	}
 	hasMulti := len(bp.detail.Pages) > 1 || (bp.pgc != nil && len(bp.pgc.Episodes) > 1)
-	hasSubs := len(bp.subtitles) > 0 || bp.needLoginSubtitle
 	winW, _ := c.Size()
 	portrait := a.portrait
 	compactTime := portrait && w > 0 && w < 320
@@ -2000,7 +2004,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 	show := fitBar(w-fit.width(), base, []float32{
 		biliBarDrawer: 61, biliBarPip: onOff(portrait, float32(0), 36), biliBarPortrait: onOff(portrait, float32(0), 36),
 		biliBarNav: onOff(hasMulti, float32(70), 0), biliBarDanmaku: 36, biliBarQuality: 82,
-		biliBarSpeed: 49, biliBarSubtitle: onOff(hasSubs, float32(49), 0), biliBarDanmakuSet: 34, biliBarClear: 73,
+		biliBarSpeed: 49, biliBarSubtitle: 49, biliBarDanmakuSet: 34, biliBarClear: 73,
 	})
 	col := ui.Column(c.Key("bili-controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).

@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/aisub"
 	"douyin/internal/netease"
 )
 
@@ -67,7 +68,9 @@ type settings struct {
 	HGSignerURL      string `json:"hgSignerURL,omitempty"`
 	HGSignerToken    string `json:"hgSignerToken,omitempty"`
 	HGSourceReader   bool   `json:"hgSourceReader,omitempty"` // Media Engine here rejected 红果's HEVC (#52)
-	SubtitleSize  float32 `json:"subtitleSize,omitempty"` // 字幕大小, a scale of subSizes; 0 for 标准
+	SubtitleSize  float32       `json:"subtitleSize,omitempty"` // 字幕大小, a scale of subSizes; 0 for 标准
+	AISub         *aisub.Config `json:"aiSub,omitempty"`        // AI 实时字幕用户自填接口配置
+	AISubAuto     bool          `json:"aiSubAuto,omitempty"`    // 无自带字幕时自动启用 AI 字幕
 	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
 	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
 	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
@@ -95,6 +98,16 @@ func (s settings) equal(other settings) bool {
 		}
 		if b != nil {
 			vb = *b
+		}
+		return va == vb
+	}
+	eqAISub := func(a, b *aisub.Config) bool {
+		var va, vb aisub.Config
+		if a != nil {
+			va = a.Normalized()
+		}
+		if b != nil {
+			vb = b.Normalized()
 		}
 		return va == vb
 	}
@@ -143,6 +156,8 @@ func (s settings) equal(other settings) bool {
 		s.HGSignerToken == other.HGSignerToken &&
 		s.HGSourceReader == other.HGSourceReader &&
 		s.SubtitleSize == other.SubtitleSize &&
+		eqAISub(s.AISub, other.AISub) &&
+		s.AISubAuto == other.AISubAuto &&
 		s.SeeThrough == other.SeeThrough &&
 		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
@@ -232,6 +247,12 @@ func (a *app) loadSettings(file string) {
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
 	a.bossKey = parseBossKey(s.BossKey)
 	a.subSize = s.SubtitleSize
+	if s.AISub != nil {
+		a.aiSub.cfg = s.AISub.Normalized()
+	} else {
+		a.aiSub.cfg = aisub.Config{}
+	}
+	a.aiSub.autoEnable = s.AISubAuto
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
 	switch {
 	case strings.TrimSpace(s.CloseAction) != "":
@@ -264,6 +285,10 @@ func (a *app) current() settings {
 	bossKey := ""
 	if a.bossKey.key != 0 {
 		bossKey = a.bossKey.String()
+	}
+	var aiSubCfg *aisub.Config
+	if norm := a.aiSub.cfg.Normalized(); !norm.IsZero() {
+		aiSubCfg = &norm
 	}
 	return settings{
 		AutoNext:         a.autoNext,
@@ -311,6 +336,8 @@ func (a *app) current() settings {
 		HGSignerToken:    strings.TrimSpace(a.hgSignerToken),
 		HGSourceReader:   a.hgSourceReader,
 		SubtitleSize:     a.subSize,
+		AISub:            aiSubCfg,
+		AISubAuto:        a.aiSub.autoEnable,
 		SeeThrough:       a.seeThrough,
 		CloseAction:      onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
 		CloseToTray:      a.closeAction == closeActionTray,
@@ -325,6 +352,10 @@ const settingsSaveDebounce = 400 * time.Millisecond
 func (s settings) clone() settings {
 	s.DanmakuBlock = slices.Clone(s.DanmakuBlock)
 	s.KeyBindings = maps.Clone(s.KeyBindings)
+	if s.AISub != nil {
+		cp := *s.AISub
+		s.AISub = &cp
+	}
 	return s
 }
 
@@ -642,6 +673,7 @@ type settingsPage int
 
 const (
 	settingsPlay settingsPage = iota
+	settingsAISub
 	settingsDanmaku
 	settingsModules
 	settingsDouyin
@@ -653,7 +685,7 @@ const (
 	settingsUpdate
 )
 
-var settingsPageNames = [...]string{"播放", "弹幕", "功能模块", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键", "账号", "更新"}
+var settingsPageNames = [...]string{"播放", "AI 字幕", "弹幕", "功能模块", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键", "账号", "更新"}
 
 func (a *app) isSettingsPageVisible(p settingsPage) bool {
 	switch p {
@@ -1313,6 +1345,8 @@ func (a *app) settingsBody(c *ui.Context) {
 				douyinAccountRow()
 			})
 		}
+	case settingsAISub:
+		a.aiSubSettings(c, group, row)
 	case settingsDanmaku:
 		on := !a.dmOff
 		hoverHold := a.dmHoverHold
@@ -1657,6 +1691,16 @@ func (a *app) settingsBody(c *ui.Context) {
 					if err := mygo.Shell.OpenExternal(defaultReleasesPageURL); err != nil {
 						a.toast = "无法打开发布页：" + err.Error()
 					}
+				}
+			})
+			row("诊断信息", "反馈问题时附上：版本、系统、显卡、最近的日志和闪退记录", func() {
+				if ui.Button(c.Key("diag-folder"), "打开文件夹").Clicked() {
+					if err := mygo.Shell.OpenPath(logDir()); err != nil {
+						a.toast = "打不开日志文件夹：" + err.Error()
+					}
+				}
+				if ui.Button(c.Key("diag-copy"), "复制").Clicked() {
+					a.copyDiagnostics()
 				}
 			})
 		})
