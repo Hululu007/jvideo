@@ -338,10 +338,42 @@ func (p *streamProxy) ensureStarted() error {
 			return
 		}
 		p.addr = ln.Addr().String()
-		srv := &http.Server{Handler: p}
-		go func() { _ = srv.Serve(ln) }()
+		go p.serve(ln)
 	})
 	return p.err
+}
+
+func (p *streamProxy) serve(ln net.Listener) {
+	srv := &http.Server{Handler: p, ConnState: func(c net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			VideoDiagf("proxy conn from %s", c.RemoteAddr())
+		}
+	}}
+	_ = srv.Serve(keepAccepting{ln})
+}
+
+// keepAccepting keeps a listener accepting past a failed accept. net/http's
+// Serve returns at an accept error it does not take for temporary, which on
+// Windows is any AcceptEx error but a connection reset: the proxy's address
+// then refuses every player for as long as the app runs, and every stream of
+// every mode fails (#193).
+type keepAccepting struct{ net.Listener }
+
+func (l keepAccepting) Accept() (net.Conn, error) {
+	var wait time.Duration
+	last := ""
+	for {
+		c, err := l.Listener.Accept()
+		if err == nil || errors.Is(err, net.ErrClosed) {
+			return c, err
+		}
+		if msg := err.Error(); msg != last {
+			log.Printf("media: loopback proxy accept: %v", err)
+			last = msg
+		}
+		wait = min(max(2*wait, 5*time.Millisecond), time.Second)
+		time.Sleep(wait)
+	}
 }
 
 func newRouteToken() (string, error) {
