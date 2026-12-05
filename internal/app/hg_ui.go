@@ -823,18 +823,16 @@ func hgTag(c *ui.Context, text string, tone ui.Color) {
 }
 
 func (a *app) hgSearchView(c *ui.Context, h *hgApp, p *hgPage) {
+	s := p.search
 	ui.Row(c.Key("hg-search-filters")).Height(40).PaddingX(24).Gap(8).AlignItems(ui.Center).Children(func() {
 		for _, f := range hgSearchFilters {
-			if a.hgPill(c, "sf:"+f.label, f.label, p.searchFilter == f.value) {
+			if a.hgPill(c, "sf:"+f.label, f.label, s.filter == f.value) {
 				a.hgSetSearchFilter(p, f.value)
 			}
 		}
 	})
-	a.hgSeriesGrid(c, h, "search:"+p.query+":"+p.searchFilter, p.results, "没有找到相关短剧或漫剧", func() {
-		a.hgLoadSearch(p, false)
-	}, func() {
-		a.hgLoadSearch(p, len(p.results.items) == 0)
-	})
+	load := func() { a.hgLoadSearch(p) }
+	a.hgSeriesGrid(c, h, "search:"+s.query+":"+string(s.filter), s.active(), "没有找到相关短剧或漫剧", load, load)
 }
 
 func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {

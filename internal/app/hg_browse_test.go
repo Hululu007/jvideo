@@ -19,7 +19,7 @@ type stubHGService struct {
 	mu sync.Mutex
 
 	discoverFn    func(ctx context.Context, channel, cursor string) (hg.Page[hg.Series], error)
-	searchFn      func(ctx context.Context, query, cursor string, filters []string) (hg.Page[hg.Series], error)
+	searchFn      func(ctx context.Context, query, cursor string, filter hg.SearchFilter) (hg.Page[hg.Series], error)
 	suggestFn     func(ctx context.Context, prefix string) ([]string, error)
 	hotSearchFn   func(ctx context.Context) (hg.HotSearch, error)
 	shortRankFn   func(ctx context.Context, content, board, cursor string) (hg.ShortRankPage, error)
@@ -43,8 +43,8 @@ type stubHGService struct {
 	discoverCalls []string
 	hotCalls      int
 	searchCalls   []struct {
-		query   string
-		filters []string
+		query, cursor string
+		filter        hg.SearchFilter
 	}
 }
 
@@ -60,19 +60,15 @@ func (s *stubHGService) Discover(ctx context.Context, channel, cursor string) (h
 }
 
 func (s *stubHGService) Search(ctx context.Context, query, cursor string, filter hg.SearchFilter) (hg.Page[hg.Series], error) {
-	var filters []string
-	if filter != hg.SearchAll {
-		filters = []string{string(filter)}
-	}
 	s.mu.Lock()
 	s.searchCalls = append(s.searchCalls, struct {
-		query   string
-		filters []string
-	}{query: query, filters: slices.Clone(filters)})
+		query, cursor string
+		filter        hg.SearchFilter
+	}{query, cursor, filter})
 	fn := s.searchFn
 	s.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, query, cursor, filters)
+		return fn(ctx, query, cursor, filter)
 	}
 	return hg.Page[hg.Series]{}, nil
 }
@@ -643,19 +639,22 @@ func TestHGFilterPanelReloadAndDropStaleGen(t *testing.T) {
 }
 
 func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
+	secondPage := make(chan struct{}, 1)
+	t.Cleanup(func() { close(secondPage) })
 	svc := &stubHGService{
 		suggestFn: func(_ context.Context, prefix string) ([]string, error) {
 			return []string{prefix + "总裁", prefix + "战神"}, nil
 		},
-		searchFn: func(_ context.Context, query, cursor string, filters []string) (hg.Page[hg.Series], error) {
-			if len(filters) == 1 && filters[0] == "漫剧" {
-				return hg.Page[hg.Series]{
-					Items: []hg.Series{{ID: "sm1", Title: "霸总漫剧版"}},
-				}, nil
+		searchFn: func(_ context.Context, query, cursor string, filter hg.SearchFilter) (hg.Page[hg.Series], error) {
+			if filter == hg.SearchComic {
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "sm1", Title: "霸总漫剧版"}}}, nil
 			}
-			return hg.Page[hg.Series]{
-				Items: []hg.Series{{ID: "sa1", Title: "霸总真人版"}},
-			}, nil
+			first := hg.Series{ID: "sa1", Title: "霸总真人版"}
+			if cursor == "next" {
+				<-secondPage
+				return hg.Page[hg.Series]{Items: []hg.Series{first, {ID: "sa2", Title: "霸总第二页"}}}, nil
+			}
+			return hg.Page[hg.Series]{Items: []hg.Series{first}, HasMore: true, Cursor: "next"}, nil
 		},
 	}
 
@@ -680,25 +679,44 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 	// Submit search via Enter -> pushes hgPageSearch.
 	tt.Key(0, ui.KeyEnter)
 	tt.Frame()
-	waitUntil(t, a, tt, "search results loaded", func() bool {
-		top := a.hg.top()
-		return top != nil && top.kind == hgPageSearch && top.results.loaded
+	waitUntil(t, a, tt, "second search page requested", func() bool {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return len(svc.searchCalls) == 2
 	})
-	if !tt.HasText("霸总真人版") {
-		t.Fatalf("expected search result 霸总真人版: %q", tt.Texts())
+	if !tt.HasText("霸总真人版") || tt.HasText("霸总第二页") {
+		t.Fatalf("first page should display while the second is pending: %q", tt.Texts())
 	}
+	secondPage <- struct{}{}
+	waitUntil(t, a, tt, "second search page appended without scrolling", func() bool {
+		return tt.HasText("霸总第二页")
+	})
 
-	// Toggle search filter chip to 漫剧 -> reloads with filters=["漫剧"].
+	// The filter has its own results and cursor.
 	if err := tt.Click("漫剧"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	waitUntil(t, a, tt, "filtered search loaded", func() bool {
 		top := a.hg.top()
-		return top != nil && top.searchFilter == "漫剧" && top.results.loaded && !top.results.loading
+		return top != nil && top.search.filter == hg.SearchComic && top.search.active().loaded
 	})
 	if !tt.HasText("霸总漫剧版") {
 		t.Fatalf("expected filtered search result 霸总漫剧版: %q", tt.Texts())
+	}
+
+	if err := tt.Click("全部"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("霸总真人版") || !tt.HasText("霸总第二页") || tt.HasText("霸总漫剧版") {
+		t.Fatalf("returning to 全部 did not restore both pages: %q", tt.Texts())
+	}
+	svc.mu.Lock()
+	calls := slices.Clone(svc.searchCalls)
+	svc.mu.Unlock()
+	if len(calls) != 3 || calls[0].filter != hg.SearchAll || calls[0].cursor != "" || calls[1].filter != hg.SearchAll || calls[1].cursor != "next" || calls[2].filter != hg.SearchComic || calls[2].cursor != "" {
+		t.Fatalf("first page, prefetch and category requests = %+v", calls)
 	}
 
 	// Escape pops back to root.

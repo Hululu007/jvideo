@@ -599,8 +599,11 @@ func (a *app) hgSuspend() {
 // hgClose cleans up Hongguo resources on window close.
 func (a *app) hgClose() {
 	a.hgSuspend()
-	if a.hg != nil && a.hg.hist != nil {
-		_ = a.hg.hist.Flush()
+	if a.hg != nil {
+		a.hg.discardStack()
+		if a.hg.hist != nil {
+			_ = a.hg.hist.Flush()
+		}
 	}
 	a.hg = nil
 }

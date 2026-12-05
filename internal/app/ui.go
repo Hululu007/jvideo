@@ -1015,6 +1015,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		return true
 	})
 	box.Children(func() {
+		a.drawVideoFeedback(c, p)
 		picture := ui.Box(c.Key("picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
 			switch {
 			case ev.Kind == ui.InputPointerDown && ev.Button == 0:
@@ -2677,6 +2678,27 @@ func (a *app) moreMenu(c *ui.Context, anchor ui.Element, s *slot) {
 			Radius(12).Background(ui.Hex("#2b2b2e")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
 			Role(ui.RoleMenu).FocusGroup(ui.Vertical).Label("更多").
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.96}, Exit: &ui.Motion{Scale: 0.98}})
+		if a.mode == modeDouyin && s.v.ID != "" && s.v.Live == nil {
+			state := a.videoFeedback[s.v.ID]
+			pending := state != nil && state.pending
+			if a.canRecommend(s) {
+				recommended := a.videoRecommended(s)
+				b := menuItem(c, onOff(recommended, iconCheck, iconSpark), onOff(recommended, "取消推荐", "推荐给朋友"))
+				if pending {
+					b.Disabled(true).Opacity(0.4)
+				} else if b.Clicked() {
+					a.sendVideoFeedback(s, feedbackRecommend)
+				}
+			}
+			if a.canMarkNotInterested(s) {
+				b := menuItem(c, iconClose, "不感兴趣")
+				if pending {
+					b.Disabled(true).Opacity(0.4)
+				} else if b.Clicked() {
+					a.sendVideoFeedback(s, feedbackNotInterested)
+				}
+			}
+		}
 		label, ic := a.downloadMenuLabel(s.v.IsAlbum()), iconDownload
 		if s.v.Live != nil { // a stream has no file to keep
 			label = ""

@@ -27,12 +27,16 @@ type keyCombo struct {
 type keyScope uint8
 
 const (
-	scopePlayer keyScope = iota // every player
-	scopeDouyin                 // 抖音 and TikTok's short videos
-	scopeHG                     // 红果短剧's episodes
+	scopePlayer     keyScope = iota // every player
+	scopeDouyin                     // 抖音 short videos
+	scopeDouyinOnly                 // 抖音 recommend/feedback only
+	scopeHG                         // 红果短剧's episodes
 )
 
-func (s keyScope) overlaps(o keyScope) bool { return s == o || s == scopePlayer || o == scopePlayer }
+func (s keyScope) overlaps(o keyScope) bool {
+	return s == o || s == scopePlayer || o == scopePlayer ||
+		s == scopeDouyin && o == scopeDouyinOnly || s == scopeDouyinOnly && o == scopeDouyin
+}
 
 type keyActionID int
 
@@ -58,6 +62,8 @@ const (
 	actAutoNext
 	actDanmaku
 	actHGComments
+	actNotInterested
+	actRecommend
 	actCount
 	actNone keyActionID = -1
 )
@@ -93,6 +99,12 @@ var keyActions = [actCount]keyAction{
 		if s.v.Live == nil && !s.liking {
 			a.like(s)
 		}
+	}},
+	actNotInterested: {"notInterested", scopeDouyinOnly, "不感兴趣（抖音推荐）", key1(ui.KeyR), func(a *app, s *slot) {
+		a.sendVideoFeedback(s, feedbackNotInterested)
+	}},
+	actRecommend: {"recommend", scopeDouyinOnly, "推荐给朋友 / 取消推荐（抖音）", key1(ui.KeyP), func(a *app, s *slot) {
+		a.sendVideoFeedback(s, feedbackRecommend)
 	}},
 	actComments: {"comments", scopeDouyin, "打开/关闭评论", key1(ui.KeyX), func(a *app, s *slot) {
 		a.toggleVideoSheet(s, sheetTabComments)
@@ -167,7 +179,7 @@ var keyGroups = []struct {
 		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集）"},
 		{"?", "快捷键列表"},
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset}},
-	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku}},
+	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"红果短剧", nil, []keyActionID{actHGComments}},
 	{"窗口", []fixedKey{
 		{pinKeyName, "窗口置顶"},
@@ -317,6 +329,13 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 			}
 		}
 		b[id] = bind(combos)
+	}
+	// Existing custom bindings keep R or P when a new default overlaps them.
+	for _, id := range []keyActionID{actNotInterested, actRecommend} {
+		act := keyActions[id]
+		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
+			b[id] = bind([]keyCombo{})
+		}
 	}
 	return b
 }
@@ -790,7 +809,14 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	}
 	for id := range actCount {
 		run, in := keyActions[id].run, keyActions[id].scope
-		if run == nil || in != scopePlayer && in != scope {
+		active := in == scopePlayer || in == scope
+		switch id {
+		case actNotInterested:
+			active = a.canMarkNotInterested(s)
+		case actRecommend:
+			active = a.canRecommend(s)
+		}
+		if run == nil || !active {
 			continue
 		}
 		for _, k := range a.bound(id).combos {

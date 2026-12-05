@@ -417,6 +417,11 @@ type app struct {
 	friendsToShare func() ([]dy.Sharee, error)
 	sendShare      func(v dy.Video, u dy.Sharee) error
 
+	markNotInterested func(id string) error
+	setRecommended    func(id string, on bool) error
+	videoFeedback     map[string]*videoFeedbackState
+	feedbackNotice    *videoFeedbackNotice
+
 	// setLiked, setSaved, and setFollowed write to Douyin; a test puts its own.
 	// setSaved takes the item's dy.Video.AwemeType, 68 for a 图文 post.
 	setLiked    func(id string, on bool) error
@@ -3144,18 +3149,24 @@ func (a *app) step(d int) {
 	if !p.plays() || i < 0 || i >= len(p.list) {
 		return
 	}
+	a.moveVideo(p, i, d, now)
+}
+
+func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 	a.lastNav = now
 	prev := a.sheet
 	if prev == nil {
 		prev = p.sheetAway
 	}
 	p.sheetAway = nil
-	if p.idx < len(p.list) { // past the end, 载入中… shows: nothing slides away
+	if p.idx < len(p.list) && i < len(p.list) {
 		a.slides++
 		a.slide = &slide{n: a.slides, from: p.list[p.idx].v.Poster, to: p.list[i], dir: d}
 	}
 	p.idx, p.emptyBatches, a.paused = i, 0, false
-	if prev != nil {
+	if i >= len(p.list) {
+		a.slide, a.sheet = nil, nil
+	} else if prev != nil {
 		a.followSheet(p.list[i], prev)
 		if a.sheet == nil { // a live room, which has no panel
 			p.sheetAway = prev
@@ -3398,6 +3409,7 @@ func (a *app) attachDouyinClient(c *dy.Client) {
 	a.replies = c.Replies
 	a.friendsToShare = c.ShareFriends
 	a.sendShare = func(v dy.Video, u dy.Sharee) error { return c.ShareTo(v, u, false) }
+	a.markNotInterested, a.setRecommended = c.MarkNotInterested, c.SetRecommended
 	a.setLater = c.SetWatchLater
 	a.sendWatched = c.Watched
 	a.sendDanmaku = func(id string, at time.Duration, text string) error {
