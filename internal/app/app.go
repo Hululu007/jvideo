@@ -547,12 +547,19 @@ type app struct {
 	pickDownloadDirFn  func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
 	openDownloadPathFn func(path string, reveal bool) error            // test hook; nil uses mygo.Shell
 
-	web        web    // the app's Douyin page, which logs in and writes (web.go)
-	signedIn   bool   // WebKit holds a login
-	accountGen uint64 // bumped on login, logout, or session invalidation to fence stale loadAccount
-	loginOpen  bool   // Douyin's login shows over the window
-	loginGen   int    // counts the logins shown, each waited for once
-	login      login
+	web            web    // the app's Douyin page, which logs in and writes (web.go)
+	signedIn       bool   // WebKit holds a login
+	accountGen     uint64 // bumped on login, logout, or session invalidation to fence stale loadAccount
+	loginOpen      bool   // Douyin's login shows over the window
+	loginGen       int    // counts the logins shown, each waited for once
+	login          login
+
+	// The Douyin accounts kept and the one in use (dy_accounts.go).
+	accounts       dy.Accounts
+	acctBack       *string // the account to go back to if the login shown to add or switch closes without one
+	acctBusy       bool    // the client's login is being changed
+	startLoginBusy bool    // startup login check is in flight
+	acctGen        int     // counts the accounts used: what one before asked for lands nowhere
 }
 
 // notes is the notifications, loaded a page at a time.
@@ -2289,7 +2296,7 @@ func (a *app) post(fn func()) {
 
 // more fetches the next page of p's list.
 func (a *app) more(p *page) {
-	if p.fetching || p.done || (a.skipsLive(p) && p.emptyBatches >= maxEmptySkipBatches) {
+	if p.fetching || p.done || p.next == nil || (a.skipsLive(p) && p.emptyBatches >= maxEmptySkipBatches) {
 		return
 	}
 	p.fetching = true
@@ -2512,6 +2519,7 @@ func (a *app) play(p *page, i int) {
 // shortcut: loads every account followed at once; page it on scroll if lists of thousands matter.
 func (a *app) loadAccount() {
 	gen := a.accountGen
+	acctGen := a.acctGen
 	go func() {
 		me, err := a.c.Self()
 		var us []dy.User
@@ -2521,6 +2529,9 @@ func (a *app) loadAccount() {
 			us, err = allUsers(a.c.Following(me.ID))
 		}
 		a.post(func() {
+			if a.acctGen != acctGen { // another account's now
+				return
+			}
 			a.applyAccountLoad(gen, me, us, later, unread, err)
 		})
 	}()
@@ -2529,6 +2540,9 @@ func (a *app) loadAccount() {
 func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.Video, unread int, err error) {
 	if !a.signedIn || gen != a.accountGen {
 		return
+	}
+	if me.ID != "" && a.c != nil {
+		a.rememberAccount(me)
 	}
 	a.setFollows(us, err)
 	a.me, a.unread = me, unread
@@ -3447,6 +3461,8 @@ func (a *app) attachDouyinClient(c *dy.Client) {
 		}
 		return c.SendDanmaku(id, a.me.UID, at, text)
 	}
+	a.accounts = c.Accounts()
+	a.web.session.Store(douyinSession(a.accounts.Current))
 	c.SetWeb(&a.web)
 	a.pages = []*page{a.initialPage()}
 }

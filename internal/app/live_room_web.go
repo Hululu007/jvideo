@@ -133,6 +133,7 @@ func (a *app) liveWritePage(ctx context.Context, chat *liveRoomView, gifts bool)
 			wv2.PrepareRuntime()
 			chat.view, err = a.win.NewWebView(mygo.WebViewOptions{URL: liveRoomURL(chat.room.WebRID), Page: mygo.PageOptions{
 				Untrusted: true, UserAgentSuffix: safariUA, ContentRules: []*mygo.ContentRules{rules},
+				Session: a.web.session.Load(), // the account in use's login
 			}})
 			if err != nil {
 				return

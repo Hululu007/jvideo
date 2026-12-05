@@ -164,6 +164,7 @@ func (a *app) accountCardBody(c *ui.Context) {
 	a.accountRow(c, "观看历史", "观看历史", iconHistory, "30天内")
 	a.accountRow(c, "稍后再看", "稍后再看", iconLater, "")
 	a.accountRow(c, "作品", "我的作品", iconGrid, count(a.me.Works))
+	a.accountSwitcher(c)
 
 	ui.Box(c).Height(1).Background(pal.hairline).Margin(2, 0, 2, 0)
 	lb := ui.ButtonBase(c.Key("acc:out")).Row().Height(32).PaddingX(8).Gap(8).Radius(8).

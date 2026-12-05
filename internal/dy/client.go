@@ -36,6 +36,7 @@ const baseQuery = "device_platform=webapp&aid=6383&channel=channel_pc_web&pc_cli
 type Client struct {
 	http         *http.Client
 	signer       *sign.Signer
+	configDir    string                // empty uses defaultConfigDir()
 	login        atomic.Pointer[login] // the cookies, which the app's page renews as it writes
 	cookieSaveMu sync.Mutex
 	savedCookies []byte        // last JSON written to cookies.json, to skip unchanged writes
@@ -669,7 +670,7 @@ func New() (*Client, error) {
 		return c, nil
 	}
 	if errors.Is(err, errBadCookies) {
-		if path, perr := cookieFile(); perr == nil {
+		if path, perr := c.cookieFilePath(); perr == nil {
 			backup := fmt.Sprintf("%s.%s.bad", path, c.now().Format("20060102-150405"))
 			if _, serr := os.Stat(backup); serr == nil {
 				backup = fmt.Sprintf("%s.%s-%d.bad", path, c.now().Format("20060102-150405"), c.now().UnixNano())
@@ -689,18 +690,49 @@ func (c *Client) CloseIdleConnections() {
 	}
 }
 
-// cookieFile is where the login's cookies are kept, as the app's page has them.
-func cookieFile() (string, error) {
+func defaultConfigDir() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "Jvideo", "cookies.json"), nil
+	return filepath.Join(dir, "Jvideo"), nil
+}
+
+func (c *Client) configDirPath() (string, error) {
+	if c != nil && c.configDir != "" {
+		return c.configDir, nil
+	}
+	return defaultConfigDir()
+}
+
+func (c *Client) cookieFilePath() (string, error) {
+	dir, err := c.configDirPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "cookies.json"), nil
+}
+
+func (c *Client) guardFilePath() (string, error) {
+	dir, err := c.configDirPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "guard.json"), nil
+}
+
+// cookieFile is where the login's cookies are kept, as the app's page has them.
+func cookieFile() (string, error) {
+	dir, err := defaultConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "cookies.json"), nil
 }
 
 // ReloadCookies reads the login's cookies again, as SaveCookies leaves them.
 func (c *Client) ReloadCookies() error {
-	path, err := cookieFile()
+	path, err := c.cookieFilePath()
 	if err != nil {
 		return err
 	}
