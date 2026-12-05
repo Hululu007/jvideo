@@ -205,7 +205,7 @@ func TestDouyinPortraitMode(t *testing.T) {
 	if tt.HasText("设置") {
 		t.Fatalf("regular chrome should hide in portrait mode: %q", tt.Texts())
 	}
-	for _, label := range []string{"播放", "音量", "退出小竖屏", "取消置顶"} {
+	for _, label := range []string{"播放", "取消静音", "退出小竖屏", "取消置顶"} {
 		ai, ok := tt.Access(label)
 		if !ok {
 			t.Fatalf("%q missing at %dx%d; texts=%q", label, portraitDefaultW, portraitDefaultH, tt.Texts())
@@ -219,7 +219,7 @@ func TestDouyinPortraitMode(t *testing.T) {
 	tt.SetSize(portraitMinW, portraitMinH)
 	tt.Frame()
 	tt.Frame()
-	for _, label := range []string{"播放", "音量", "退出小竖屏"} {
+	for _, label := range []string{"播放", "取消静音", "退出小竖屏"} {
 		ai, ok := tt.Access(label)
 		if !ok {
 			t.Fatalf("%q missing at min width %d", label, portraitMinW)

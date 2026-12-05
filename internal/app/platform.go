@@ -129,10 +129,14 @@ func (a *app) refreshFollows() {
 		return
 	}
 	next := a.c.Following(a.me.ID)
+	gen := a.acctGen
 	go func() {
 		us, err := allUsers(next)
 		a.post(func() {
 			g.busy = false
+			if a.acctGen != gen { // another Douyin account's now
+				return
+			}
 			a.setFollows(us, err)
 		})
 	}()

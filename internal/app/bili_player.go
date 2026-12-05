@@ -1723,6 +1723,23 @@ func (a *app) biliWatchToolbarAndDesc(c *ui.Context, bp *biliPlayer, winH float3
 				bp.drawerOpen = true
 			}
 		})
+		// The tags close the foot, as on bilibili.com: each searches for itself
+		// over the video, as a search word in a comment does.
+		if len(bp.detail.Tags) > 0 {
+			ui.Row(c.Key("bili-watch-tags")).Wrap().Gap(8).Children(func() {
+				for _, tag := range bp.detail.Tags {
+					pill := ui.ButtonBase(c.Key("bili-tag:" + tag)).Height(24).PaddingX(10).Radius(12).Center().
+						FocusRing(false).Label("标签 " + tag)
+					hov := pill.Hovered()
+					pill.Background(onOff(hov, pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
+						ui.Text(c, tag).FontSize(12).TextColor(onOff(hov, pal.accent, pal.muted)).SingleLine().MaxWidth(240)
+					})
+					if pill.Clicked() {
+						a.biliSearchWord(tag)
+					}
+				}
+			})
+		}
 	})
 }
 
@@ -1769,7 +1786,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		bounds := box.Bounds()
 		now := c.Now()
 		px, py, over := box.PointerPosition()
-		overBar := over && bounds.H > 0 && py >= bounds.H-72
+		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 		overOverlay := over && !a.clear && bp.hud.overlayHovered
 		pinned := bp.paused || bp.dragging || bp.loading || bp.errMsg != "" || a.pipOn ||
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay
@@ -2101,6 +2118,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 				bp.drawerOpen = !bp.drawerOpen
 			}
 		})
+		a.rotateVideoButton(c, rotationVODBottom)
 	})
 }
 

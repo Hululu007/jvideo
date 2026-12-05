@@ -74,6 +74,7 @@ type settings struct {
 	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
 	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
 	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
+	DockLabels    bool    `json:"dockLabels,omitempty"`   // 侧栏显示文字: each dock entry's name under its icon (#151)
 	UIScale       float32 `json:"uiScale,omitempty"`      // 界面大小, one of uiScales; 0 for 100%
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
@@ -161,6 +162,7 @@ func (s settings) equal(other settings) bool {
 		s.SeeThrough == other.SeeThrough &&
 		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
+		s.DockLabels == other.DockLabels &&
 		s.UIScale == other.UIScale &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
 		s.BossKey == other.BossKey
@@ -262,6 +264,7 @@ func (a *app) loadSettings(file string) {
 	default:
 		a.setCloseAction(closeActionAsk)
 	}
+	a.dockLabels = s.DockLabels
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
 	}
@@ -341,6 +344,7 @@ func (a *app) current() settings {
 		SeeThrough:       a.seeThrough,
 		CloseAction:      onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
 		CloseToTray:      a.closeAction == closeActionTray,
+		DockLabels:       a.dockLabels,
 		UIScale:          onOff(a.uiScale == 1, 0, a.uiScale),
 		KeyBindings:      a.keyOverrides,
 		BossKey:          bossKey,
@@ -1073,6 +1077,9 @@ func (a *app) settingsBody(c *ui.Context) {
 				if ui.Select(c.Key("uiScale"), &label, labels).Width(120).Label("界面大小选择").Changed() {
 					a.uiScale = uiScales[slices.Index(labels, label)]
 				}
+			})
+			row("侧栏显示文字", "左侧栏每个图标下面一直显示名称，侧栏宽度不变", func() {
+				ui.Switch(c.Key("dockLabels"), &a.dockLabels).Label("侧栏显示文字开关")
 			})
 			row("透明度", "窗口置顶和小窗时生效，也可按 "+seeThroughKeyName+" 或右键置顶按钮", func() {
 				tenths := math.Round(a.seeThrough * 10) // whole steps: a step of 0.1 snaps 0.7 down to 0.6

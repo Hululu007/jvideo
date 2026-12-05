@@ -36,6 +36,7 @@ const baseQuery = "device_platform=webapp&aid=6383&channel=channel_pc_web&pc_cli
 type Client struct {
 	http         *http.Client
 	signer       *sign.Signer
+	configDir    string                // empty uses defaultConfigDir()
 	login        atomic.Pointer[login] // the cookies, which the app's page renews as it writes
 	cookieSaveMu sync.Mutex
 	savedCookies []byte        // last JSON written to cookies.json, to skip unchanged writes
@@ -659,7 +660,13 @@ func New() (*Client, error) {
 	}
 	tr.MaxIdleConns = 32
 	tr.MaxIdleConnsPerHost = 16
-	c := &Client{http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua)}
+	return NewAt("", tr)
+}
+
+// NewAt is New keeping its files in configDir ("" uses defaultConfigDir) and
+// sending requests through tr.
+func NewAt(configDir string, tr http.RoundTripper) (*Client, error) {
+	c := &Client{configDir: configDir, http: &http.Client{Timeout: 60 * time.Second, Transport: tr}, signer: sign.New(ua)}
 	err := c.ReloadCookies()
 	if err == nil {
 		return c, nil
@@ -669,7 +676,7 @@ func New() (*Client, error) {
 		return c, nil
 	}
 	if errors.Is(err, errBadCookies) {
-		if path, perr := cookieFile(); perr == nil {
+		if path, perr := c.cookieFilePath(); perr == nil {
 			backup := fmt.Sprintf("%s.%s.bad", path, c.now().Format("20060102-150405"))
 			if _, serr := os.Stat(backup); serr == nil {
 				backup = fmt.Sprintf("%s.%s-%d.bad", path, c.now().Format("20060102-150405"), c.now().UnixNano())
@@ -689,18 +696,49 @@ func (c *Client) CloseIdleConnections() {
 	}
 }
 
-// cookieFile is where the login's cookies are kept, as the app's page has them.
-func cookieFile() (string, error) {
+func defaultConfigDir() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(dir, "Jvideo", "cookies.json"), nil
+	return filepath.Join(dir, "Jvideo"), nil
+}
+
+func (c *Client) configDirPath() (string, error) {
+	if c != nil && c.configDir != "" {
+		return c.configDir, nil
+	}
+	return defaultConfigDir()
+}
+
+func (c *Client) cookieFilePath() (string, error) {
+	dir, err := c.configDirPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "cookies.json"), nil
+}
+
+func (c *Client) guardFilePath() (string, error) {
+	dir, err := c.configDirPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "guard.json"), nil
+}
+
+// cookieFile is where the login's cookies are kept, as the app's page has them.
+func cookieFile() (string, error) {
+	dir, err := defaultConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "cookies.json"), nil
 }
 
 // ReloadCookies reads the login's cookies again, as SaveCookies leaves them.
 func (c *Client) ReloadCookies() error {
-	path, err := cookieFile()
+	path, err := c.cookieFilePath()
 	if err != nil {
 		return err
 	}
@@ -763,15 +801,43 @@ func (c *Client) ensureAnonymous() {
 	c.cookieSaveMu.Unlock()
 }
 
-// fetchAnonymous registers a device cookie (ttwid), which is all a logged-out feed needs.
+// ttwidRegister is where a logged-out client gets its device cookie.
+var ttwidRegister = "https://ttwid.bytedance.com/ttwid/union/register/"
+
+// device is the device cookie a logged-out client keeps from run to run. The
+// recommend feed leaves out what it already served a device: on a new device
+// each run, 35 of 45 videos were ones the run before had, on the same one
+// none (#147, 2026-12-05, 8 pages each).
+type device struct {
+	TTWID   string    `json:"ttwid"`
+	Expires time.Time `json:"expires"`
+}
+
+func (c *Client) deviceFilePath() (string, error) {
+	dir, err := c.configDirPath()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "device.json"), nil
+}
+
+// fetchAnonymous takes the device cookie (ttwid) an earlier run kept, which is
+// all a logged-out feed needs, or registers one and keeps it.
 func (c *Client) fetchAnonymous() (*login, error) {
+	file, fileErr := c.deviceFilePath()
+	if fileErr == nil {
+		var d device
+		if b, err := os.ReadFile(file); err == nil && json.Unmarshal(b, &d) == nil && d.TTWID != "" && time.Until(d.Expires) > 24*time.Hour {
+			return &login{cookie: "ttwid=" + d.TTWID}, nil
+		}
+	}
 	if c.http == nil {
 		return nil, errors.New("dy: nil http client")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), anonRegisterTimeout)
 	defer cancel()
 	body := `{"region":"cn","aid":1768,"needFid":false,"service":"www.ixigua.com","migrate_info":{"ticket":"","source":"node"},"cbUrlProtocol":"https","union":true}`
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://ttwid.bytedance.com/ttwid/union/register/", strings.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ttwidRegister, strings.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
@@ -783,9 +849,18 @@ func (c *Client) fetchAnonymous() (*login, error) {
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	for _, ck := range resp.Cookies() {
-		if ck.Name == "ttwid" && ck.Value != "" {
-			return &login{cookie: "ttwid=" + ck.Value}, nil
+		if ck.Name != "ttwid" || ck.Value == "" {
+			continue
 		}
+		expires := ck.Expires
+		if ck.MaxAge > 0 {
+			expires = time.Now().Add(time.Duration(ck.MaxAge) * time.Second)
+		}
+		if fileErr == nil && !expires.IsZero() {
+			b, _ := json.Marshal(device{TTWID: ck.Value, Expires: expires})
+			_ = writePrivate(file, b) // not kept, the next run registers anew
+		}
+		return &login{cookie: "ttwid=" + ck.Value}, nil
 	}
 	return nil, errors.New("dy: no ttwid in response")
 }

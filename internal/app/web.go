@@ -45,6 +45,9 @@ type web struct {
 	idleGen        int
 	busy           int // scripts or navigation still using the page
 	closed         bool
+	// session holds the data of the account in use (dy_accounts.go), which
+	// the page opens in and Cookies reads; nil is the default session.
+	session atomic.Pointer[mygo.Session]
 }
 
 const (
@@ -97,7 +100,7 @@ func (w *web) open(url string) error {
 		return errors.New("窗口还没打开")
 	}
 	wv2.PrepareRuntime()
-	v, err := w.a.win.NewWebView(mygo.WebViewOptions{URL: url, Page: mygo.PageOptions{UserAgentSuffix: safariUA}})
+	v, err := w.a.win.NewWebView(mygo.WebViewOptions{URL: url, Page: mygo.PageOptions{UserAgentSuffix: safariUA, Session: w.session.Load()}})
 	if err != nil {
 		return err
 	}
@@ -313,11 +316,20 @@ func (w *web) evalFullPageNow(ctx context.Context, js string) ([]byte, error) {
 func (w *web) Load(ctx context.Context, url string, layout bool) error {
 	defer w.use()()
 	var err error
+	var there bool
 	w.a.call(func() {
 		w.layout = layout
-		err = w.open(url)
+		// There already, as a video's page is once its share panel opened or
+		// after one friend it went to (#134): Eval waits for it, not a reload.
+		if url != "" && w.v != nil && !w.signOnly {
+			at, _, _ := strings.Cut(w.v.Page().URL(), "?") // the page may add a query of its own
+			there = at == url
+		}
+		if !there {
+			err = w.open(url)
+		}
 	})
-	if err != nil || url == "" {
+	if err != nil || url == "" || there {
 		return err
 	}
 	time.Sleep(500 * time.Millisecond) // past the page before, still complete
@@ -352,15 +364,23 @@ func wholeRead(list func() ([]mygo.Cookie, error), mark func() error) ([]mygo.Co
 	return cs, err
 }
 
-// siteCookies are the store's cookies of site and its subdomains, from a
-// whole read.
+// siteCookies are the default store's cookies of site and its subdomains,
+// from a whole read.
 func siteCookies(site string) ([]mygo.Cookie, error) {
+	return sessionCookies(mygo.DefaultSession(), site)
+}
+
+// sessionCookies are siteCookies of the store of s, nil the default one.
+func sessionCookies(s *mygo.Session, site string) ([]mygo.Cookie, error) {
 	wv2.PrepareRuntime()
+	if s == nil {
+		s = mygo.DefaultSession()
+	}
 	var mark func() error
 	if runtime.GOOS == "darwin" {
-		mark = func() error { return mygo.Cookies.Set(readMark) }
+		mark = func() error { return s.Cookies.Set(readMark) }
 	}
-	all, err := wholeRead(func() ([]mygo.Cookie, error) { return mygo.Cookies.List(mygo.CookieFilter{}) }, mark)
+	all, err := wholeRead(func() ([]mygo.Cookie, error) { return s.Cookies.List(mygo.CookieFilter{}) }, mark)
 	if err != nil {
 		return nil, err
 	}
@@ -374,10 +394,14 @@ func (w *web) Cookies() ([]dy.Cookie, error) {
 	if w.cookiesFn != nil {
 		return w.cookiesFn()
 	}
-	list, err := siteCookies("douyin.com")
+	list, err := sessionCookies(w.session.Load(), "douyin.com")
 	if err != nil {
 		return nil, err
 	}
+	return dyCookies(list), nil
+}
+
+func dyCookies(list []mygo.Cookie) []dy.Cookie {
 	cs := make([]dy.Cookie, len(list))
 	for i, k := range list {
 		cs[i] = dy.Cookie{Name: k.Name, Value: k.Value, Domain: k.Domain, Path: k.Path, Expires: k.Expires.Unix(),
@@ -386,7 +410,7 @@ func (w *web) Cookies() ([]dy.Cookie, error) {
 			cs[i].Expires = 0
 		}
 	}
-	return cs, nil
+	return cs
 }
 
 type loginCheck uint8
@@ -432,6 +456,7 @@ func resolveStartupLogin(
 // with its cookies; not, the client goes on anonymous and the login shows,
 // the first time and after a logout.
 func (a *app) startLogin() {
+	a.startLoginBusy = true // a switch waits for the login read here
 	authGen := a.web.authGen.Load()
 	var logoutSeq uint64
 	if a.c != nil {
@@ -456,6 +481,11 @@ func (a *app) startLogin() {
 			var saved bool
 			saved, err = a.c.SaveStartupCookies(cs, logoutSeq)
 			if err == nil && !saved {
+				a.post(func() {
+					if a.web.authGen.Load() == authGen {
+						a.startLoginBusy = false
+					}
+				})
 				return
 			}
 		case startupLoginLoggedOut:
@@ -468,6 +498,7 @@ func (a *app) startLogin() {
 			if a.web.authGen.Load() != authGen {
 				return
 			}
+			a.startLoginBusy = false
 			if err != nil && !wv2.IsRuntimeError(err) {
 				a.toast = "登录状态没读到：" + err.Error()
 			}
@@ -960,30 +991,25 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 	})
 }
 
-// logout forgets the login: WebKit's Douyin cookies, the client's, and
-// what the account showed.
+// logout forgets the login in use: its session's Douyin data, the client's
+// cookies, what the account showed, and the account kept (dy_accounts.go).
+// Another account kept, the first, goes on in its place.
 func (a *app) logout() {
-	a.signedIn = false
-	a.accountGen++
+	if a.acctBusy || a.loginOpen {
+		a.toast = "账号正在切换，请稍候"
+		return
+	}
+	a.startLoginBusy = false
 	a.loginGen++
 	a.web.authGen.Add(1)
 	if a.c != nil {
 		a.c.MarkLoggedOut()
 	}
-	if a.isMine(a.pages[0]) {
-		a.root(a.picks)
-	}
-	a.me, a.follows, a.shareFriends, a.mine, a.later, a.stacks = dy.User{}, nil, nil, nil, nil, nil
-	a.followLive, a.followLiveSync = nil, syncGate{}
-	a.followState, a.followBusy = nil, nil
-	a.videoFeedback, a.feedbackNotice = nil, nil
-	a.watched = nil // the account's, not the next one's
-	a.clearWatchedFile()
-	if a.watchTimer != nil {
-		a.watchTimer.Stop()
-		a.watchTimer = nil
-	}
-	a.web.destroy()
+	session := a.accounts.Current
+	next, ok := a.accounts.Remove(session)
+	a.saveAccounts()
+	a.resetAccount()
+	a.acctBusy = true
 	clearSite := a.web.clearCookiesFn
 	go func() {
 		var err error
@@ -992,16 +1018,18 @@ func (a *app) logout() {
 		}
 		if clearSite != nil {
 			clearSite()
-		} else if list, lerr := siteCookies("douyin.com"); lerr == nil {
-			for _, k := range list {
-				mygo.Cookies.Delete(k)
-			}
+		} else {
+			clearDouyinSession(session)
 		}
 		a.post(func() {
+			a.acctBusy = false
 			if err != nil {
 				a.toast = "退出登录时出错：" + err.Error()
 			} else {
 				a.toast = "已退出登录"
+			}
+			if ok {
+				a.switchAccount(next)
 			}
 		})
 	}()
@@ -1186,6 +1214,7 @@ func (a *app) loginPanel(c *ui.Context) {
 			a.web.touch()
 		}
 	}
+	a.settleAccountLogin()
 }
 
 // verify shows Douyin's verification (dy.ErrVerify) over the window for the

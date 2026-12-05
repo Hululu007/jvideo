@@ -105,50 +105,14 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 		{key: "mine", icon: iconUser, label: "我的", root: biliRootMine},
 	}
 
-	const dockItemH = float32(42)
-	estH := float32(16) + float32(len(items))*(dockItemH+5) + dockItemH + 5 + 9 // 历史 and its divider
-	dock := ui.Column(c.Key("bili-dock")).Absolute().Left(dockLeft).Top(max(66, (winH-estH)/2)).
-		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
-		Background(pal.dockTint).Border(1, pal.dockBorder).
-		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
-	progress := dock.AnimateTo("expand", onOff(dock.Hovered(), float32(1), 0), ui.Snappy)
-	progress = min(max(progress, 0), 1)
-	labelAlpha := min(max((progress-0.2)/0.8, 0), 1)
-	dock.Width(dockCollapsedW + (dockExpandedW-dockCollapsedW)*progress)
-
+	dock, look := a.dockFrame(c, "bili-dock", winH, len(items)+1, 1) // 历史 and its divider
 	dock.Children(func() {
-		if dockRow(c, "bili-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, labelAlpha) {
+		if dockRow(c, "bili-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
 			a.openHubHistory()
 		}
 		ui.Box(c.Key("bili-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
-			on := len(b.stack) == 0 && b.root == it.root
-			btn := ui.ButtonBase(c.Key("bili-dock:" + it.key)).Row().Height(dockItemH).PaddingX(11).
-				Gap(10).Radius(14).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(it.label)
-			bg, color := ui.Transparent, pal.muted
-			switch {
-			case on:
-				bg, color = pal.dockActiveBg, pal.accent
-			case btn.Hovered():
-				bg, color = pal.dockHoverBg, pal.text
-			}
-			btn.Background(btn.AnimateColor("bg", bg, ui.Animation{Duration: 140 * time.Millisecond, Oklab: true}))
-			iconScale := float32(1)
-			switch {
-			case btn.Pressed():
-				iconScale = 0.9
-			case btn.Hovered():
-				iconScale = 1.1
-			}
-			btn.Children(func() {
-				ui.Icon(c, it.icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
-				if labelAlpha > 0.01 {
-					ui.Text(c, it.label).FontSize(13.5).FontWeight(onOff(on, 600, 500)).
-						TextColor(color).SingleLine().Opacity(labelAlpha).
-						AnimatePose(ui.Pose{X: (1 - labelAlpha) * -6}, ui.Snappy)
-				}
-			})
-			if btn.Clicked() {
+			if dockRow(c, "bili-dock:"+it.key, it.icon, it.label, len(b.stack) == 0 && b.root == it.root, pal.accent, look, "") {
 				a.biliSelectRoot(it.root)
 			}
 		}
@@ -442,7 +406,7 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 			Center().FocusRing(false).Label("换一换").Shrink(0)
 		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 		rb.Children(func() {
-			ui.Icon(c, iconRefresh).Size(16, 16).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
+			spinningRefresh(c, rb, iconRefresh, 16).TextColor(onOff(rb.Hovered(), pal.accent, pal.text))
 			ui.Text(c, refreshLabel).FontSize(11.5).FontWeight(500).TextColor(onOff(rb.Hovered(), pal.accent, pal.text)).SingleLine()
 		})
 		if rb.Clicked() {
@@ -467,7 +431,7 @@ func (a *app) biliPopularView(c *ui.Context, b *biliApp) {
 			AlignItems(ui.Center).FocusRing(false).Label("刷新热门")
 		rb.Background(onOff(rb.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder)
 		rb.Children(func() {
-			ui.Icon(c, iconRefresh).Size(13, 13).TextColor(pal.text)
+			spinningRefresh(c, rb, iconRefresh, 13).TextColor(pal.text)
 			ui.Text(c, "刷新").FontSize(12.5).FontWeight(500).TextColor(pal.text).SingleLine()
 		})
 		if rb.Clicked() {

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -727,6 +728,43 @@ func TestHGSearchSuggestFilterAndEscape(t *testing.T) {
 	}
 }
 
+// 红果 answers its first few search pages, then the same results again with
+// has_more still set: a page with nothing new ends the list instead of
+// asking again every time the end shows.
+func TestHGSearchEndsWhenPagesRepeat(t *testing.T) {
+	svc := &stubHGService{
+		searchFn: func(_ context.Context, _, cursor string, _ hg.SearchFilter) (hg.Page[hg.Series], error) {
+			if cursor == "" {
+				return hg.Page[hg.Series]{Items: []hg.Series{{ID: "s1", Title: "万妖图录传第一季"}}, HasMore: true, Cursor: "6"}, nil
+			}
+			n, _ := strconv.Atoi(cursor)
+			return hg.Page[hg.Series]{
+				Items:   []hg.Series{{ID: "s1", Title: "万妖图录传第一季"}, {ID: "s2", Title: "万妖图录传第二季"}},
+				HasMore: true, Cursor: strconv.Itoa(n + 20),
+			}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgSearch("万妖图录")
+	waitUntil(t, a, tt, "the list ends", func() bool { return tt.HasText("没有更多了") })
+	for range 5 { // the end in view asks for nothing more
+		tt.Frame()
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	svc.mu.Lock()
+	calls := len(svc.searchCalls)
+	svc.mu.Unlock()
+	if calls != 3 || !tt.HasText("万妖图录传第二季") {
+		t.Fatalf("search requests = %d, want 3: first, the one that adds 第二季, the one that adds nothing", calls)
+	}
+}
+
 func TestHGDetailFavoritePersistencePlayerAndTrackView(t *testing.T) {
 	svc := &stubHGService{
 		discoverFn: func(context.Context, string, string) (hg.Page[hg.Series], error) {
@@ -1068,5 +1106,56 @@ func TestHGTrackOpensOnRecentWithoutFavorites(t *testing.T) {
 	tt.Frame()
 	if tt.HasText("只看没追的剧") {
 		t.Fatalf("picking 我的追剧 should show favorites only: %q", tt.Texts())
+	}
+}
+
+// #155: 收起筛选 folds the filter rows to one of what is picked, the 全部
+// options left out, and 展开筛选 in its place, or a pick, unfolds them.
+func TestHGFilterFold(t *testing.T) {
+	svc := &stubHGService{
+		filterPanelFn: func(context.Context, string) ([]hg.FilterRow, error) {
+			return []hg.FilterRow{
+				{Key: "theme", Options: []hg.FilterOption{{Name: "全部题材", Value: "", Selected: true}, {Name: "古装", Value: "ancient"}}},
+				{Key: "sort", Options: []hg.FilterOption{{Name: "全部推荐", Value: "0", Selected: true}, {Name: "最高热度", Value: "2"}}},
+			}, nil
+		},
+		filterFn: func(context.Context, string, map[string]string, string) (hg.Page[hg.Series], error) {
+			return hg.Page[hg.Series]{Items: []hg.Series{{ID: "1", Title: "某部剧"}}}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	if err := tt.Click("分类"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "filter loaded", func() bool { return a.hg.filterPanelLoaded && a.hg.filterResult.loaded })
+	if err := tt.Click("古装"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "古装 loaded", func() bool { return a.hg.filterResult.loaded && !a.hg.filterResult.loading })
+
+	if err := tt.Click("收起筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("古装") || tt.HasText("全部题材") || tt.HasText("最高热度") || !tt.HasText("某部剧") {
+		t.Fatalf("folded: %q", tt.Texts())
+	}
+	if err := tt.Click("展开筛选"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("全部题材") || !tt.HasText("最高热度") {
+		t.Fatalf("unfolded: %q", tt.Texts())
+	}
+	tt.Click("收起筛选")
+	tt.Frame()
+	if err := tt.Click("古装"); err != nil { // the pick unfolds too
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("全部题材") {
+		t.Fatalf("a pick clicked, still folded: %q", tt.Texts())
 	}
 }

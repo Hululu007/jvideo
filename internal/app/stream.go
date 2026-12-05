@@ -53,6 +53,15 @@ const noPictureFor = 20 * time.Second
 
 var errNoPicture = errors.New("media: the stream sent no picture for 20 s")
 
+// vodStallReload is how long an on-demand video may show no new picture
+// before the feed opens it again: past the slowest start on a working line,
+// 9.9 s in 36 (#121). vodReloadGap keeps a reopened stream to its own
+// noPictureFor.
+const (
+	vodStallReload = 10 * time.Second
+	vodReloadGap   = 30 * time.Second
+)
+
 const livePictureTimeout = 5 * time.Second
 
 var errLivePictureStalled = errors.New("media: live picture stopped advancing for 5 s")
@@ -296,7 +305,7 @@ func video(c *ui.Context, p videoPlayer) ui.Element {
 				c.After(30 * time.Millisecond)
 			}
 			s.watch(c.Now(), c.Preferences().ReduceMotion)
-			if s.room && !s.paused {
+			if !s.paused {
 				c.After(500 * time.Millisecond) // MF can stop waking the window on a stall.
 			}
 			return element

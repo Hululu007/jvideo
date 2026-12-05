@@ -1391,6 +1391,70 @@ func TestMine(t *testing.T) {
 	}
 }
 
+// 我的 opened from elsewhere shows its own back button and name, and that
+// button goes back to the page it was opened from, over it as it was.
+func TestMineBackReturnsToWhereItCameFrom(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, me: dy.User{ID: "me", Name: "我自己"}})
+	a.mine = map[string]*page{}
+	for _, n := range mineTabs {
+		a.mine[n] = stub(n, 1)
+		a.mine[n].grid = true
+	}
+	a.mineTab = "作品"
+	author := stub("作者", 1)
+	a.open(author)
+	tt := newTester(a)
+	tt.Frame()
+	if a.pages[0] == nil || a.cur() != author {
+		t.Fatalf("open over the feed: %q", a.cur().title)
+	}
+	if err := tt.Click("我的"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.cur() != a.mine["作品"] || !tt.HasText("我的") || !tt.HasText("返回") {
+		t.Fatalf("我的 shows %q, back %v", tt.Texts(), tt.HasText("返回"))
+	}
+	if err := tt.Click("返回"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.cur() != author || len(a.pages) != 2 {
+		t.Fatalf("back went to %q, %d pages", a.cur().title, len(a.pages))
+	}
+	// A video of 我的 playing: back goes to its covers first, then from 我的,
+	// and the video stops as it leaves.
+	tt.Click("我的")
+	tt.Frame()
+	works := a.mine["作品"]
+	a.play(works, 0)
+	ready(t, works.list[0])
+	tt.Frame()
+	if err := tt.Click("返回"); err != nil {
+		t.Fatal(err)
+	}
+	if a.cur() != works || works.playing {
+		t.Fatalf("back from a video of 我的 went to %q, playing %v", a.cur().title, works.playing)
+	}
+	tt.Frame()
+	if err := tt.Click("返回"); err != nil {
+		t.Fatal(err)
+	}
+	if a.cur() != author || works.list[0].vp != nil {
+		t.Fatalf("back from 我的 went to %q, its video kept %v", a.cur().title, works.list[0].vp)
+	}
+	tt.Frame()
+	// A root pressed from 我的 still restores what was over it: the page 我的
+	// was opened from, author above it.
+	tt.Click("我的")
+	tt.Frame()
+	tt.Click("推荐")
+	tt.Frame()
+	if a.pages[0] != a.feed || a.cur() != author || len(a.pages) != 2 {
+		t.Fatalf("推荐 from 我的: %q, %d pages", a.cur().title, len(a.pages))
+	}
+}
+
 // Each root comes back as it was left: a video played from 精选, a page
 // opened over 精选. Pressed with pages over it, a root shows itself.
 func TestRootsKeepWhatWasOpen(t *testing.T) {
@@ -1590,11 +1654,11 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	if p.idx != 0 {
 		t.Fatal("rejected feedback advanced the video")
 	}
-	tt.Key(0, ui.KeyR)
+	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 1")
 	if !tt.HasText("正在标记不感兴趣…") || p.idx != 0 {
-		t.Fatalf("R should acknowledge the press without advancing: %v", tt.Texts())
+		t.Fatalf("Alt+R should acknowledge the press without advancing: %v", tt.Texts())
 	}
 	reply <- nil
 	waitFor(t, a, tt, func() bool { return p.idx == 1 && tt.HasText("已标记不感兴趣") })
@@ -1604,7 +1668,7 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	}
 
 	a.lastNav = time.Time{}
-	tt.Key(0, ui.KeyR)
+	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 2")
 	tt.Key(0, ui.KeyDown)
@@ -1621,7 +1685,7 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	t.Cleanup(func() { close(next) })
 	p.next = func() ([]dy.Video, error) { return <-next, nil }
 	p.done = false
-	tt.Key(0, ui.KeyR)
+	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 3")
 	reply <- nil
@@ -1651,8 +1715,9 @@ func waitFor(t *testing.T, a *app, tt *ui.Tester, ok func() bool) {
 
 // 分享 opens a panel of whom Douyin's share panel offers, not everyone
 // followed (#53), which its search narrows, typing a space without pausing;
-// a 分享 sends the video to one, showing 发送中… then 已分享; one that fails
-// goes back to 分享 and says why.
+// opening it loads the video's page, where sharing goes, ahead (#134); a 分享
+// sends the video to one, showing 发送中… then 已分享; one that fails goes
+// back to 分享 and says why.
 func TestSharePanel(t *testing.T) {
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
@@ -1665,9 +1730,20 @@ func TestSharePanel(t *testing.T) {
 	answer := make(chan error)
 	var sent []string
 	a.sendShare = func(v dy.Video, u dy.Sharee) error { sent = append(sent, v.ID+" "+u.Name); return <-answer }
+	prepared := make(chan string, 1)
+	a.prepareShare = func(v dy.Video) error { prepared <- v.ID; return nil }
+	a.signedIn = true
 	tt := newTester(a)
 	if err := tt.Click("分享"); err != nil {
 		t.Fatal(err)
+	}
+	select {
+	case id := <-prepared:
+		if id != "42" {
+			t.Fatalf("loaded ahead the page of %q", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("opening 分享 loaded no page ahead")
 	}
 	tt.Frame()
 	if !tt.HasText("载入中…") {
@@ -2260,6 +2336,44 @@ func TestRefresh(t *testing.T) {
 	settle()
 	if first() != "第3批" {
 		t.Fatalf("the tab shown pressed again: %q", first())
+	}
+}
+
+// #147: 推荐 has a 刷新推荐 button by the mark, which loads the feed anew from
+// the first video, as the dock's 推荐 pressed again does.
+func TestFeedRefreshButton(t *testing.T) {
+	batch := 0
+	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		batch++
+		return []dy.Video{{ID: fmt.Sprint("b", batch, "a"), Desc: fmt.Sprint("第", batch, "批"), Author: "作者"}, {ID: fmt.Sprint("b", batch, "b"), Author: "作者"}}, nil
+	}}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 64)})
+	tt := newTester(a)
+	settle := func() {
+		for a.feed.fetching || len(a.feed.list) == 0 {
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(2 * time.Second):
+				t.Fatal("the feed never loaded")
+			}
+		}
+		tt.Frame()
+	}
+	a.fill()
+	settle()
+	a.feed.idx = 1
+	if err := tt.Click("刷新推荐"); err != nil {
+		t.Fatal(err)
+	}
+	settle()
+	if a.feed.idx != 0 || a.feed.list[0].v.Desc == "第1批" || strings.HasPrefix(a.feed.list[0].v.ID, "b1") {
+		t.Fatalf("after 刷新推荐: at %d of %q", a.feed.idx, a.feed.list[0].v.Desc)
+	}
+	a.root(a.picks)
+	tt.Frame()
+	if tt.HasText("刷新推荐") {
+		t.Fatal("刷新推荐 shows on 精选")
 	}
 }
 
@@ -3141,5 +3255,39 @@ func TestAccountCard(t *testing.T) {
 	}
 	if a.cur() != a.mine["收藏"] {
 		t.Fatalf("press on 我的收藏 opened %q", a.cur().title)
+	}
+}
+
+// The speaker opens its slider on hover and mutes on a press (#160); a drag
+// of the slider that strays past its top keeps it open and reaches full
+// volume, and the slider closes once the pointer leaves.
+func TestVolumeHoverSlider(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, volume: 0.5})
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Justify(ui.End).Padding(20).Children(func() { a.volumeButton(c) })
+	}, 400, 400)
+	b, _ := tt.Find("静音")
+	tt.Move(b.X+b.W/2, b.Y+b.H/2)
+	tt.Frame()
+	s, ok := tt.Find("音量大小")
+	if !ok || !a.volumeOpen {
+		t.Fatalf("hovering the speaker did not open the slider: %q", tt.Texts())
+	}
+	x := s.X + s.W/2
+	tt.Move(x, s.Y+s.H/2)
+	tt.Press(x, s.Y+s.H/2)
+	tt.Move(x, s.Y-40)
+	tt.Frame()
+	if !a.volumeOpen || a.volume != 1 {
+		t.Fatalf("a drag past the top: open %v, volume %v; want open at 1", a.volumeOpen, a.volume)
+	}
+	tt.Release(x, s.Y-40)
+	tt.Move(300, 20)
+	tt.Frame()
+	if a.volumeOpen {
+		t.Fatal("the slider stayed open with the pointer away")
+	}
+	if err := tt.Click("静音"); err != nil || !a.muted {
+		t.Fatalf("pressing the speaker did not mute: %v", err)
 	}
 }

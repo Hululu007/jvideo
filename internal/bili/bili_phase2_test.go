@@ -465,3 +465,51 @@ func TestSubtitlesChaptersAndInteractions(t *testing.T) {
 		t.Fatalf("unexpected progress payloads: dm=%+v hist=%+v", requests["/x/v2/dm/post"], requests["/x/v2/history/report"])
 	}
 }
+
+// VideoDetail carries the video's tags; a failed tag request still leaves
+// the video to play.
+func TestVideoDetailTags(t *testing.T) {
+	tagsFail := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/x/frontend/finger/spi":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{"b_3": "b3", "b_4": "b4"}})
+		case "/x/web-interface/nav":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": -101, "data": map[string]any{"wbi_img": map[string]any{
+				"img_url": "https://i0.hdslb.com/bfs/wbi/7cd084941338484aae1ad9425b84077c.png",
+				"sub_url": "https://i0.hdslb.com/bfs/wbi/4932caff0ff746eab6f01bf08b70ac45.png",
+			}}})
+		case "/x/web-interface/wbi/view":
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": map[string]any{
+				"aid": 1, "bvid": "BV1aa411c7m1", "cid": 10, "title": "视频",
+				"pages": []map[string]any{{"cid": 10, "page": 1, "part": "P1", "duration": 60}},
+			}})
+		case "/x/web-interface/view/detail/tag":
+			if tagsFail {
+				_ = json.NewEncoder(w).Encode(map[string]any{"code": -404, "message": "啥都木有"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"code": 0, "data": []map[string]any{
+				{"tag_id": 1, "tag_name": "原神"}, {"tag_id": 2, "tag_name": " 游戏攻略 "}, {"tag_id": 3, "tag_name": "原神"},
+			}})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := New(Config{ProfileDir: t.TempDir(), HTTPClient: srv.Client(), BaseURL: srv.URL, WebURL: srv.URL})
+
+	d, err := c.VideoDetail(context.Background(), "BV1aa411c7m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(d.Tags, ",") != "原神,游戏攻略" {
+		t.Fatalf("tags = %q", d.Tags)
+	}
+
+	tagsFail = true
+	d, err = c.VideoDetail(context.Background(), "BV1aa411c7m1")
+	if err != nil || d.Title != "视频" || len(d.Tags) != 0 {
+		t.Fatalf("with tags failing: detail=%+v err=%v", d, err)
+	}
+}

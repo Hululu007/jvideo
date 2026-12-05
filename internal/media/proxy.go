@@ -232,6 +232,13 @@ func CloseIdleConnections() {
 	}
 }
 
+// DropIdleConnections closes the proxies' pooled upstream connections, for
+// a player opened again after its stream went quiet without closing: the
+// connections pooled with the one that stalled may be dead as well (#121).
+func DropIdleConnections() {
+	CloseIdleConnections()
+}
+
 // fetch sends req through client; a read of the response's body fails
 // once it waited upstreamIdle for bytes.
 func fetch(client *http.Client, req *http.Request) (*http.Response, error) {

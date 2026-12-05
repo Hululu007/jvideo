@@ -185,3 +185,67 @@ func TestStreamMustAdvanceForMutedVisiblePlayback(t *testing.T) {
 		})
 	}
 }
+
+// stallFor has p play for d with no new picture, drawn every half second
+// as the feed draws it.
+func stallFor(p *streamPlayer, from time.Time, d time.Duration) {
+	for at := time.Duration(0); at <= d; at += 500 * time.Millisecond {
+		p.watchState(from.Add(at), false, false, true, 0)
+	}
+}
+
+// #121: an on-demand stream that stops sending on a reused connection
+// waits out timeouts past the 20 s before 重新加载 shows. The feed opens it
+// again on its own after 10 s with no picture, once: a reopened stream
+// that stalls as well shows 重新加载.
+func TestFeedReopensVideoThatShowsNoPicture(t *testing.T) {
+	if testing.Short() {
+		t.Skip("opens a real stream")
+	}
+	path, err := filepath.Abs("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := stub("推荐", 1)
+	s := p.list[0]
+	s.loading = false
+	s.v.PlayURL = "file://" + path
+	live, err := media.OpenVideo(t.Context(), s.v.PlayURL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stalled := &streamPlayer{live: live}
+	s.live, s.vp = live, stalled
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 16)})
+	defer a.release(s)
+
+	t0 := time.Now()
+	stallFor(stalled, t0, 9*time.Second)
+	if a.switchStream(s) {
+		t.Fatal("reopened a video that waited 9 s, within a slow start")
+	}
+	stallFor(stalled, t0.Add(9500*time.Millisecond), 500*time.Millisecond)
+	if !a.switchStream(s) {
+		t.Fatal("a video with no picture for 10 s was not reopened")
+	}
+	for s.vp == nil || s.vp == stalled {
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(5 * time.Second):
+			t.Fatalf("video was not reopened: vp=%v err=%v", s.vp, s.err)
+		}
+	}
+	if !stalled.closed {
+		t.Fatal("the stalled player was left open")
+	}
+
+	again, ok := s.vp.(*streamPlayer)
+	if !ok {
+		t.Fatalf("reopened player %T", s.vp)
+	}
+	stallFor(again, t0.Add(12*time.Second), 10*time.Second)
+	if a.switchStream(s) {
+		t.Fatal("reopened again right after a reopen: 重新加载 never shows")
+	}
+}

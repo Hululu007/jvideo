@@ -1659,7 +1659,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		radius = 0
 	}
 	box := ui.Box(c.Key("hg-stage")).Grow(1).Radius(radius).Clip().Background(ui.RGB(0, 0, 0))
-	if nativePlayer(hp.pl.vp) {
+	if nativePlayer(hp.pl.vp) && !a.pipOn {
 		box.Background(ui.Color{})
 	}
 	box.HandleInput(func(ev ui.InputEvent) bool {
@@ -1682,21 +1682,24 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	})
 
 	box.Children(func() {
-		picture := ui.Box(c.Key("hg-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
-			switch {
-			case ev.Kind == ui.InputPointerDown && ev.Button == 0:
-				return true
-			case ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0:
-				a.hgTogglePlay()
-				return true
-			}
-			return false
-		})
+		picture := ui.Box(c.Key("hg-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if !a.pipOn {
+			picture.HandleInput(func(ev ui.InputEvent) bool {
+				switch {
+				case ev.Kind == ui.InputPointerDown && ev.Button == 0:
+					return true
+				case ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0:
+					a.hgTogglePlay()
+					return true
+				}
+				return false
+			})
+		}
 
 		bounds := box.Bounds()
 		now := c.Now()
 		px, py, over := box.PointerPosition()
-		overBar := over && bounds.H > 0 && py >= bounds.H-72
+		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 		overOverlay := over && !a.clear && hp.hud.overlayHovered
 		pinned := hp.paused || hp.dragging || hp.loading || hp.listLoading ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
@@ -1717,6 +1720,10 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		a.contextMenu(picture, func(m *ui.Menu) { a.hgStageContextMenu(m, hp) })
 
 		picture.Children(func() {
+			if hp.pl.vp != nil && a.pipOn { // playing in 小窗 (#150): a player shows in one place at a time
+				a.inPip(c, h.img.get(hp.coverOf(hp.epIdx)))
+				return
+			}
 			if hp.pl.vp != nil {
 				a.mainVideo.video(c, hp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
 			}
@@ -1926,6 +1933,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 	widths := hgBarWidth
 	if portrait {
 		widths[hgBarPortrait] = 0
+		widths[hgBarPip] = 0
 	}
 	show := fitBar(w-fit.width(), base, widths[:])
 	col := ui.Column(c.Key("hg-controls")).Absolute().Left(0).Right(0).Bottom(0).
@@ -2010,6 +2018,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 			}
 			if !portrait {
 				a.fitButton(c, "hg-fit", fit)
+				if show[hgBarPip] && iconButton(c.Key("hg-pip"), iconPip, 16, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
+					a.setPip(!a.pipOn)
+				}
 
 				if iconButton(c.Key("hg-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
 					a.toggleTheater()
@@ -2031,6 +2042,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				}
 			}
 		})
+		a.rotateVideoButton(c, rotationVODBottom)
 	})
 }
 
@@ -2043,6 +2055,7 @@ const (
 	hgBarNav hgBarItem = iota // 上一集 and 下一集
 	hgBarEpisodes
 	hgBarPortrait
+	hgBarPip // 小窗 (#150), before 评论: watched over other work, the stage often narrow
 	hgBarComments
 	hgBarDanmaku
 	hgBarSpeed
@@ -2057,7 +2070,7 @@ const (
 // hgBarWidth is how much of the bar each takes with the gap before it, as
 // laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
 // 弹幕 input as Douyin's barInput).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 49, 36, 49, 76, 49, 34, 73, 270}
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 49, 36, 49, 76, 49, 34, 73, 270}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.

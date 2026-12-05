@@ -279,7 +279,7 @@ func TestSearchPromptAskedOnce(t *testing.T) {
 func TestSheetTabsFitNarrowPanel(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	sh := &sheet{total: 123456, done: true, v: dy.Video{ID: "v", AuthorID: "au", Mix: dy.Mix{ID: "m", Name: "某剧"}}}
-	labels := []string{"评论 " + count(sh.total), "合集", "TA的作品", "相关推荐", "关闭评论"}
+	labels := []string{"TA的作品", "评论 " + count(sh.total), "合集", "相关推荐", "关闭评论"}
 	widths := func(winW int) []ui.Rect {
 		tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, winW, 760)
 		var rs []ui.Rect
@@ -514,6 +514,26 @@ func TestSubLineKeepsLikes(t *testing.T) {
 	likes, ok2 := tt.Find("♥ " + count(123456))
 	if !ok1 || !ok2 || likes.X+likes.W > 340 || likes.X < name.X+name.W || likes.Y > name.Y+name.H/2 || name.H > likes.H*1.5 {
 		t.Fatalf("name %+v, likes %+v; texts %q", name, likes, tt.Texts())
+	}
+}
+
+// A first page of 相关推荐 too short to scroll never brings the list near
+// its end by scrolling: 更多 is there, and pressing it loads the next page
+// (#165 loads on scroll otherwise).
+func TestShortSheetListOffersMore(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	sh := &sheet{done: true, tab: sheetTabRelated, v: dy.Video{ID: "v"}}
+	sh.rel = &sheetFeed{
+		items: []dy.Video{{ID: "r1", Desc: "相关一"}, {ID: "r2", Desc: "相关二"}},
+		next:  func() ([]dy.Video, error) { return []dy.Video{{ID: "r3", Desc: "相关三"}}, nil },
+	}
+	tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, 1100, 760)
+	if err := tt.Click("更多"); err != nil {
+		t.Fatalf("no 更多 under a short list: %v; texts %q", err, tt.Texts())
+	}
+	(<-a.posted)()
+	if len(sh.rel.items) != 3 {
+		t.Fatalf("更多 loaded %d videos, want 3", len(sh.rel.items))
 	}
 }
 
