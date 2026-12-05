@@ -64,6 +64,8 @@ const (
 	actHGComments
 	actNotInterested
 	actRecommend
+	actRotateVideo
+	actResetRotation
 	actCount
 	actNone keyActionID = -1
 )
@@ -100,7 +102,7 @@ var keyActions = [actCount]keyAction{
 			a.like(s)
 		}
 	}},
-	actNotInterested: {"notInterested", scopeDouyinOnly, "不感兴趣（抖音推荐）", key1(ui.KeyR), func(a *app, s *slot) {
+	actNotInterested: {"notInterested", scopeDouyinOnly, "不感兴趣（抖音推荐）", []keyCombo{{ui.Alt, ui.KeyR}}, func(a *app, s *slot) {
 		a.sendVideoFeedback(s, feedbackNotInterested)
 	}},
 	actRecommend: {"recommend", scopeDouyinOnly, "推荐给朋友 / 取消推荐（抖音）", key1(ui.KeyP), func(a *app, s *slot) {
@@ -141,6 +143,9 @@ var keyActions = [actCount]keyAction{
 		a.toast = onOff(a.dmOff, "已关闭弹幕", "已开启弹幕")
 	}},
 
+	actRotateVideo:   {"rotateVideo", scopePlayer, "顺时针旋转画面 90°", key1(ui.KeyR), func(a *app, _ *slot) { a.videoRotation.rotate(false) }},
+	actResetRotation: {"resetRotation", scopePlayer, "画面回正", []keyCombo{{ui.Shift, ui.KeyR}}, func(a *app, _ *slot) { a.videoRotation.rotate(true) }},
+
 	actHGComments: {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
 }
 
@@ -178,7 +183,7 @@ var keyGroups = []struct {
 	{"播放", []fixedKey{
 		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集）"},
 		{"?", "快捷键列表"},
-	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset}},
+	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"红果短剧", nil, []keyActionID{actHGComments}},
 	{"窗口", []fixedKey{
@@ -330,8 +335,8 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		}
 		b[id] = bind(combos)
 	}
-	// Existing custom bindings keep R or P when a new default overlaps them.
-	for _, id := range []keyActionID{actNotInterested, actRecommend} {
+	// Existing custom bindings take precedence over defaults added later.
+	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})
@@ -815,6 +820,8 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 			active = a.canMarkNotInterested(s)
 		case actRecommend:
 			active = a.canRecommend(s)
+		case actRotateVideo, actResetRotation:
+			active = a.videoRotation.player != nil
 		}
 		if run == nil || !active {
 			continue

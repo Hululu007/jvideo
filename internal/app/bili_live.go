@@ -942,7 +942,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		bounds := box.Bounds()
 		now := c.Now()
 		px, py, over := box.PointerPosition()
-		overBar := over && bounds.H > 0 && py >= bounds.H-64
+		overBar := over && bounds.H > 0 && (py >= bounds.H-64 || a.overVideoRotation(px, py, bounds, rotationLiveBottom))
 		pinned := lp.paused || lp.loading || lp.errMsg != "" || a.pipOn || lp.qualityOpen || lp.volumeOpen || lp.subtitleOpen || lp.dmSettingsOpen || overBar
 		wantControls, hideIn := lp.hud.want(fmt.Sprintf("live:%d", lp.room.RoomID), now, px, py, over, pinned)
 		if hideIn > 0 {
@@ -1138,6 +1138,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				if show[biliLiveBarDrawer] && chip(c.Key("blive-drawer-toggle"), onOff(lp.drawerOpen, "收起栏", "展开栏"), lp.drawerOpen).Label("切换侧栏").Clicked() {
 					lp.drawerOpen = !lp.drawerOpen
 				}
+				a.rotateVideoButton(c, rotationLiveBottom)
 			})
 		}
 		a.stageIndicator(c)

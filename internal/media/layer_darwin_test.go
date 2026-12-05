@@ -195,23 +195,29 @@ func TestLayerMasksOnlyWhenCropped(t *testing.T) {
 	for _, step := range []struct {
 		clip   ui.Rect
 		radius float32
-		masked bool
+		turns  int
+		bounds layerRect
+		mask   layerRect
 	}{
-		{whole, 0, false},
-		{ui.Rect{X: 0, Y: 100, W: 400, H: 125}, 0, true}, // scrolled half out of its list
-		{whole, 12, false},
+		{whole, 0, 0, layerRect{W: 400, H: 225}, layerRect{}},
+		{ui.Rect{Y: 100, W: 400, H: 125}, 0, 0, layerRect{W: 400, H: 225}, layerRect{W: 400, H: 125}},
+		{ui.Rect{Y: 100, W: 400, H: 125}, 0, 1, layerRect{W: 225, H: 400}, layerRect{X: 100, W: 125, H: 400}},
+		{whole, 12, 0, layerRect{W: 400, H: 225}, layerRect{}},
 	} {
-		var mask objc.ID
+		var bounds, maskFrame layerRect
 		onMain(func() {
-			if err = layer.PlaceIn(window, whole, step.clip, false, step.radius); err == nil {
-				mask = layer.layer.Send(sel("mask"))
+			if err = layer.PlaceIn(window, whole, step.clip, false, step.radius, step.turns); err == nil {
+				bounds = objc.Send[layerRect](layer.layer, sel("bounds"))
+				if mask := layer.layer.Send(sel("mask")); mask != 0 {
+					maskFrame = objc.Send[layerRect](mask, sel("frame"))
+				}
 			}
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if (mask != 0) != step.masked {
-			t.Fatalf("clip %v: mask attached %v, want %v", step.clip, mask != 0, step.masked)
+		if bounds != step.bounds || maskFrame != step.mask {
+			t.Fatalf("%d°, clip %v: bounds %v, mask %v, want %v and %v", step.turns*90, step.clip, bounds, maskFrame, step.bounds, step.mask)
 		}
 	}
 	onMain(func() {

@@ -14,6 +14,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -242,6 +243,8 @@ func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned boo
 type app struct {
 	win                 *mygo.Window
 	mainVideo, pipVideo nativeSurface
+	videoRotation       videoRotation
+	captureMu           sync.Mutex
 	c                   *dy.Client
 	dir                 string
 	cacheDir            string            // persistent cache root (empty in tests unless explicitly configured)

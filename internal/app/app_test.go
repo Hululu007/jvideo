@@ -1655,11 +1655,11 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	if p.idx != 0 {
 		t.Fatal("rejected feedback advanced the video")
 	}
-	tt.Key(0, ui.KeyR)
+	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 1")
 	if !tt.HasText("正在标记不感兴趣…") || p.idx != 0 {
-		t.Fatalf("R should acknowledge the press without advancing: %v", tt.Texts())
+		t.Fatalf("Alt+R should acknowledge the press without advancing: %v", tt.Texts())
 	}
 	reply <- nil
 	waitFor(t, a, tt, func() bool { return p.idx == 1 && tt.HasText("已标记不感兴趣") })
@@ -1669,7 +1669,7 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	}
 
 	a.lastNav = time.Time{}
-	tt.Key(0, ui.KeyR)
+	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 2")
 	tt.Key(0, ui.KeyDown)
@@ -1686,7 +1686,7 @@ func TestVideoFeedbackMenuAndSkip(t *testing.T) {
 	t.Cleanup(func() { close(next) })
 	p.next = func() ([]dy.Video, error) { return <-next, nil }
 	p.done = false
-	tt.Key(0, ui.KeyR)
+	tt.Key(ui.Alt, ui.KeyR)
 	tt.Frame()
 	checkSent("skip 3")
 	reply <- nil
