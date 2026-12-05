@@ -727,12 +727,21 @@ func (a *app) avatar(c *ui.Context, p palette, url, name string, size float32) {
 func (a *app) topBar(c *ui.Context, p *page) {
 	ui.Row(c).Height(topBarHeight).Padding(0, 8, 0, brandBarLeft()).Gap(4).AlignItems(ui.Center).DragWindow().Children(func() {
 		a.topLeft(c, "top-left", func() {
-			if len(a.pages) > 1 || p.grid && p.playing {
+			// 我的 is a root, so it names itself here and backs to the pages it
+			// was opened over; any page over it backs as usual.
+			mine := a.isMine(p) && p == a.pages[0] && a.mineFrom != nil && !(p.grid && p.playing) // a video of it plays: back to its covers first
+			if mine || len(a.pages) > 1 || p.grid && p.playing {
 				if iconButton(c.Key("back"), iconBack, 18, pal.muted, "返回").Clicked() {
-					a.back()
+					if mine {
+						a.backMine()
+					} else {
+						a.back()
+					}
 				}
 			}
-			if a.pages[0] != p || p.grid && p.playing {
+			if mine {
+				ui.Text(c, "我的").FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
+			} else if a.pages[0] != p || p.grid && p.playing {
 				ui.Text(c, p.title).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 			} else { // a root, which the dock names: the brand switcher
 				a.brandSwitcher(c)
