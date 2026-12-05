@@ -46,10 +46,13 @@ type slot struct {
 
 	liking, saving bool // a like or a save of it on its way to Douyin
 
-	resume     time.Duration // where to go on from once opened again
-	seekTarget time.Duration
-	seeking    bool
-	dmGen      int // counts seeks: bullet comments loaded before one are let go
+	resume time.Duration // where to go on from once opened again
+	// stallReloadAt is when the feed last opened this video again for
+	// showing no picture (reloadStalledVideo).
+	stallReloadAt time.Time
+	seekTarget    time.Duration
+	seeking       bool
+	dmGen         int // counts seeks: bullet comments loaded before one are let go
 
 	danmaku   []dy.Danmaku  // the bullet comments loaded, in time order
 	dm        dmField       // where they fly
@@ -3065,9 +3068,13 @@ func vodPlayers(ctx context.Context, stream *media.Live, native bool, resume tim
 
 // A room that never produced a picture tries the next candidate. Once it
 // has played, reopen at the live edge with the room's current stream URLs.
+// An on-demand video reopens where it got to (reloadStalledVideo).
 func (a *app) switchStream(s *slot) bool {
-	if s.v.Live == nil || s.vp == nil || a.paused {
+	if s.vp == nil || a.paused {
 		return false
+	}
+	if s.v.Live == nil {
+		return a.reloadStalledVideo(s)
 	}
 	vp := s.vp
 	ready, cause := videoPictureReady(vp), vp.Err()
@@ -3088,6 +3095,31 @@ func (a *app) switchStream(s *slot) bool {
 			a.release(s)
 			a.prepare(s)
 		}
+	})
+	return true
+}
+
+// reloadStalledVideo opens an on-demand video again, where it got to, once
+// it played vodStallReload with no new picture: a stream that stopped
+// sending on a reused connection waits out timeouts longer than the 20 s
+// before 重新加载 shows (#121). The pooled connections go too, as suspect
+// as the one that stalled. One reload per vodReloadGap, so a video that
+// stalls again shows 重新加载.
+func (a *app) reloadStalledVideo(s *slot) bool {
+	vp := s.vp
+	wait := pictureWait(vp)
+	if wait < vodStallReload || time.Since(s.stallReloadAt) < vodReloadGap {
+		return false
+	}
+	s.stallReloadAt = time.Now()
+	a.post(func() {
+		if s.vp != vp || a.paused {
+			return
+		}
+		log.Printf("douyin: reopen video %s: no picture for %v", s.v.ID, wait.Round(100*time.Millisecond))
+		media.DropIdleConnections()
+		a.release(s)
+		a.prepare(s)
 	})
 	return true
 }
