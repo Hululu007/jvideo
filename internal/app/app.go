@@ -376,7 +376,9 @@ type app struct {
 	qualityOpen         bool           // the bar's menus
 	speedOpen           bool
 	volumeOpen          bool
-	pip                 *mygo.Window // 小窗, which shows the current video over other windows
+	volumeRect          ui.Rect        // the volume slider's box as laid out last, so the speaker and it hover as one
+	volumeHeld          bool           // the volume slider pressed: it stays open while the drag strays
+	pip                 *mygo.Window   // 小窗, which shows the current video over other windows
 	pipOn               bool
 	biliAutoPipActive   bool    // true when the active 小窗 was opened automatically by Bilibili navigation
 	alwaysOnTop         bool    // 窗口置顶: session-only, resets to false on restart

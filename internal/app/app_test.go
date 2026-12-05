@@ -3220,3 +3220,37 @@ func TestAccountCard(t *testing.T) {
 		t.Fatalf("press on 我的收藏 opened %q", a.cur().title)
 	}
 }
+
+// The speaker opens its slider on hover and mutes on a press (#160); a drag
+// of the slider that strays past its top keeps it open and reaches full
+// volume, and the slider closes once the pointer leaves.
+func TestVolumeHoverSlider(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, volume: 0.5})
+	tt := ui.NewTester(func(c *ui.Context) {
+		ui.Column(c).Fill().Justify(ui.End).Padding(20).Children(func() { a.volumeButton(c) })
+	}, 400, 400)
+	b, _ := tt.Find("静音")
+	tt.Move(b.X+b.W/2, b.Y+b.H/2)
+	tt.Frame()
+	s, ok := tt.Find("音量大小")
+	if !ok || !a.volumeOpen {
+		t.Fatalf("hovering the speaker did not open the slider: %q", tt.Texts())
+	}
+	x := s.X + s.W/2
+	tt.Move(x, s.Y+s.H/2)
+	tt.Press(x, s.Y+s.H/2)
+	tt.Move(x, s.Y-40)
+	tt.Frame()
+	if !a.volumeOpen || a.volume != 1 {
+		t.Fatalf("a drag past the top: open %v, volume %v; want open at 1", a.volumeOpen, a.volume)
+	}
+	tt.Release(x, s.Y-40)
+	tt.Move(300, 20)
+	tt.Frame()
+	if a.volumeOpen {
+		t.Fatal("the slider stayed open with the pointer away")
+	}
+	if err := tt.Click("静音"); err != nil || !a.muted {
+		t.Fatalf("pressing the speaker did not mute: %v", err)
+	}
+}

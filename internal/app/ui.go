@@ -2394,11 +2394,21 @@ func toggleChip(c *ui.Context, label string, on bool) ui.Element {
 
 // barMenu is a menu that rises from a chip of the bar.
 func barMenu(c *ui.Context, key string, anchor ui.Element, open *bool, width float32, items func()) {
+	barMenuRect(c, key, anchor, open, width, items, nil)
+}
+
+// barMenuRect is barMenu with an optional report of the panel's box, as laid
+// out last, so a menu that opens on hover can treat its anchor and itself as
+// one target.
+func barMenuRect(c *ui.Context, key string, anchor ui.Element, open *bool, width float32, items func(), rect *ui.Rect) {
 	ui.PopoverBase(c.Key(key), anchor, open, func(panel ui.Element) {
 		panel.AttachTo(anchor, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 8, 0).Padding(5).Gap(1).Width(width).
 			Radius(10).Background(ui.Hex("#2b2b2e")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.4)).
 			Role(ui.RoleMenu).FocusGroup(ui.Vertical).
 			Transition(ui.ElementTransition{Animation: &ui.Snappy, Enter: &ui.Motion{Scale: 0.96, Y: 4}, Exit: &ui.Motion{Scale: 0.98}})
+		if rect != nil && panel.Bounds().W > 0 {
+			*rect = panel.Bounds()
+		}
 		panel.Children(items)
 	})
 }
@@ -2496,18 +2506,44 @@ func (a *app) speedMenu(c *ui.Context) {
 	})
 }
 
-// volumeButton shows the volume, muted or not; a click opens a slider, with
-// a button that mutes and unmutes under it.
+// volumeButton shows the volume, muted or not. Hovering the speaker opens the
+// slider; clicking the speaker mutes or unmutes. The speaker and the slider
+// hover as one, so moving up through the gap between them does not close it.
 func (a *app) volumeButton(c *ui.Context) {
-	icon := iconVolume
-	if a.muted || a.volume == 0 {
-		icon = iconMuted
-	}
-	b := iconButton(c.Key("volume"), icon, 17, white, "音量")
+	// Silent is muted, or a slider dragged to zero: either way the speaker
+	// offers sound, and a click brings it back.
+	silent := a.muted || a.volume == 0
+	b := iconButton(c.Key("volume"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音"))
 	if b.Clicked() {
-		a.volumeOpen = !a.volumeOpen
+		if silent {
+			if a.volume == 0 {
+				a.volume = 0.5
+			}
+			a.setVolume(a.volume, false)
+		} else {
+			a.setVolume(a.volume, true)
+		}
 	}
-	barMenu(c, "volume-menu", b, &a.volumeOpen, 48, func() {
+
+	// The speaker and its slider are one hover target: the pointer's place
+	// over the button, read from its own box, also counts when it is inside
+	// (or crossing the gap into) the slider laid out last frame. nearby's pad
+	// bridges the gap so moving from one to the other never closes it, and
+	// covers a little of the way a drag of the slider may stray.
+	hover := b.Hovered() || a.volumeHeld // a drag of the slider may stray far
+	if bb := b.Bounds(); bb.W > 0 {
+		if px, py, _ := b.PointerPosition(); a.volumeRect.W > 0 {
+			hover = hover || nearby(a.volumeRect, bb.X+px, bb.Y+py, 12)
+		}
+	}
+	if hover {
+		a.volumeOpen = true
+	} else {
+		a.volumeOpen = false
+		a.volumeRect, a.volumeHeld = ui.Rect{}, false
+	}
+
+	barMenuRect(c, "volume-menu", b, &a.volumeOpen, 48, func() {
 		ui.Text(c, fmt.Sprint(int(math.Round(a.loudness()*100)))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
 		const knob, track = 14, 4
 		v := a.volume
@@ -2516,6 +2552,7 @@ func (a *app) volumeButton(c *ui.Context) {
 		}
 		sl := ui.SliderBase(c.Key("volume-slider"), &v, 0, 1).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(0.01).
 			AlignSelf(ui.Center).FocusRing(false).Label("音量大小")
+		_, a.volumeHeld = sl.PressedButton() // wherever the pointer goes, unlike Pressed
 		if sl.Changed() {
 			a.setVolume(v, false)
 		}
@@ -2527,14 +2564,7 @@ func (a *app) volumeButton(c *ui.Context) {
 			p.Fill(ui.Rect{X: x, Y: y, W: track, H: foot - y + track/2}, vid.accent, track/2)
 			p.Fill(ui.Rect{X: r.X + (r.W-knob)/2, Y: y - knob/2, W: knob, H: knob}, white, knob/2)
 		})
-		m := iconButton(c.Key("mute"), onOff(a.muted, iconMuted, iconVolume), 15, vid.text, onOff(a.muted, "取消静音", "静音")).AlignSelf(ui.Center)
-		if m.Clicked() {
-			if a.volume == 0 {
-				a.volume = 0.5
-			}
-			a.setVolume(a.volume, !a.muted)
-		}
-	})
+	}, &a.volumeRect)
 }
 
 // rail is the column down the right of the video, as Douyin's: the author,
