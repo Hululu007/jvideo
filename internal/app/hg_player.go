@@ -1682,16 +1682,19 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	})
 
 	box.Children(func() {
-		picture := ui.Box(c.Key("hg-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
-			switch {
-			case ev.Kind == ui.InputPointerDown && ev.Button == 0:
-				return true
-			case ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0:
-				a.hgTogglePlay()
-				return true
-			}
-			return false
-		})
+		picture := ui.Box(c.Key("hg-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if !a.pipOn {
+			picture.HandleInput(func(ev ui.InputEvent) bool {
+				switch {
+				case ev.Kind == ui.InputPointerDown && ev.Button == 0:
+					return true
+				case ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0:
+					a.hgTogglePlay()
+					return true
+				}
+				return false
+			})
+		}
 
 		bounds := box.Bounds()
 		now := c.Now()

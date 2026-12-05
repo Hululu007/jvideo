@@ -2092,6 +2092,20 @@ func TestHGPlayerPip(t *testing.T) {
 	if !a.hg.player.paused || !pip.HasText("闪婚总裁 · 第2集") {
 		t.Fatalf("小窗 暂停: paused %v, %q", a.hg.player.paused, pip.Texts())
 	}
+	if err := tt.Click("回到这里播放"); err != nil {
+		t.Fatalf("click 回到这里播放: %v", err)
+	}
+	tt.Frame()
+	if a.pipOn {
+		t.Fatal("回到这里播放 did not close 小窗")
+	}
+	if err := tt.Click("小窗"); err != nil {
+		t.Fatalf("reopen 小窗: %v", err)
+	}
+	tt.Frame()
+	if !a.pipOn {
+		t.Fatal("reopen 小窗 failed")
+	}
 	a.switchMode(modeDouyin)
 	if a.pipOn {
 		t.Fatal("小窗 stayed open out of 红果")
