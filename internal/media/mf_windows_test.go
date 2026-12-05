@@ -4,6 +4,7 @@ package media
 
 import (
 	"context"
+	"image"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/egoist/mygo/ui"
 )
 
 func TestWindowsMFOpenAndDecodeSilentMP4(t *testing.T) {
@@ -164,5 +167,108 @@ func TestWindowsOpenVideoStopsWithItsContext(t *testing.T) {
 	}
 	if took := time.Since(start); took > time.Second {
 		t.Fatalf("OpenVideo returned %v after its cancel", took)
+	}
+}
+
+// reenteringDecoder stands in for Media Foundation running the UI thread's
+// window messages inside an engine call (#177): the player calls its
+// Duration and Seek on the caller's goroutine, where frame draws a frame that
+// calls the Live again before the engine call returns.
+type reenteringDecoder struct {
+	frame func()
+	depth int
+}
+
+func (d *reenteringDecoder) Next() (ui.VideoFrame, error) {
+	return ui.VideoFrame{Image: image.NewRGBA(image.Rect(0, 0, 4, 4)), Duration: time.Second / 30}, nil
+}
+func (d *reenteringDecoder) Rewind() error { return nil }
+func (d *reenteringDecoder) Seek(at time.Duration) (time.Duration, error) {
+	d.reenter()
+	return at, nil
+}
+func (d *reenteringDecoder) Duration() time.Duration {
+	d.reenter()
+	return 10 * time.Second
+}
+func (d *reenteringDecoder) reenter() {
+	if d.frame != nil && d.depth == 0 {
+		d.depth++
+		d.frame()
+		d.depth--
+	}
+}
+
+func reenteringLive(t *testing.T) (*Live, *reenteringDecoder) {
+	t.Helper()
+	dec := &reenteringDecoder{}
+	vp, err := ui.NewVideoPlayer(dec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := newLive(vp, nil, true, StreamOptions{LoudnessNorm: true})
+	t.Cleanup(func() { l.Close() })
+	return l, dec
+}
+
+// within fails t when fn does not return in time: the window hangs.
+func within(t *testing.T, what string, fn func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("%s: a frame drawn inside an engine call waits on the Live forever", what)
+	}
+}
+
+// A frame the engine draws inside a call, as the picture-in-picture view
+// does, gets its answers (#177).
+func TestWindowsLiveAnswersAFrameDrawnInsideAnEngineCall(t *testing.T) {
+	l, dec := reenteringLive(t)
+	frames := 0
+	dec.frame = func() {
+		l.Sync()
+		l.Position()
+		l.Duration()
+		l.Seeking()
+		l.SetVolume(0.5)
+		frames++
+	}
+	within(t, "Seek, Sync, Duration, UntilEnd", func() {
+		l.Seek(time.Second)
+		l.Sync()
+		l.Duration()
+		l.UntilEnd()
+	})
+	if frames == 0 {
+		t.Fatal("no engine call drew a frame")
+	}
+}
+
+// A frame drawn inside an engine call may close the Live, as leaving the
+// video does: the player stays open until the call on it returns.
+func TestWindowsLiveClosedInsideAnEngineCallClosesAfterIt(t *testing.T) {
+	l, dec := reenteringLive(t)
+	vp := l.Player()
+	vp.Play() // a player plays until it ends, which Close makes it
+	openInside := false
+	dec.frame = func() {
+		l.Close()
+		openInside = vp.Playing()
+	}
+	within(t, "Seek", func() { l.Seek(time.Second) })
+	if !openInside {
+		t.Fatal("Close shut the player while a call on it was under way")
+	}
+	if vp.Playing() {
+		t.Fatal("the player is still open after the call on it returned")
+	}
+	if l.Player() != nil {
+		t.Fatal("a closed stream still answers")
 	}
 }

@@ -118,7 +118,7 @@ func openMP4Split(original, base string, release func(), opts StreamOptions, s *
 	l := newLive(vp, release, true, opts)
 	l.split = &splitAudio{mp4: d, p: audio.NewPlayer(d)}
 	l.split.p.SetPreservesPitch(true)
-	l.applyVolumeLocked()
+	vp.SetVolume(l.volumeLocked()) // l is not shared yet
 	return l
 }
 
@@ -164,7 +164,11 @@ type mp4Restore struct {
 // state machine without a real Media Foundation engine.
 var openRestoreVideoURL = openVideoURL
 
-func (l *Live) restoreMP4AudioLocked() (*ui.VideoPlayer, *splitAudio) {
+// restoreMP4Audio, from Sync, stages or completes Media Foundation native
+// playback once the split stream fails, and reports whether restore is active
+// or just handed off (so the caller skips regular sync on old).
+func (l *Live) restoreMP4Audio(old *ui.VideoPlayer, oldErr error) bool {
+	l.mu.Lock()
 	if r := l.restore; r != nil {
 		if r.err != nil {
 			VideoDiagf("split MP4 native playback: %v", r.err)
@@ -173,7 +177,11 @@ func (l *Live) restoreMP4AudioLocked() (*ui.VideoPlayer, *splitAudio) {
 			l.restoreErr = r.err
 			split := l.split
 			l.split = nil
-			return nil, split
+			l.mu.Unlock()
+			if split != nil {
+				split.close()
+			}
+			return true
 		}
 		if r.vp == nil {
 			if time.Since(r.since) > mp4RestoreTimeout {
@@ -183,59 +191,101 @@ func (l *Live) restoreMP4AudioLocked() (*ui.VideoPlayer, *splitAudio) {
 				l.restoreErr = errors.New("media: native playback restore timed out")
 				split := l.split
 				l.split = nil
-				return nil, split
-			}
-			return nil, nil
-		}
-		if !r.inited {
-			r.inited = true
-			r.vp.SetLoop(l.loop)
-			r.vp.SetMuted(true)
-		}
-		if !r.sought {
-			if r.target <= 0 {
-				r.sought = true
-				r.soughtAt = time.Now()
-				r.picAtSeek = r.vp.PictureCount()
-				if !l.paused {
-					r.vp.SetRate(l.speed)
-					r.vp.Play()
+				l.mu.Unlock()
+				if split != nil {
+					split.close()
 				}
-			} else if r.vp.Ready() || r.vp.Duration() > 0 {
-				at := r.target
-				if dur := r.vp.Duration(); dur > 0 {
+				return true
+			}
+			l.mu.Unlock()
+			return true
+		}
+		rvp := r.vp
+		inited, sought, target := r.inited, r.sought, r.target
+		since, soughtAt, picAtSeek := r.since, r.soughtAt, r.picAtSeek
+		loop, paused, speed := l.loop, l.paused, l.speed
+		l.mu.Unlock()
+
+		if !inited {
+			rvp.SetLoop(loop)
+			rvp.SetMuted(true)
+			l.mu.Lock()
+			if l.closed || l.restore != r {
+				l.mu.Unlock()
+				return true
+			}
+			r.inited = true
+			l.mu.Unlock()
+		}
+		if !sought {
+			if target <= 0 {
+				pic := rvp.PictureCount()
+				now := time.Now()
+				l.mu.Lock()
+				if l.closed || l.restore != r {
+					l.mu.Unlock()
+					return true
+				}
+				r.sought = true
+				r.soughtAt = now
+				r.picAtSeek = pic
+				paused, speed = l.paused, l.speed
+				l.mu.Unlock()
+				if !paused {
+					rvp.SetRate(speed)
+					rvp.Play()
+				}
+				sought, soughtAt, picAtSeek = true, now, pic
+			} else if rvp.Ready() || rvp.Duration() > 0 {
+				at := target
+				if dur := rvp.Duration(); dur > 0 {
 					at = min(at, max(0, dur-time.Millisecond))
+				}
+				pic := rvp.PictureCount()
+				now := time.Now()
+				l.mu.Lock()
+				if l.closed || l.restore != r {
+					l.mu.Unlock()
+					return true
 				}
 				r.target = at
 				r.sought = true
-				r.soughtAt = time.Now()
-				r.picAtSeek = r.vp.PictureCount()
-				r.vp.Seek(at)
-				if !l.paused {
-					r.vp.SetRate(l.speed)
-					r.vp.Play()
+				r.soughtAt = now
+				r.picAtSeek = pic
+				paused, speed = l.paused, l.speed
+				l.mu.Unlock()
+				rvp.Seek(at)
+				if !paused {
+					rvp.SetRate(speed)
+					rvp.Play()
 				}
+				target, sought, soughtAt, picAtSeek = at, true, now, pic
 			}
 		}
-		err := r.vp.Err()
-		timedOut := time.Since(r.since) > mp4RestoreTimeout
+		err := rvp.Err()
+		timedOut := time.Since(since) > mp4RestoreTimeout
 		readyAtTarget := false
-		if r.sought && r.vp.Ready() {
-			if r.target <= 0 {
+		if sought && rvp.Ready() {
+			if target <= 0 {
 				readyAtTarget = true
 			} else {
-				diff := r.vp.Position() - r.target
+				diff := rvp.Position() - target
 				if diff < 0 {
 					diff = -diff
 				}
-				newFrame := r.vp.PictureCount() > r.picAtSeek
-				readyAtTarget = (newFrame && diff <= mp4RestorePosTolerance) || time.Since(r.soughtAt) > mp4RestoreSeekTimeout
+				newFrame := rvp.PictureCount() > picAtSeek
+				readyAtTarget = (newFrame && diff <= mp4RestorePosTolerance) || time.Since(soughtAt) > mp4RestoreSeekTimeout
 			}
 		}
 		if err != nil || timedOut || readyAtTarget {
-			old := l.vp
+			l.mu.Lock()
+			if l.closed || l.restore != r {
+				l.mu.Unlock()
+				return true
+			}
+			oldVP := l.vp
 			split := l.split
-			l.vp = r.vp
+			l.vp = rvp
 			l.split = nil
 			l.restore = nil
 			if !r.sought && r.target > 0 {
@@ -248,43 +298,63 @@ func (l *Live) restoreMP4AudioLocked() (*ui.VideoPlayer, *splitAudio) {
 				l.hasPending = false
 				l.seeking = false
 			}
-			l.vp.SetLoop(l.loop)
-			l.vp.SetMuted(l.muted)
-			l.applyVolumeLocked()
-			if l.paused {
-				l.vp.Pause()
+			l.afterPins = append(l.afterPins, func() {
+				if split != nil {
+					split.close()
+				}
+				if oldVP != nil {
+					oldVP.Close()
+				}
+			})
+			loop, muted, paused, speed := l.loop, l.muted, l.paused, l.speed
+			vol := l.volumeLocked()
+			l.mu.Unlock()
+
+			rvp.SetLoop(loop)
+			rvp.SetMuted(muted)
+			rvp.SetVolume(vol)
+			if paused {
+				rvp.Pause()
 			} else {
-				l.vp.SetRate(l.speed)
-				l.vp.Play()
+				rvp.SetRate(speed)
+				rvp.Play()
 			}
 			VideoDiagf("split MP4 restored native playback ready=%v err=%v", readyAtTarget, err)
-			return old, split
 		}
-		return nil, nil
+		return true
 	}
 
 	s := l.split
-	if s == nil || s.mp4 == nil || s.mp4.proxy == nil || l.restoreFailed {
-		return nil, nil
+	if l.vp != old || s == nil || s.mp4 == nil || s.mp4.proxy == nil || l.restoreFailed ||
+		!s.mp4.failed.Load() && !s.mp4.proxy.failed.Load() && audio.Err() == nil && oldErr == nil {
+		l.mu.Unlock()
+		return false
 	}
-	if !s.mp4.failed.Load() && !s.mp4.proxy.failed.Load() && audio.Err() == nil && l.vp.Err() == nil {
-		return nil, nil
-	}
+	hasPending, pendingSeek, seeking, seekTarget := l.hasPending, l.pendingSeek, l.seeking, l.seekTarget
+	l.mu.Unlock()
+
 	VideoDiagf("split MP4 restoring native playback")
-	s.mp4.proxy.stop()
-	target := l.vp.Position()
-	if l.hasPending {
-		target = l.pendingSeek
-	} else if l.seeking {
-		target = l.seekTarget
+	target := old.Position()
+	if hasPending {
+		target = pendingSeek
+	} else if seeking {
+		target = seekTarget
 	}
-	l.vp.Pause()
+	old.Pause()
+
+	l.mu.Lock()
+	if l.closed || l.vp != old || l.split != s || l.restore != nil {
+		l.mu.Unlock()
+		return true
+	}
+	s.mp4.proxy.stop()
 	if s.p != nil {
 		s.p.Pause()
 	}
 	r := &mp4Restore{target: target, since: time.Now()}
 	l.restore = r
 	original := s.mp4.original
+	l.mu.Unlock()
 	go func() {
 		vp, err := openRestoreVideoURL(original)
 		l.mu.Lock()
@@ -303,5 +373,5 @@ func (l *Live) restoreMP4AudioLocked() (*ui.VideoPlayer, *splitAudio) {
 		r.vp = vp
 		l.mu.Unlock()
 	}()
-	return nil, nil
+	return true
 }

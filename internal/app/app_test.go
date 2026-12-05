@@ -1985,12 +1985,28 @@ func TestBarExtras(t *testing.T) {
 	if !pt.HasText("@作者") {
 		t.Fatalf("小窗 shows %q", pt.Texts())
 	}
+	// #177: 回到主窗口 plays on in the main window; 关闭小窗 pauses.
+	if err := pt.Click("回到主窗口"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.pipOn || tt.HasText("小窗播放中") || a.paused {
+		t.Fatalf("回到主窗口: 小窗 %v, paused %v, main window %q", a.pipOn, a.paused, tt.Texts())
+	}
+	if err := tt.Click("小窗"); err != nil {
+		t.Fatal(err)
+	}
+	pt.Move(240, 135)
+	pt.Frame()
 	if err := pt.Click("关闭小窗"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.pipOn || tt.HasText("小窗播放中") {
 		t.Fatal("closing 小窗 left the window without its video")
+	}
+	if !a.paused {
+		t.Fatal("关闭小窗 left the video playing")
 	}
 }
 

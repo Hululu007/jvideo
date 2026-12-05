@@ -44,17 +44,16 @@ func (s *splitAudio) state() splitState {
 }
 
 // syncLocked, from Live.Sync, starts the sound once the proxy split the
-// stream, and keeps it with the picture.
-func (s *splitAudio) syncLocked(l *Live) {
+// stream, and keeps it with the picture, which is at v.
+func (s *splitAudio) syncLocked(l *Live, v time.Duration) {
 	if s.p == nil {
 		dec := &splitDecoder{split: s.split, base: s.base}
 		s.p = audio.NewPlayer(dec)
 		s.p.SetPreservesPitch(true)
+		s.p.SetVolume(l.splitVolumeLocked())
 		s.speed = 0
-		l.applyVolumeLocked()
 	}
 	now := time.Now()
-	v := l.vp.Position()
 	if s.split != nil {
 		s.split.setPlayhead(v)
 	}

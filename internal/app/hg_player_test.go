@@ -2110,3 +2110,39 @@ func TestHGPlayerPip(t *testing.T) {
 		t.Fatal("小窗 stayed open out of 红果")
 	}
 }
+
+// #177: 小窗 minimizes the main window, which builds no frame meanwhile; the
+// episode moves on to the next as it ends all the same.
+func TestMinimizedHGMovesOnAsEpisodeEnds(t *testing.T) {
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}}}, nil
+		},
+	}
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgOpenPlayer(hg.Series{ID: "s1", Title: "闪婚总裁", EpisodeCount: 2}, []hg.Episode{{ID: "e1", Index: 1}, {ID: "e2", Index: 2}}, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "episode playing", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading && !a.hg.player.paused
+	})
+	mu.Lock()
+	fp := (*opened)[len(*opened)-1].player
+	mu.Unlock()
+	fp.mu.Lock()
+	fp.pos = 90*time.Second - 100*time.Millisecond
+	fp.mu.Unlock()
+	// What the minimized window does in place of its frames, then what it
+	// posted, building no frame.
+	a.followVideo()
+	for a.hg.player.epIdx != 1 {
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(time.Second):
+			t.Fatalf("the episode ended while minimized and did not move on: playing episode %d", a.hg.player.epIdx)
+		}
+	}
+}

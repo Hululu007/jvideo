@@ -1819,8 +1819,9 @@ func (a *app) inPip(c *ui.Context, cover *ui.Bitmap) {
 }
 
 // pipView is 小窗: the current video alone, or B站/红果's active player, which
-// drags the window; under the pointer a play button and a close one. Escape
-// closes it.
+// drags the window; under the pointer a play button, 回到主窗口 and a close
+// one, which pauses as it leaves the main window minimized (#177), as a
+// browser's picture-in-picture does. Escape is 回到主窗口.
 func (a *app) pipView(c *ui.Context) {
 	var hp *hgPlayer
 	if a.mode == modeHongguo && a.hg != nil && a.hg.player != nil && a.hg.player.pl.vp != nil {
@@ -1830,7 +1831,7 @@ func (a *app) pipView(c *ui.Context) {
 	if a.mode == modeHongguo {
 		toggle = a.hgTogglePlay
 	}
-	c.OnShortcut(0, ui.KeyEscape, func() { a.setPip(false); a.redraw() })
+	c.OnShortcut(0, ui.KeyEscape, func() { a.leavePip(); a.redraw() })
 	for _, k := range a.bound(actPlayPause).combos {
 		c.OnShortcut(k.mods, k.key, func() {
 			switch {
@@ -1914,7 +1915,14 @@ func (a *app) pipView(c *ui.Context) {
 					a.redraw()
 				}
 				ui.Text(c, title).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				if iconButton(c.Key("pip-back"), iconPipBack, 16, white, "回到主窗口").Clicked() {
+					a.leavePip()
+					a.redraw()
+				}
 				if iconButton(c.Key("pip-close"), iconClose, 15, white, "关闭小窗").Clicked() {
+					if !paused {
+						toggle()
+					}
 					a.setPip(false)
 					a.redraw()
 				}
@@ -4216,6 +4224,7 @@ var (
 	iconLaterOn     = strokeIcon(`<path d="M4 6h12"/><path d="M4 12h8"/><path d="M4 18h6"/><path d="m14 16 2 2 4-4"/>`)
 	iconHistory     = strokeIcon(`<path d="M3 12a9 9 0 1 0 2.7-6.4"/><path d="M3 4v5h5"/><path d="M12 8v4l3 2"/>`)
 	iconPip         = strokeIcon(`<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1"/>`)
+	iconPipBack     = strokeIcon(`<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m15 15-6-6"/><path d="M9 13V9h4"/>`)
 	iconPipReturn   = strokeIcon(`<path d="M14 5h5v5"/><path d="M19 5l-7 7"/><path d="M19 13v4a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4"/>`)
 	iconVolume      = strokeIcon(`<path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/>`)
 	iconMuted       = strokeIcon(`<path d="M11 5 6 9H3v6h3l5 4z"/><path d="m22 9-6 6"/><path d="m16 9 6 6"/>`)
