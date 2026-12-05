@@ -83,7 +83,6 @@ func (s *fakeAISubSession) Close() {
 }
 
 func TestAISubSettingsPresetPersistAndTestConnection(t *testing.T) {
-	t.Parallel()
 	file := filepath.Join(t.TempDir(), "settings.json")
 	eng := &fakeAISubEngine{testMsg: "Groq 接口正常"}
 
@@ -162,7 +161,6 @@ func TestAISubSettingsPresetPersistAndTestConnection(t *testing.T) {
 }
 
 func TestAISubPlayerMenuRedirectAndBilingualOverlay(t *testing.T) {
-	t.Parallel()
 	p := stub("推荐", 1)
 	s := p.list[0]
 	s.v = dy.Video{ID: "vid-foreign-1", PlayURL: "https://example.com/movie.mp4", Duration: 2 * time.Minute}
