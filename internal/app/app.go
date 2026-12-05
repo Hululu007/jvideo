@@ -3305,6 +3305,78 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 	a.fill()
 }
 
+// minimizedTick is how often a minimized window follows its video.
+const minimizedTick = 250 * time.Millisecond
+
+// followWhileMinimized follows the feed's video while w is minimized, as
+// its stage does each frame, which a minimized window builds none of
+// (#153): the sound Windows plays apart from the picture keeps with it and
+// starts again as it loops, rather than falling silent until the window
+// shows and seeking there, and 连播 moves on as the video ends, not as
+// the window shows again.
+func (a *app) followWhileMinimized(w *mygo.Window) {
+	var stop chan struct{}
+	halt := func() {
+		if stop != nil {
+			close(stop)
+			stop = nil
+		}
+	}
+	w.OnMinimize(func() {
+		if stop != nil {
+			return
+		}
+		stop = make(chan struct{})
+		go func(stop chan struct{}) {
+			t := time.NewTicker(minimizedTick)
+			defer t.Stop()
+			for {
+				select {
+				case <-stop:
+					return
+				case <-t.C:
+					a.post(a.followVideo)
+				}
+			}
+		}(stop)
+	})
+	w.OnRestore(halt)
+	w.OnClosed(halt)
+}
+
+// followVideo does for the video showing what its stage does each frame:
+// where it plays, which keeps a stream's sound with its picture, and in the
+// feed 连播 once it looped. Hongguo's Source Reader plays its sound apart too.
+func (a *app) followVideo() {
+	if a.inTray {
+		return
+	}
+	follow := func(vp videoPlayer) {
+		if s, ok := vp.(*streamPlayer); ok {
+			s.update()
+		}
+	}
+	switch {
+	case a.hgPlaying():
+		if hp := a.hg.player; hp != nil {
+			follow(hp.pl.vp)
+		}
+	case a.isShortVideo() && !a.paused && len(a.pages) > 0:
+		p := a.cur()
+		if !p.plays() || p.idx >= len(p.list) {
+			return
+		}
+		s := p.list[p.idx]
+		if s.vp == nil || s.albumOpen() {
+			return
+		}
+		at := s.at()
+		if s.v.Live == nil && a.watch(s, at) {
+			a.advanceAfterFrame(p, s)
+		}
+	}
+}
+
 // advanceAfterFrame lets a manual selection made after this frame take precedence.
 func (a *app) advanceAfterFrame(p *page, s *slot) {
 	a.post(func() {
@@ -3684,6 +3756,7 @@ func Run() error {
 				a.sendWatchedNow()
 			}
 		})
+		a.followWhileMinimized(a.win)
 		a.win.OnClosed(func() {
 			a.unregisterBossKey()
 			stopReleases()

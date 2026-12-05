@@ -298,3 +298,27 @@ func BenchmarkPictureDecode(b *testing.B) {
 		})
 	}
 }
+
+// #153: a minimized window builds no frame, yet 连播 moves on as the video
+// loops, not once the window shows again.
+func TestMinimizedFeedMovesOnAsVideoLoops(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 2)
+	a := withRoots(&app{pages: []*page{p}, autoNext: true, posted: make(chan func(), 8)})
+	s := p.list[0]
+	ready(t, s)
+	defer s.vp.Close()
+	s.resume = 9 * time.Second // where it plays, with no sound or stream to tell
+	a.followVideo()
+	s.resume = 200 * time.Millisecond
+	a.followVideo()
+	select {
+	case advance := <-a.posted:
+		advance()
+	default:
+		t.Fatal("the video looped while minimized and 连播 did not move on")
+	}
+	if p.idx != 1 {
+		t.Fatalf("playing video %d, want the next one", p.idx)
+	}
+}
