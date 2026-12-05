@@ -26,6 +26,7 @@ import (
 type settings struct {
 	AutoNext       bool     `json:"autoNext"`
 	SkipLive       bool     `json:"skipLive,omitempty"`
+	SkipAds        bool     `json:"skipAds,omitempty"`     // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
 	AutoHideHUD    bool     `json:"autoHideHUD,omitempty"` // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
 	LoudnessNorm   bool     `json:"loudnessNorm,omitempty"` // 音量均衡
 	Danmaku        bool     `json:"danmaku"`
@@ -114,6 +115,7 @@ func (s settings) equal(other settings) bool {
 	}
 	return s.AutoNext == other.AutoNext &&
 		s.SkipLive == other.SkipLive &&
+		s.SkipAds == other.SkipAds &&
 		s.AutoHideHUD == other.AutoHideHUD &&
 		s.LoudnessNorm == other.LoudnessNorm &&
 		s.Danmaku == other.Danmaku &&
@@ -204,6 +206,7 @@ func (a *app) loadSettings(file string) {
 	a.autoNext, a.autoHideHUD, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
 	a.upd.lastSeenVersion = strings.TrimSpace(s.LastSeenVersion)
 	a.setSkipLive(s.SkipLive)
+	a.setSkipAds(s.SkipAds)
 	a.setDanmakuStyle(danmakuStyle{
 		Speed:   s.DanmakuSpeed,
 		Size:    s.DanmakuSize,
@@ -296,6 +299,7 @@ func (a *app) current() settings {
 	return settings{
 		AutoNext:         a.autoNext,
 		SkipLive:         a.skipLive,
+		SkipAds:          a.skipAds,
 		AutoHideHUD:      a.autoHideHUD,
 		LoudnessNorm:     a.loudnessNorm,
 		Danmaku:          !a.dmOff,
@@ -1293,6 +1297,12 @@ func (a *app) settingsBody(c *ui.Context) {
 				on := a.skipLive
 				if ui.Switch(c.Key("skipLive"), &on).Label("跳过直播开关").Changed() {
 					a.setSkipLive(on)
+				}
+			})
+			row("跳过广告带货", "推荐流自动跳过抖音标为广告的视频，包括带货推广（作者主页、搜索不受影响）", func() {
+				on := a.skipAds
+				if ui.Switch(c.Key("skipAds"), &on).Label("跳过广告带货开关").Changed() {
+					a.setSkipAds(on)
 				}
 			})
 			row("自动隐藏界面", "鼠标静止时自动隐藏底栏、标题与互动栏；关闭则常驻显示（清屏时仍隐藏）", func() {
