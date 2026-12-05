@@ -77,7 +77,7 @@ func (a *app) resetAccount() {
 				a.release(s)
 			}
 		}
-		a.pages, a.sheet, a.notes, a.dms = []*page{r}, nil, nil, nil
+		a.pages, a.mineFrom, a.sheet, a.notes, a.dms = []*page{r}, nil, nil, nil, nil
 		for _, p := range []*page{a.feed, a.follow, a.friends, a.live, a.drama} {
 			if p != nil {
 				a.empty(p)

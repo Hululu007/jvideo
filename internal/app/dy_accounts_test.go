@@ -18,14 +18,15 @@ func TestAccountSwitchDropsTheAccountBefore(t *testing.T) {
 	mine := stub("作品", 1)
 	a.mine = map[string]*page{"作品": mine}
 	a.pages = []*page{mine, stub("@某人", 1)}
+	a.mineFrom = []*page{a.feed}
 	a.me, a.follows, a.unread, a.signedIn = dy.User{ID: "secA", Name: "大号"}, []dy.User{{ID: "x"}}, 3, true
 	a.followState = map[string]int{"x": 1}
 	a.notes = &notes{}
 
 	a.resetAccount()
 
-	if a.me.ID != "" || a.follows != nil || a.mine != nil || a.followState != nil || a.unread != 0 || a.signedIn || a.notes != nil {
-		t.Fatalf("account state kept: me %+v follows %v mine %v followState %v unread %d signedIn %v", a.me, a.follows, a.mine, a.followState, a.unread, a.signedIn)
+	if a.me.ID != "" || a.follows != nil || a.mine != nil || a.mineFrom != nil || a.followState != nil || a.unread != 0 || a.signedIn || a.notes != nil {
+		t.Fatalf("account state kept: me %+v follows %v mine %v mineFrom %v followState %v unread %d signedIn %v", a.me, a.follows, a.mine, a.mineFrom, a.followState, a.unread, a.signedIn)
 	}
 	if len(a.pages) != 1 || a.pages[0] != a.picks {
 		t.Fatalf("pages after the switch: %d, first %q; want 精选 alone in place of 我的", len(a.pages), a.pages[0].title)
