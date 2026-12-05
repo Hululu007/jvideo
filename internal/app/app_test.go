@@ -2340,6 +2340,45 @@ func TestRefresh(t *testing.T) {
 	}
 }
 
+// #147: 推荐 has a 刷新推荐 button by the mark, which loads the feed anew from
+// the first video, as the dock's 推荐 pressed again does.
+func TestFeedRefreshButton(t *testing.T) {
+	t.Parallel()
+	batch := 0
+	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		batch++
+		return []dy.Video{{ID: fmt.Sprint("b", batch, "a"), Desc: fmt.Sprint("第", batch, "批"), Author: "作者"}, {ID: fmt.Sprint("b", batch, "b"), Author: "作者"}}, nil
+	}}
+	a := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 64)})
+	tt := newTester(a)
+	settle := func() {
+		for a.feed.fetching || len(a.feed.list) == 0 {
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(2 * time.Second):
+				t.Fatal("the feed never loaded")
+			}
+		}
+		tt.Frame()
+	}
+	a.fill()
+	settle()
+	a.feed.idx = 1
+	if err := tt.Click("刷新推荐"); err != nil {
+		t.Fatal(err)
+	}
+	settle()
+	if a.feed.idx != 0 || a.feed.list[0].v.Desc == "第1批" || strings.HasPrefix(a.feed.list[0].v.ID, "b1") {
+		t.Fatalf("after 刷新推荐: at %d of %q", a.feed.idx, a.feed.list[0].v.Desc)
+	}
+	a.root(a.picks)
+	tt.Frame()
+	if tt.HasText("刷新推荐") {
+		t.Fatal("刷新推荐 shows on 精选")
+	}
+}
+
 // A video played past watchedAfter is queued once to tell Douyin, and a
 // batch goes once watchBatch wait; nothing is queued logged out.
 func TestWatchedBatches(t *testing.T) {

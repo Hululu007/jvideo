@@ -747,6 +747,12 @@ func (a *app) topBar(c *ui.Context, p *page) {
 				ui.Text(c, p.title).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 			} else { // a root, which the dock names: the brand switcher
 				a.brandSwitcher(c)
+				// What the dock's 推荐 does pressed again, in sight (#147).
+				if p == a.feed {
+					if refreshIconButton(c.Key("feed-refresh"), 16, pal.muted, "刷新推荐").Tooltip("刷新推荐").Clicked() {
+						a.refresh(p)
+					}
+				}
 			}
 		})
 		left, fieldW := a.searchField(c)
