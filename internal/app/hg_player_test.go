@@ -545,6 +545,132 @@ func TestHGPlayerEOFAutoNextAndFinalEpisodeToast(t *testing.T) {
 	}
 }
 
+// #189: a season's last episode goes on to the next season's first episode,
+// even where history left that season further on; it stops at a season not
+// yet out, and does not switch with the setting off or auto-next off.
+func TestHGPlayerLastEpisodeGoesOnToNextSeason(t *testing.T) {
+	seasons := []hg.Season{
+		{SeriesID: "ser-s1", Title: "长剧 第一季", Label: "第1季", EpisodeCount: 1, ReleaseStatus: hg.ReleaseFinished, Current: true},
+		{SeriesID: "ser-s2", Title: "长剧 第二季", Label: "第2季", EpisodeCount: 2, ReleaseStatus: hg.ReleaseReleased},
+		{SeriesID: "ser-s3", Title: "长剧 第三季", Label: "第3季", ReleaseStatus: hg.ReleaseUpcoming, StatusText: "待上线"},
+	}
+	open := func(t *testing.T) (*app, *ui.Tester, *playerStubHGService, func()) {
+		svc := &playerStubHGService{
+			resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+				return hg.Playback{
+					EpisodeID: epID,
+					Duration:  60 * time.Second,
+					ExpiresAt: time.Now().Add(10 * time.Minute),
+					Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+				}, nil
+			},
+		}
+		svc.seasonsFn = func(context.Context, string) ([]hg.Season, error) { return slices.Clone(seasons), nil }
+		svc.episodesFn = func(_ context.Context, id string) ([]hg.Episode, error) {
+			if id != "ser-s2" {
+				return nil, nil
+			}
+			return []hg.Episode{{ID: "s2-ep-1", Index: 1}, {ID: "s2-ep-2", Index: 2}}, nil
+		}
+		a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 60*time.Second)
+		a.switchMode(modeHongguo)
+		tt.Frame()
+		a.hgOpenPlayer(hg.Series{ID: "ser-s1", Title: "长剧 第一季", EpisodeCount: 1}, []hg.Episode{{ID: "s1-ep-1", Index: 1}}, 0)
+		waitUntil(t, a, tt, "season 1 playing with its seasons", func() bool {
+			return a.hg.player.pl.vp != nil && len(a.hg.player.seasons) == 3
+		})
+		end := func() {
+			mu.Lock()
+			vp := (*opened)[len(*opened)-1].player
+			mu.Unlock()
+			vp.setErr(io.EOF)
+			tt.Frame()
+		}
+		return a, tt, svc, end
+	}
+
+	t.Run("next season", func(t *testing.T) {
+		a, tt, svc, end := open(t)
+		if err := a.hg.hist.RecordProgress(hg.Series{ID: "ser-s2", Title: "长剧 第二季"}, hg.Episode{ID: "s2-ep-2", Index: 2}, 10*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		end()
+		waitUntil(t, a, tt, "season 2 episode 1 playing", func() bool {
+			hp := a.hg.player
+			return hp.series.ID == "ser-s2" && hp.listLoaded && hp.pl.vp != nil && !hp.loading
+		})
+		if hp := a.hg.player; hp.epIdx != 0 || svc.resolveCount("s2-ep-1") != 1 || svc.resolveCount("s2-ep-2") != 0 {
+			t.Fatalf("season 2 started at episode index %d, resolves ep1=%d ep2=%d", hp.epIdx, svc.resolveCount("s2-ep-1"), svc.resolveCount("s2-ep-2"))
+		}
+		if !toasted(a, tt, "已自动连播下一季：第2季") {
+			t.Fatalf("no toast for season 2: %q", tt.Texts())
+		}
+
+		end() // s2-ep-1 → s2-ep-2
+		waitUntil(t, a, tt, "season 2 episode 2 playing", func() bool {
+			return a.hg.player.epIdx == 1 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+		})
+		end() // the next season is not out yet
+		if hp := a.hg.player; hp.series.ID != "ser-s2" || !hp.paused || !toasted(a, tt, "本季播放完毕，第3季暂未上线") {
+			t.Fatalf("after season 2: series=%s paused=%v texts=%q", hp.series.ID, hp.paused, tt.Texts())
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		set  func(*app)
+	}{
+		{"setting off", func(a *app) { a.hgNextSeasonOff = true }},
+		{"autoNext off", func(a *app) { a.hgAutoNextOff = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt, svc, end := open(t)
+			tc.set(a)
+			end()
+			for range 5 {
+				tt.Frame()
+			}
+			if hp := a.hg.player; hp.series.ID != "ser-s1" || !hp.paused || !toasted(a, tt, "全剧播放完毕") || svc.resolveCount("s2-ep-1") != 0 {
+				t.Fatalf("series=%s paused=%v texts=%q", hp.series.ID, hp.paused, tt.Texts())
+			}
+		})
+	}
+
+	t.Run("setting persistence", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "settings.json")
+		a := withRoots(&app{pages: []*page{stub("推荐", 1)}, mode: modeHongguo})
+		a.loadSettings(file)
+		if a.hgNextSeasonOff {
+			t.Fatal("hgNextSeasonOff should be false by default")
+		}
+		tt := newTester(a)
+		a.openSettings(settingsHongguo)
+		tt.Frame()
+		if err := tt.Click("自动连播下一季开关"); err != nil {
+			t.Fatalf("%v: %q", err, tt.Texts())
+		}
+		tt.Frame()
+		if !a.hgNextSeasonOff {
+			t.Fatal("clicking 自动连播下一季开关 did not turn off next season")
+		}
+		b, err := os.ReadFile(file)
+		if err != nil || !bytes.Contains(b, []byte(`"hgNextSeason": false`)) {
+			t.Fatalf("settings.json: %s, err=%v", b, err)
+		}
+		reloaded := &app{}
+		reloaded.loadSettings(file)
+		if !reloaded.hgNextSeasonOff {
+			t.Fatal("reloaded hgNextSeasonOff should be true")
+		}
+	})
+}
+
+// toasted is whether msg is the toast to show or one shown.
+func toasted(a *app, tt *ui.Tester, msg string) bool {
+	tt.Frame()
+	return a.toast == msg || tt.HasText(msg)
+}
+
 func TestHGPlayerExpiredPrefetchAndFailedOpenReResolves(t *testing.T) {
 	var rmu sync.Mutex
 	ep1Attempt := 0

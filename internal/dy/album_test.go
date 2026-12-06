@@ -115,6 +115,20 @@ func TestVideosVideoNotAlbum(t *testing.T) {
 	}
 }
 
+// 推荐 carries Douyin's ads as playable videos marked is_ads (2 of 134 items
+// on 2026-12-05: a 千川 带货 promotion and a game's ad); they come out Ad.
+func TestVideosMarkAds(t *testing.T) {
+	var list []aweme
+	if err := json.Unmarshal([]byte(`[{"aweme_id":"1","is_ads":true,"video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?1"]}}},
+		{"aweme_id":"2","is_ads":false,"video":{"play_addr":{"url_list":["https://x/aweme/v1/play/?2"]}}}]`), &list); err != nil {
+		t.Fatal(err)
+	}
+	vs := videos(list)
+	if len(vs) != 2 || !vs[0].Ad || vs[1].Ad || vs[0].PlayURL == "" {
+		t.Fatalf("got %+v", vs)
+	}
+}
+
 // Video reads a 图文 post as it reads a video, rather than finding nothing to play.
 func TestVideoDetailAlbum(t *testing.T) {
 	c, _ := fakeDouyin(func(r *http.Request) string {

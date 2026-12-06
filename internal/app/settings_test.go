@@ -948,3 +948,34 @@ func TestDockLabelsSetting(t *testing.T) {
 		t.Fatal("reloaded settings lost 侧栏显示文字")
 	}
 }
+
+// clickScrolledTo clicks label on the settings page, wheeling the page at the
+// point at (from settingsWheelAt) until label scrolls into view: rows are
+// taller on Windows, so what shows unscrolled on macOS may sit under the fold
+// there.
+func clickScrolledTo(t *testing.T, tt *ui.Tester, at ui.Rect, label string) {
+	t.Helper()
+	for i := 0; ; i++ {
+		err := tt.Click(label)
+		if err == nil {
+			return
+		}
+		if i == 20 {
+			t.Fatal(err)
+		}
+		tt.Wheel(at.X+at.W/2, at.Y+at.H/2, 0, 120)
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+	}
+}
+
+// settingsWheelAt is where to wheel the settings page: over row, one near the
+// page's top, on screen whatever the platform's font.
+func settingsWheelAt(t *testing.T, tt *ui.Tester, row string) ui.Rect {
+	t.Helper()
+	at, ok := tt.Find(row)
+	if !ok || at.W <= 0 || at.H <= 0 {
+		t.Fatalf("settings show no %q to scroll by", row)
+	}
+	return at
+}
