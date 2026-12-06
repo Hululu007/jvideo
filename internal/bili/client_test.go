@@ -2,10 +2,13 @@ package bili
 
 import (
 	"context"
+	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"douyin/internal/media"
 )
@@ -52,5 +55,157 @@ func TestPlayURLLoudness(t *testing.T) {
 		if pb.Loudness != want {
 			t.Errorf("%s: got %+v, want %+v", bvid, pb.Loudness, want)
 		}
+	}
+}
+
+func TestMediaClientTransportTimeouts(t *testing.T) {
+	t.Parallel()
+	c := New(Config{})
+	mc := c.MediaClient()
+	if mc == c.http {
+		t.Fatal("MediaClient should not share the API http.Client")
+	}
+	if mc.Timeout != 0 {
+		t.Fatalf("MediaClient.Timeout = %v, want 0 (no whole-request timeout)", mc.Timeout)
+	}
+	apiTr, ok := c.http.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("API transport type = %T, want *http.Transport", c.http.Transport)
+	}
+	mediaTr, ok := mc.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("media transport type = %T, want *http.Transport", mc.Transport)
+	}
+	if mediaTr == apiTr {
+		t.Fatal("MediaClient should use a cloned transport independent of API requests")
+	}
+	if mediaTr.TLSHandshakeTimeout != mediaHostTimeout {
+		t.Fatalf("media TLSHandshakeTimeout = %v, want %v", mediaTr.TLSHandshakeTimeout, mediaHostTimeout)
+	}
+	if mediaTr.ResponseHeaderTimeout != mediaHostTimeout {
+		t.Fatalf("media ResponseHeaderTimeout = %v, want %v", mediaTr.ResponseHeaderTimeout, mediaHostTimeout)
+	}
+	if mediaTr.Proxy == nil {
+		t.Fatal("media transport should inherit proxy from environment when Direct is false")
+	}
+	if apiTr.ResponseHeaderTimeout != 15*time.Second {
+		t.Fatalf("API ResponseHeaderTimeout = %v, want 15s", apiTr.ResponseHeaderTimeout)
+	}
+
+	direct := New(Config{Direct: true})
+	if direct.MediaClient().Transport.(*http.Transport).Proxy != nil {
+		t.Fatal("Direct media transport should not set Proxy")
+	}
+}
+
+// The player gives each stream 12 s and tries a track's CDN addresses one
+// after another in it. A CDN host that takes the connection and then says
+// nothing, in the TLS handshake or before the response, has to be given up
+// in under half of that, so that the next address still gets its turn when
+// two of them are dead (#271).
+func TestMediaClientGivesUpOnSilentCDNHost(t *testing.T) {
+	t.Parallel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		var conns []net.Conn
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				for _, c := range conns {
+					c.Close()
+				}
+				return
+			}
+			conns = append(conns, conn)
+		}
+	}()
+	mc := New(Config{Direct: true}).MediaClient()
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+			defer cancel()
+			req, _ := http.NewRequestWithContext(ctx, http.MethodGet, scheme+"://"+ln.Addr().String()+"/v.m4s", nil)
+			start := time.Now()
+			resp, err := mc.Do(req)
+			if err == nil {
+				resp.Body.Close()
+				t.Fatal("a host that never answers gave a response")
+			}
+			if took := time.Since(start); took >= 6*time.Second {
+				t.Fatalf("gave up after %v, want under 6s: %v", took.Round(time.Millisecond), err)
+			}
+		})
+	}
+}
+
+// Inside one 12 s stream budget, a silent first CDN host times out within ~5 s
+// and the second healthy CDN host still succeeds.
+func TestMediaClientFailoverWithinStreamBudget(t *testing.T) {
+	t.Parallel()
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { deadLn.Close() })
+	go func() {
+		var conns []net.Conn
+		for {
+			conn, err := deadLn.Accept()
+			if err != nil {
+				for _, c := range conns {
+					c.Close()
+				}
+				return
+			}
+			conns = append(conns, conn)
+		}
+	}()
+
+	liveSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("live-cdn-ok"))
+	}))
+	t.Cleanup(liveSrv.Close)
+
+	mc := New(Config{Direct: true}).MediaClient()
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	urls := []string{
+		"http://" + deadLn.Addr().String() + "/v.m4s",
+		liveSrv.URL + "/v.m4s",
+	}
+	start := time.Now()
+	var body string
+	for i, u := range urls {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := mc.Do(req)
+		if err != nil {
+			if i == 1 {
+				t.Fatalf("fallback CDN failed: %v", err)
+			}
+			continue
+		}
+		b, rerr := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if rerr != nil {
+			t.Fatal(rerr)
+		}
+		body = string(b)
+		break
+	}
+	if body != "live-cdn-ok" {
+		t.Fatalf("got body %q, want %q", body, "live-cdn-ok")
+	}
+	if took := time.Since(start); took >= 8*time.Second {
+		t.Fatalf("failover took %v, want well within 12s stream budget", took.Round(time.Millisecond))
 	}
 }

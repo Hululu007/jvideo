@@ -47,6 +47,11 @@ const (
 	dmMaxPerSegment   = 3000 // each six minutes its own share, so a busy start never crowds out the rest
 )
 
+// mediaHostTimeout bounds each wait on one CDN host: connecting, the TLS
+// handshake and the response's headers. Two dead hosts and a live third fit
+// in the player's 12 s per stream; Windows resends a lost SYN at 3 s.
+const mediaHostTimeout = 5 * time.Second
+
 var htmlTagPattern = regexp.MustCompile(`<[^>]+>`)
 
 // Client calls Bilibili's public and authenticated Web APIs over pure Go net/http.
@@ -99,7 +104,11 @@ func New(cfg Config) *Client {
 		}
 		// Media streaming uses no whole-request Timeout so long videos can stream
 		// continuously through the loopback proxy (which applies per-read idle timeouts).
-		mediaHC = &http.Client{Transport: tr}
+		mtr := tr.Clone()
+		mtr.DialContext = (&net.Dialer{Timeout: mediaHostTimeout, KeepAlive: 30 * time.Second}).DialContext
+		mtr.TLSHandshakeTimeout = mediaHostTimeout
+		mtr.ResponseHeaderTimeout = mediaHostTimeout
+		mediaHC = &http.Client{Transport: mtr}
 	} else {
 		mediaHC = hc
 	}
