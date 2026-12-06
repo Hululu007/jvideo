@@ -166,6 +166,12 @@ func (a *app) applyThemeSource() {
 	}
 }
 
+var themeChoices = []struct{ key, label string }{
+	{"", "跟随系统"},
+	{"light", "浅色"},
+	{"dark", "深色"},
+}
+
 func normalizeTheme(v string) string {
 	switch v {
 	case "light", "dark":
