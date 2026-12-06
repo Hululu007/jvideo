@@ -276,7 +276,7 @@ func hgStartPrewarm(pb hg.Playback, quality string, client *http.Client) (string
 	if strings.TrimSpace(pb.AudioURL) != "" {
 		return "", nil
 	}
-	opts := media.StreamOptions{Client: client, LoudnessNorm: loudnessNormNow.Load()}
+	opts := media.StreamOptions{Client: client, LoudnessNorm: loudnessNormNow.Load(), SplitMP4Audio: !pb.Protected}
 	if pb.Protected {
 		key, err := hg.DecodeKeyHex(pb.KeyHex)
 		if err != nil {
@@ -1032,9 +1032,13 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			for i := start.candidate; i < len(candidates); i++ {
 				cand := candidates[i]
 				u := cand.url
-				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash}
+				// SplitAudio, SplitMP4Audio: Windows plays the sound apart, which
+				// keeps its pitch at any speed (#223); a stream it cannot split
+				// plays with its sound as before.
+				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash, SplitAudio: cand.dash != nil}
 				if cand.dash == nil {
 					opts.DecryptKey = key
+					opts.SplitMP4Audio = len(key) == 0
 				}
 				if err := ctx.Err(); err != nil {
 					return players{}, err
