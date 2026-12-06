@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -1986,12 +1987,108 @@ func TestBarExtras(t *testing.T) {
 	if !pt.HasText("@作者") {
 		t.Fatalf("小窗 shows %q", pt.Texts())
 	}
+	// #177: 回到主窗口 plays on in the main window; 关闭小窗 pauses.
+	if err := pt.Click("回到主窗口"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.pipOn || tt.HasText("小窗播放中") || a.paused {
+		t.Fatalf("回到主窗口: 小窗 %v, paused %v, main window %q", a.pipOn, a.paused, tt.Texts())
+	}
+	if err := tt.Click("小窗"); err != nil {
+		t.Fatal(err)
+	}
+	pt.Move(240, 135)
+	pt.Frame()
 	if err := pt.Click("关闭小窗"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.pipOn || tt.HasText("小窗播放中") {
 		t.Fatal("closing 小窗 left the window without its video")
+	}
+	if !a.paused {
+		t.Fatal("关闭小窗 left the video playing")
+	}
+}
+
+// #178: 小窗's bar has the progress, which a press and a drag move the video
+// along, and 上一个 and 下一个, which step through the feed.
+func TestPipProgressAndSteps(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("offline media.Open decoding is not implemented on Linux")
+	}
+	f, err := media.Open("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	vd, _ := f.Video()
+	var speed atomic.Uint64
+	p := stub("推荐", 2)
+	s := p.list[0]
+	ready(t, s)
+	ready(t, p.list[1])
+	s.dec = &paced{VideoDecoder: vd, speed: &speed}
+	defer s.dec.Close()
+	s.v.Duration = 10 * time.Second
+	a := withRoots(&app{pages: []*page{p}})
+	a.setPip(true)
+	pt := ui.NewTester(a.pipView, 480, 270)
+	pt.Move(240, 100)
+	pt.Frame()
+	r, ok := pt.Find("进度")
+	if !ok {
+		t.Fatalf("no progress in 小窗: %q", pt.Texts())
+	}
+	y := r.Y + r.H/2
+	pt.Press(r.X+r.W*0.25, y)
+	pt.Frame()
+	pt.Move(r.X+r.W*0.75, y)
+	pt.Frame()
+	pt.Release(r.X+r.W*0.75, y)
+	pt.Frame()
+	if got := time.Duration(s.dec.to.Load() - 1); a.dragging || got < 7400*time.Millisecond || got > 7600*time.Millisecond {
+		t.Fatalf("after the release: dragging %v, going to %v", a.dragging, got)
+	}
+	if ai, ok := pt.Access("上一个"); !ok || !ai.Disabled {
+		t.Fatalf("上一个 on the first video: %+v, found %v", ai, ok)
+	}
+	if err := pt.Click("下一个"); err != nil {
+		t.Fatal(err)
+	}
+	pt.Frame()
+	if p.idx != 1 || !a.pipOn {
+		t.Fatalf("下一个: playing %d, 小窗 %v", p.idx, a.pipOn)
+	}
+	if err := pt.Click("上一个"); err != nil {
+		t.Fatal(err)
+	}
+	if p.idx != 0 {
+		t.Fatalf("上一个: playing %d", p.idx)
+	}
+}
+
+// #178: 小窗 flies the video's bullet comments, which the main window, showing
+// 小窗播放中, flies no more meanwhile.
+func TestPipFliesDanmaku(t *testing.T) {
+	p := stub("推荐", 1)
+	s := p.list[0]
+	ready(t, s)
+	s.v.Duration = time.Minute
+	s.resume = 10 * time.Second
+	s.danmaku = []dy.Danmaku{{At: 9500 * time.Millisecond, Text: "前方高能"}, {At: 9800 * time.Millisecond, Text: "好看"}}
+	a := withRoots(&app{pages: []*page{p}})
+	a.setPip(true)
+	tt := newTester(a)
+	tt.Frame()
+	if n := len(s.dm.lane); n != 0 {
+		t.Fatalf("the main window flies %d comments with 小窗 on", n)
+	}
+	pt := ui.NewTester(a.pipView, 480, 270)
+	pt.Frame()
+	if n := len(s.dm.lane); n != 2 {
+		t.Fatalf("小窗 flies %d comments, want 2", n)
 	}
 }
 

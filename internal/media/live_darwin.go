@@ -72,6 +72,13 @@ const (
 // AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
 const waitingToPlay = 1
 
+// maxRateUnready is the fastest rate an item not ready yet is played at.
+// Past 2× AVPlayer needs canPlayFastForward, which stays false until the item
+// is ready. Handed 2.5× or 3× before then, as the next episode of an
+// autoplay was, the sound played on at that rate while the picture kept its
+// first frame until a seek set the rate again (#195).
+const maxRateUnready = 2
+
 // Live plays HLS or an on-demand video with AVPlayer, which plays its
 // sound itself, and hands its pictures to ui.VideoPlayer as they come due:
 // both follow AVPlayer's clock, so they keep together.
@@ -87,6 +94,7 @@ type Live struct {
 	tuned    bool // the buffer suits the length and size, known once the item is ready
 	paused   bool
 	speed    float32
+	capped   bool // playing at maxRateUnready until the item is ready
 	seekDone *atomic.Bool
 	frame    *image.RGBA
 
@@ -270,10 +278,22 @@ func (l *Live) Play() {
 	if !l.closed && (l.vod || l.paused) {
 		l.paused = false
 		if l.seekDone == nil {
-			l.player.Send(sel("setRate:"), l.speed)
+			l.setRateLocked()
 		}
 	}
 }
+
+// setRateLocked plays at l.speed, or at maxRateUnready while the item is
+// not ready, which poll raises once it is.
+func (l *Live) setRateLocked() {
+	rate := l.speed
+	l.capped = rate > maxRateUnready && objc.Send[int](l.item, sel("status")) != 1
+	if l.capped {
+		rate = maxRateUnready
+	}
+	l.player.Send(sel("setRate:"), rate)
+}
+
 func (l *Live) Pause() {
 	defer autorelease()()
 	l.mu.Lock()
@@ -290,7 +310,7 @@ func (l *Live) SetSpeed(speed float64) {
 	defer l.mu.Unlock()
 	l.speed = float32(speed)
 	if !l.closed && !l.paused && l.seekDone == nil {
-		l.player.Send(sel("setRate:"), l.speed)
+		l.setRateLocked()
 	}
 }
 
@@ -508,8 +528,11 @@ func (l *Live) poll(deadline *time.Time) (ui.VideoFrame, error, bool) {
 	if l.seekDone != nil && l.seekDone.Load() {
 		l.seekDone = nil
 		if !l.paused {
-			l.player.Send(sel("setRate:"), l.speed)
+			l.setRateLocked()
 		}
+	}
+	if l.capped && status == 1 && !l.paused && l.seekDone == nil {
+		l.setRateLocked()
 	}
 	at := objc.Send[cmTime](l.player, sel("currentTime"))
 	if l.vod && !l.paused && l.seekDone == nil {
@@ -524,7 +547,7 @@ func (l *Live) poll(deadline *time.Time) (ui.VideoFrame, error, bool) {
 		// again. A long one waiting for its buffer is left to wait.
 		if status == 1 && objc.Send[float32](l.player, sel("rate")) == 0 &&
 			objc.Send[int](l.player, sel("timeControlStatus")) != waitingToPlay {
-			l.player.Send(sel("setRate:"), l.speed)
+			l.setRateLocked()
 		}
 	}
 	if l.paused {
