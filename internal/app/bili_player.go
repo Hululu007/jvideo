@@ -2905,6 +2905,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) {
 		bp := b.player
 		if bp.pl.vp != nil {
 			a.pipVideo.video(c, bp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			a.fitPip(bp.pl.vp.Size())
 		}
 		if !videoPictureReady(bp.pl.vp) && b.img != nil && bp.video.Cover != "" {
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {
@@ -2978,6 +2979,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) {
 		lp := b.live
 		if lp.pl.vp != nil {
 			a.pipVideo.video(c, lp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			a.fitPip(lp.pl.vp.Size())
 		}
 		if !videoPictureReady(lp.pl.vp) && b.img != nil && lp.room.Cover != "" {
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {

@@ -424,6 +424,7 @@ type app struct {
 	volumeHeld          bool           // the volume slider pressed: it stays open while the drag strays
 	pip                 *mygo.Window   // 小窗, which shows the current video over other windows
 	pipOn               bool
+	pipRatio            float64 // the width/height of the picture 小窗 was last shaped to (fitPip), 0 for none yet
 	biliAutoPipActive   bool    // true when the active 小窗 was opened automatically by Bilibili navigation
 	alwaysOnTop         bool    // 窗口置顶: session-only, resets to false on restart
 	seeThrough          float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
@@ -1534,6 +1535,7 @@ func (a *app) setPipMode(on, inactive bool) {
 		a.redraw()
 		return
 	}
+	a.pipRatio = 0    // shaped to the picture as it first shows
 	if a.win == nil { // a test's view
 		return
 	}
@@ -1575,6 +1577,43 @@ func (a *app) setPipMode(on, inactive bool) {
 	if !inactive && a.mode != modeBili {
 		a.win.Minimize()
 	}
+}
+
+// pipMinSide is the least 小窗's shorter side can be.
+const pipMinSide = 135
+
+// fitPip shapes 小窗 to a picture w×h as it shows, and again as another of
+// another shape plays or a live stream's size comes (#252): a portrait
+// picture gets a portrait window, not a landscape one with bars beside it,
+// and resizing keeps that shape.
+func (a *app) fitPip(w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	r := float64(w) / float64(h)
+	if math.Abs(r-a.pipRatio) < 0.01 {
+		return
+	}
+	a.pipRatio = r
+	if a.pip == nil {
+		return
+	}
+	cw, ch := a.pip.ContentSize()
+	nw, nh := pipFit(cw, ch, w, h)
+	a.pip.SetMinimumSize(onOff(w >= h, pipMinSide*16/9, pipMinSide), onOff(w >= h, pipMinSide, pipMinSide*16/9))
+	a.pip.SetAspectRatio(r)
+	a.pip.SetContentSize(nw, nh)
+}
+
+// pipFit is the size 小窗 of cw×ch takes for a picture w×h: its longer side
+// kept, so a 小窗 made bigger stays so, the other one to the picture's
+// shape, never under pipMinSide.
+func pipFit(cw, ch, w, h int) (int, int) {
+	long := max(cw, ch, pipMinSide*16/9)
+	if w >= h {
+		return long, max(pipMinSide, long*h/w)
+	}
+	return max(pipMinSide, long*w/h), long
 }
 
 // leavePip, from 小窗's 回到主窗口 and Escape, plays the video in the main

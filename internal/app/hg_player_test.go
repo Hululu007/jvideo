@@ -2267,6 +2267,9 @@ func TestHGPlayerPip(t *testing.T) {
 	if pip.HasText("在主窗口里") {
 		t.Fatalf("小窗 plays nothing: %q", pip.Texts())
 	}
+	if want := 720.0 / 1280; a.pipRatio != want { // the episode is portrait: so is 小窗 (#252)
+		t.Fatalf("小窗 shaped to %v; want the episode's %v", a.pipRatio, want)
+	}
 	pip.Move(160, 90) // its bar shows under the pointer
 	pip.Frame()
 	if err := pip.Click("暂停"); err != nil {

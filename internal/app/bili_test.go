@@ -2184,6 +2184,9 @@ func TestBiliVideoPipBrowseAndRestore(t *testing.T) {
 	pt := ui.NewTester(a.pipView, 480, 270)
 	pt.Move(240, 135)
 	pt.Frame()
+	if want := 720.0 / 1280; a.pipRatio != want {
+		t.Fatalf("bili video 小窗 shaped to %v; want %v", a.pipRatio, want)
+	}
 	if !pt.HasText("小窗测试视频") {
 		t.Fatalf("pip view missing video title: %q", pt.Texts())
 	}
@@ -2357,6 +2360,9 @@ func TestBiliLivePipBrowseAndRestore(t *testing.T) {
 	pt := ui.NewTester(a.pipView, 480, 270)
 	pt.Move(240, 135)
 	pt.Frame()
+	if want := 720.0 / 1280; a.pipRatio != want {
+		t.Fatalf("bili live 小窗 shaped to %v; want %v", a.pipRatio, want)
+	}
 	if !pt.HasText("小窗测试直播间") {
 		t.Fatalf("live PiP missing title: %q", pt.Texts())
 	}
