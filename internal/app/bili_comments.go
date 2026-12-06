@@ -205,17 +205,16 @@ func (a *app) biliPlainLinks(text string) []bili.CommentSegment {
 // opening the users' spaces, the words Bilibili links to its search
 // searching in the app, and its web addresses and videos where they point
 // (biliFollowLink): Bilibili's in the app, the rest in the browser.
-func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size float32, lines int) {
+func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size float32, lines int) ui.Element {
 	segs := a.biliLinkify(cm.Segments, cm.Content)
 	if len(segs) == 0 {
-		return
+		return ui.Element{}
 	}
 	isLink := func(s bili.CommentSegment) bool {
 		return s.Kind == bili.SegmentMention || s.Kind == bili.SegmentURL || s.Kind == bili.SegmentSearch
 	}
 	if len(segs) == 1 && segs[0].Kind == bili.SegmentText {
-		ui.Text(c, cm.Content).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).MaxLines(lines)
-		return
+		return ui.Text(c, cm.Content).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).MaxLines(lines).Selectable()
 	}
 	pics := emojiPics{}
 	offset := 0
@@ -239,7 +238,8 @@ func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size f
 	for head < len(segs) && !isLink(segs[head]) {
 		head++
 	}
-	ui.RichText(c, spans(segs[:head])...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).MaxLines(lines).Label(cm.Content).DrawObjects(pics.draw).Children(func() {
+	p := ui.RichText(c, spans(segs[:head])...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).MaxLines(lines).Label(cm.Content).DrawObjects(pics.draw).Selectable()
+	p.Children(func() {
 		for i := head; i < len(segs); {
 			if s := segs[i]; isLink(s) {
 				offset += utf8.RuneCountInString(s.Text)
@@ -264,6 +264,7 @@ func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size f
 			i = j
 		}
 	})
+	return p
 }
 
 // biliCommentPictures are cm's pictures: one in its own shape, several as
