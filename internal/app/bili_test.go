@@ -2512,7 +2512,6 @@ func TestBiliAutoPipOnNavigationAndSettingToggle(t *testing.T) {
 
 // #215: the 简介 under a B 站 video copies, and 展开 opens the rest.
 func TestBiliDescCopies(t *testing.T) {
-	t.Parallel()
 	a, tt := newBiliPlayingApp(t, &stubBiliService{})
 	var b strings.Builder
 	for i := range 8 {

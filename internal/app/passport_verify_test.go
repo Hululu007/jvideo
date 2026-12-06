@@ -333,3 +333,79 @@ func TestPassportVerifyGuardsAndFailureModes(t *testing.T) {
 		}
 	})
 }
+
+func TestHibernateAndSwitchModeCancelPassportVerify(t *testing.T) {
+	t.Run("hibernateForTray cancels in-flight verifyPassport and clears download modals", func(t *testing.T) {
+		script := &passportScriptedWeb{
+			writeReplies:  []string{testPassportHeldReply, testPassportHeldReply},
+			captchaStates: []string{`"shown"`},
+		}
+		a, _ := newPassportTestApp(t, script)
+		s := a.pages[0].list[0]
+		a.dl.open = true
+		a.dlConfirm = &downloadConfirm{slot: s}
+
+		a.like(s)
+		pumpUntil(t, a, func() bool { return a.loginOpen && a.login.stop != nil })
+		genBefore := a.loginGen
+
+		a.hibernateForTray()
+		if a.loginOpen || a.web.layout || a.login.stop != nil || a.loginGen == genBefore {
+			t.Fatalf("hibernateForTray left login state dirty: open=%v layout=%v stop=%v gen=%d/%d",
+				a.loginOpen, a.web.layout, a.login.stop != nil, a.loginGen, genBefore)
+		}
+		if a.dl.open || a.dlConfirm != nil {
+			t.Fatalf("hibernateForTray left download modals open: dl.open=%v dlConfirm=%v", a.dl.open, a.dlConfirm != nil)
+		}
+
+		// Drain any late post from the cancelled verifyPassport goroutine; it must be ignored.
+		a.toast = ""
+		time.Sleep(30 * time.Millisecond)
+		for len(a.posted) > 0 {
+			(<-a.posted)()
+		}
+		if s.v.Liked || a.toast != "" {
+			t.Fatalf("cancelled verifyPassport mutated state after hibernateForTray: liked=%v toast=%q", s.v.Liked, a.toast)
+		}
+	})
+
+	t.Run("switchMode leaving Douyin cancels verifyPassport and clears download modals", func(t *testing.T) {
+		script := &passportScriptedWeb{
+			writeReplies:  []string{testPassportHeldReply, testPassportHeldReply},
+			captchaStates: []string{`"shown"`},
+		}
+		a, _ := newPassportTestApp(t, script)
+		a.hg = &hgApp{stack: []*hgPage{{kind: hgPageRoot}}, svc: &fakeHGService{}}
+		s := a.pages[0].list[0]
+		a.dl.open = true
+		a.dlConfirm = &downloadConfirm{slot: s}
+
+		a.like(s)
+		pumpUntil(t, a, func() bool { return a.loginOpen && a.login.stop != nil })
+		genBefore := a.loginGen
+
+		a.switchMode(modeHongguo)
+		if a.mode != modeHongguo {
+			t.Fatalf("mode = %v, want modeHongguo", a.mode)
+		}
+		if a.loginOpen || a.web.layout || a.login.stop != nil || a.loginGen == genBefore {
+			t.Fatalf("switchMode left login state dirty: open=%v layout=%v stop=%v gen=%d/%d",
+				a.loginOpen, a.web.layout, a.login.stop != nil, a.loginGen, genBefore)
+		}
+		if a.web.v != nil {
+			t.Fatal("switchMode leaving unpassed verification should destroy webview")
+		}
+		if a.dl.open || a.dlConfirm != nil {
+			t.Fatalf("switchMode left download modals open: dl.open=%v dlConfirm=%v", a.dl.open, a.dlConfirm != nil)
+		}
+
+		a.toast = ""
+		time.Sleep(30 * time.Millisecond)
+		for len(a.posted) > 0 {
+			(<-a.posted)()
+		}
+		if s.v.Liked || a.toast != "" {
+			t.Fatalf("cancelled verifyPassport mutated state after switchMode: liked=%v toast=%q", s.v.Liked, a.toast)
+		}
+	})
+}

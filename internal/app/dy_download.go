@@ -216,6 +216,17 @@ func (a *app) cancelAllDownloads() {
 	}
 }
 
+// cancelAllActiveTransfers cancels all 下载列表 jobs/batches as well as
+// standalone overlay transfers (single-photo and live-photo clip downloads).
+func (a *app) cancelAllActiveTransfers() {
+	a.cancelAllDownloads()
+	for _, t := range a.downloads {
+		if t != nil && t.state == dlRunning && t.cancel != nil {
+			t.cancel()
+		}
+	}
+}
+
 // save downloads s to the configured download folder at the quality chosen, as
 // a job of 下载列表, from the shortcut or direct callers. A post already
 // downloading is left to go on.

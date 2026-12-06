@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -805,6 +806,49 @@ func TestDownloadOverlayRetryReattachesDedupesAndReplacesStaleCards(t *testing.T
 	})
 	if len(a3.downloads) != 1 {
 		t.Fatalf("expected stale cross-slot failed card removed, got %d cards", len(a3.downloads))
+	}
+}
+
+func TestCancelAllActiveTransfersCancelsStandaloneAndListTasks(t *testing.T) {
+	listCtx, listCancel := context.WithCancel(context.Background())
+	photoCtx, photoCancel := context.WithCancel(context.Background())
+	clipCtx, clipCancel := context.WithCancel(context.Background())
+	doneCalled := false
+
+	a := &app{
+		dl: dyDownloads{
+			batch: &dyBatch{platform: platformDouyin, from: "喜欢"},
+			jobs: []*dyDownloadJob{
+				{Platform: platformDouyin, ID: "running", cancel: listCancel},
+				{Platform: platformDouyin, ID: "queued", queued: true, batch: true},
+			},
+		},
+		downloads: []*downloadTask{
+			{kind: downloadAlbumCurrent, state: dlRunning, cancel: photoCancel},
+			{kind: downloadLiveClip, state: dlRunning, cancel: clipCancel},
+			{kind: downloadAlbumCurrent, state: dlDone, cancel: func() { doneCalled = true }},
+		},
+	}
+
+	a.cancelAllActiveTransfers()
+
+	if listCtx.Err() != context.Canceled {
+		t.Fatalf("list job ctx err = %v, want Canceled", listCtx.Err())
+	}
+	if photoCtx.Err() != context.Canceled {
+		t.Fatalf("standalone downloadAlbumCurrent ctx err = %v, want Canceled", photoCtx.Err())
+	}
+	if clipCtx.Err() != context.Canceled {
+		t.Fatalf("standalone downloadLiveClip ctx err = %v, want Canceled", clipCtx.Err())
+	}
+	if a.dl.batch != nil {
+		t.Fatal("cancelAllActiveTransfers did not clear active batch")
+	}
+	if len(a.dl.jobs) != 1 || a.dl.jobs[0].ID != "running" {
+		t.Fatalf("queued batch job should be removed, got jobs=%d", len(a.dl.jobs))
+	}
+	if doneCalled {
+		t.Fatal("cancelAllActiveTransfers should not call cancel on finished tasks")
 	}
 }
 

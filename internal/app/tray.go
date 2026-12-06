@@ -273,12 +273,24 @@ var blurActions = []struct{ value, label string }{{blurKeep, "不处理"}, {blur
 // that took the keyboard is not leaving it.
 const blurSettle = 150 * time.Millisecond
 
+func (a *app) blurPipBlocked() bool {
+	if a.portrait || a.pickingDownloadDir || a.settingsOpen || a.closePromptOpen ||
+		a.upd.modalOpen() || a.picViewer.open || a.hubUI.open ||
+		a.hgModalOpen() || a.biliModalOpen() {
+		return true
+	}
+	if a.isShortVideo() && (a.loginOpen || a.dlConfirm != nil || a.dl.open || a.group.open || a.relations.open || (a.liveChat != nil && a.liveChat.gifts.open)) {
+		return true
+	}
+	return false
+}
+
 // leftApp runs as the user goes to another app (#220): with 自动暂停 it
 // pauses what plays, with 自动小窗播放 it plays it on in 小窗, where
 // there is one (抖音、红果和 B 站；网易云音乐为纯音频模式，不弹小窗).
-// 小窗 open already, 后台托盘/老板键隐藏 and a quit are left alone.
+// 小窗 open already, 后台托盘/老板键隐藏, 锁屏 and a quit are left alone.
 func (a *app) leftApp() {
-	if a.pipOn || a.inTray || a.quitting {
+	if a.pipOn || a.inTray || a.quitting || a.screenLocked {
 		return
 	}
 	switch a.blurAction {
@@ -287,7 +299,7 @@ func (a *app) leftApp() {
 			a.blurResume = a.pausePlayback()
 		}
 	case blurPip:
-		if a.portrait {
+		if a.blurPipBlocked() {
 			return
 		}
 		pip := (a.isShortVideo() && len(a.pages) > 0 && a.cur().plays()) ||
@@ -325,6 +337,11 @@ func (a *app) cameBack() {
 func (a *app) pauseOnScreenLock() {
 	a.screenLocked = true
 	a.screenLocks++
+	a.blurResume = nil
+	if a.blurPip {
+		a.blurPip = false
+		a.setPip(false)
+	}
 	a.pausePlayback()
 	a.syncAwake()
 	a.redraw()
@@ -431,7 +448,9 @@ func (a *app) hibernateForTray() {
 	}
 	a.brandMenuOpen = false
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
-	a.loginOpen = false
+	a.cancelLogin()
+	a.dl.open = false
+	a.dlConfirm = nil
 
 	// Release Douyin decoders, preloads, live chat/WebView, and live photo clips.
 	a.preload.close()

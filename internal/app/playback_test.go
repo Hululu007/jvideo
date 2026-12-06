@@ -443,6 +443,14 @@ func TestLeavingTheAppPausesOrOpensPip(t *testing.T) {
 	if a.blurAction != blurPause || next.blurAction != blurPause {
 		t.Fatalf("自动暂停 chosen %q, read back %q", a.blurAction, next.blurAction)
 	}
+	// Close 设置 before testing normal blurPip; first verify open modals block blurPip.
+	a.blurAction = blurPip
+	a.leftApp()
+	if a.pipOn || a.blurPip {
+		t.Fatalf("open 设置 modal should block blurPip: pipOn=%v blurPip=%v", a.pipOn, a.blurPip)
+	}
+	a.settingsOpen = false
+	a.blurAction = blurPause
 
 	// Douyin: pause on blur, resume on focus; manual pause stays paused.
 	a.leftApp()
@@ -486,6 +494,55 @@ func TestLeavingTheAppPausesOrOpensPip(t *testing.T) {
 		t.Fatalf("came back: 小窗 %v, paused %v, blurPip %v", a.pipOn, a.paused, a.blurPip)
 	}
 
+	// Active login/verifyPassport, folder picker, or download modals must not let blurPip minimize the window.
+	a.blurAction = blurPip
+	for _, tc := range []struct {
+		name  string
+		set   func()
+		clear func()
+	}{
+		{"loginOpen", func() { a.loginOpen = true }, func() { a.loginOpen = false }},
+		{"pickingDownloadDir", func() { a.pickingDownloadDir = true }, func() { a.pickingDownloadDir = false }},
+		{"dlConfirm", func() { a.dlConfirm = &downloadConfirm{} }, func() { a.dlConfirm = nil }},
+		{"dl.open", func() { a.dl.open = true }, func() { a.dl.open = false }},
+	} {
+		tc.set()
+		a.leftApp()
+		if a.pipOn || a.blurPip {
+			t.Fatalf("%s should block blurPip: pipOn=%v blurPip=%v", tc.name, a.pipOn, a.blurPip)
+		}
+		tc.clear()
+	}
+
+	// Screen lock clears pending blurResume and blurPip and ignores blur while locked (#212).
+	a.blurAction = blurPause
+	a.leftApp()
+	if !a.paused || a.blurResume == nil {
+		t.Fatalf("expected blur pause before screen lock: paused=%v blurResume=%v", a.paused, a.blurResume != nil)
+	}
+	a.pauseOnScreenLock()
+	a.screenLocked = false
+	a.cameBack()
+	if !a.paused || a.blurResume != nil {
+		t.Fatalf("unlock + cameBack after pauseOnScreenLock must not auto-resume: paused=%v blurResume=%v", a.paused, a.blurResume != nil)
+	}
+	a.toggle() // unpause
+	a.blurAction = blurPip
+	a.leftApp()
+	if !a.pipOn || !a.blurPip {
+		t.Fatalf("expected blurPip before screen lock: pipOn=%v blurPip=%v", a.pipOn, a.blurPip)
+	}
+	a.pauseOnScreenLock()
+	if a.pipOn || a.blurPip || !a.paused {
+		t.Fatalf("pauseOnScreenLock should close blurPip and pause: pipOn=%v blurPip=%v paused=%v", a.pipOn, a.blurPip, a.paused)
+	}
+	a.toggle() // unpause while screenLocked is still true
+	a.leftApp()
+	if a.pipOn || a.blurPip {
+		t.Fatalf("leftApp while screenLocked must be a no-op: pipOn=%v blurPip=%v", a.pipOn, a.blurPip)
+	}
+	a.screenLocked = false
+
 	// Portrait companion mode must not open 小窗 on blurPip.
 	a.portrait = true
 	a.blurAction = blurPip
@@ -517,6 +574,12 @@ func TestLeavingTheAppPausesOrOpensPip(t *testing.T) {
 		},
 		blurAction: blurPip,
 	}
+	ah.hg.auth.loginOpen = true
+	ah.leftApp()
+	if ah.pipOn || ah.blurPip {
+		t.Fatalf("hg modal should block blurPip: pipOn=%v blurPip=%v", ah.pipOn, ah.blurPip)
+	}
+	ah.hg.auth.loginOpen = false
 	ah.leftApp()
 	if !ah.pipOn || !ah.blurPip {
 		t.Fatalf("hg blurPip did not open 小窗: pipOn=%v blurPip=%v", ah.pipOn, ah.blurPip)
@@ -546,6 +609,12 @@ func TestLeavingTheAppPausesOrOpensPip(t *testing.T) {
 		t.Fatalf("bili blurPip with nil vp should not open 小窗: pipOn=%v blurPip=%v", ab.pipOn, ab.blurPip)
 	}
 	biliApp.player.pl.vp = &fakeHGVideoPlayer{playing: true, dur: 2 * time.Minute}
+	biliApp.loginOpen = true
+	ab.leftApp()
+	if ab.pipOn || ab.blurPip {
+		t.Fatalf("bili modal should block blurPip: pipOn=%v blurPip=%v", ab.pipOn, ab.blurPip)
+	}
+	biliApp.loginOpen = false
 	ab.leftApp()
 	if !ab.pipOn || !ab.blurPip {
 		t.Fatalf("bili blurPip did not open 小窗: pipOn=%v blurPip=%v", ab.pipOn, ab.blurPip)

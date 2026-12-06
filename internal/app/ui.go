@@ -141,7 +141,7 @@ func (a *app) view(c *ui.Context) {
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
 	neteaseSearchFocused := a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open || a.dlConfirm != nil || (a.dl.open && a.isShortVideo())
+	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open || ((a.loginOpen || a.dlConfirm != nil || a.dl.open) && a.isShortVideo())
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput
 	if a.isShortVideo() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.step(1) })
@@ -281,7 +281,6 @@ func (a *app) view(c *ui.Context) {
 	a.downloadProgressOverlay(c)
 	a.brandMenu(c, a.brandMenuLeft())
 	a.settingsDialog(c)
-	a.downloadConfirmDialog(c)
 	a.closePromptDialog(c)
 	a.updateDialog(c)
 	a.whatsNewDialog(c)
@@ -289,6 +288,7 @@ func (a *app) view(c *ui.Context) {
 	if a.isShortVideo() {
 		a.commentGroupDialog(c)
 		a.relationsDialog(c)
+		a.downloadConfirmDialog(c)
 		a.downloadsDialog(c)
 		if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
 			a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)

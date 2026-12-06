@@ -4154,6 +4154,8 @@ func Run() error {
 		a.win.OnFocus(a.cameBack)
 		a.followWhileMinimized(a.win)
 		a.win.OnClosed(func() {
+			a.quitting = true
+			a.blurResume, a.blurPip = nil, false
 			a.unregisterBossKey()
 			stopReleases()
 			a.stopMainWatch()
@@ -4165,7 +4167,7 @@ func Run() error {
 			a.hgClose()
 			a.biliClose()
 			a.neteaseClose()
-			a.cancelAllDownloads()
+			a.cancelAllActiveTransfers()
 			a.keepWatched()
 			if a.hub != nil {
 				_ = a.hub.Flush()
@@ -4177,6 +4179,7 @@ func Run() error {
 				a.watchTimer.Stop()
 				a.watchTimer = nil
 			}
+			a.cancelLogin()
 			a.web.closed = true
 			a.web.destroy()
 			for _, p := range a.pages {
