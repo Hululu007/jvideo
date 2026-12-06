@@ -593,6 +593,12 @@ func (a *app) mineHeader(c *ui.Context) {
 			ui.Box(c).Grow(1)
 			a.historyFindField(c)
 		}
+		if p := a.mine[a.mineTab]; (a.mineTab == "喜欢" || a.mineTab == "收藏") && p != nil && len(p.list) > 0 {
+			ui.Box(c).Grow(1)
+			if ui.Button(c.Key("mine-download-all"), onOff(a.dl.batch != nil, "批量下载中…", "下载全部")).Clicked() {
+				a.downloadAll(a.mineTab)
+			}
+		}
 	})
 }
 

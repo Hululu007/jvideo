@@ -946,6 +946,7 @@ func (a *app) downloadProgressOverlay(c *ui.Context) {
 									slot.saved = ""
 								}
 								if job != nil {
+									job.batch = false
 									job.s = slot
 									a.runDownload(job)
 								} else if slot != nil {

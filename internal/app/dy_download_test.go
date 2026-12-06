@@ -1,14 +1,17 @@
 package app
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -350,4 +353,325 @@ func TestDockDownloadsEntryFitsStackedAtMinWinH(t *testing.T) {
 		}
 	}
 }
+
+func played(id string) dy.Video {
+	return dy.Video{ID: id, Author: "作者", Desc: "视频" + id, PlayURL: "https://x.test/aweme/v1/play/?id=" + id}
+}
+
+// batchApp shows 我的 tab (喜欢 or 收藏), whose pages are pages, and serves
+// downloads through serve. It returns how many pages were read and Downloads.
+func batchApp(t *testing.T, tab string, serve func(id string, w http.ResponseWriter, r *http.Request), pages ...[]dy.Video) (*app, *ui.Tester, *atomic.Int32, string) {
+	t.Helper()
+	shutdown := make(chan struct{})
+	t.Cleanup(func() { close(shutdown) })
+	c, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		serve(r.URL.Query().Get("id"), w, r)
+	})
+	home := t.TempDir() // after fakeDouyin's own HOME
+	downloads := filepath.Join(home, "Downloads")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	var read atomic.Int32
+	p := &page{title: tab, grid: true, done: true, restart: func() dy.Pager[dy.Video] {
+		return func() ([]dy.Video, error) {
+			n := int(read.Add(1))
+			if n > len(pages) {
+				return nil, nil
+			}
+			return pages[n-1], nil
+		}
+	}}
+	if len(pages) > 0 {
+		for _, v := range pages[0] {
+			p.list = append(p.list, &slot{v: v})
+		}
+	}
+	works := &page{title: "作品", grid: true, done: true, list: []*slot{{v: played("w1")}}}
+	a := withRoots(&app{pages: []*page{{title: "推荐", done: true}}, c: c, posted: make(chan func(), 256)})
+	t.Cleanup(a.cancelAllDownloads)
+	a.mine = map[string]*page{tab: p, "作品": works}
+	a.dl.gap = time.Millisecond
+	a.showMine(tab)
+	tt := newTester(a)
+	tt.Frame()
+	return a, tt, &read, downloads
+}
+
+// 下载全部 on 我的喜欢 saves its posts one at a time, page after page,
+// skipping those in Downloads already or saved before (#272).
+func TestDownloadAllLikesOneAtATime(t *testing.T) {
+	var running, most atomic.Int32
+	var order []string
+	var mu sync.Mutex
+	a, tt, read, downloads := batchApp(t, "喜欢", func(id string, w http.ResponseWriter, _ *http.Request) {
+		n := running.Add(1)
+		defer running.Add(-1)
+		for m := most.Load(); n > m && !most.CompareAndSwap(m, n); m = most.Load() {
+		}
+		mu.Lock()
+		order = append(order, id)
+		mu.Unlock()
+		time.Sleep(150 * time.Millisecond)
+		_, _ = io.WriteString(w, "video "+id)
+	}, []dy.Video{played("1"), played("2"), played("3")}, []dy.Video{played("4")})
+	_ = os.MkdirAll(downloads, 0o755)
+	_ = os.WriteFile(filepath.Join(downloads, "抖音-作者-1.mp4"), []byte("mine"), 0o644)
+	a.dl.jobs = []*dyDownloadJob{{Platform: platformDouyin, ID: "3", Dst: filepath.Join(downloads, "elsewhere.mp4"), Completed: true}}
+
+	if err := tt.Click("下载全部"); err != nil {
+		t.Fatalf("下载全部: %v (texts %q)", err, tt.Texts())
+	}
+	waitFor(t, a, tt, func() bool {
+		a.pumpBatch() // as a manual save ending meanwhile would
+		mu.Lock()
+		n := len(order)
+		mu.Unlock()
+		return tt.HasText("「喜欢」已全部加入：新下载 2 个，跳过 2 个已下载的") && running.Load() == 0 && n == 2
+	})
+	waitFor(t, a, tt, func() bool {
+		return !slices.ContainsFunc(a.dl.jobs, func(j *dyDownloadJob) bool { return j.cancel != nil })
+	})
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(order, []string{"2", "4"}) || most.Load() != 1 || read.Load() != 3 {
+		t.Fatalf("saved %q, at most %d at once, %d pages read", order, most.Load(), read.Load())
+	}
+	if len(a.downloads) != 0 {
+		t.Fatalf("batch downloads should not create top-right overlay cards, got %d", len(a.downloads))
+	}
+	if b, _ := os.ReadFile(filepath.Join(downloads, "抖音-作者-1.mp4")); string(b) != "mine" {
+		t.Fatalf("the file already there was replaced: %q", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(downloads, "抖音-作者-4.mp4")); string(b) != "video 4" {
+		t.Fatalf("page two: %q", b)
+	}
+}
+
+// 全部取消 stops the post saving, drops those waiting and reads no more pages.
+func TestDownloadAllCancelAll(t *testing.T) {
+	var asked atomic.Int32
+	shutdown := make(chan struct{})
+	t.Cleanup(func() { close(shutdown) })
+	a, tt, read, downloads := batchApp(t, "喜欢", func(_ string, w http.ResponseWriter, r *http.Request) {
+		asked.Add(1)
+		w.Header().Set("Content-Length", "100")
+		_, _ = io.WriteString(w, "half")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-shutdown:
+		}
+	}, []dy.Video{played("1"), played("2"), played("3")}, []dy.Video{played("4")})
+
+	if err := tt.Click("下载全部"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool { return tt.HasText("等待中") && asked.Load() == 1 })
+	if err := tt.Click("全部取消"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool { return tt.HasText("已中断") })
+	for range 5 {
+		drain(t, a, func() bool { return true })
+		tt.Frame()
+		time.Sleep(5 * time.Millisecond)
+	}
+	if len(a.dl.jobs) != 1 || a.dl.batch != nil || asked.Load() != 1 || read.Load() != 1 {
+		t.Fatalf("after 全部取消: %d jobs, batch %v, %d downloads, %d pages", len(a.dl.jobs), a.dl.batch, asked.Load(), read.Load())
+	}
+	if entries, err := os.ReadDir(downloads); err == nil && len(entries) != 0 {
+		t.Fatalf(".part left: %v", entries)
+	}
+}
+
+func TestDownloadAllFavoritesAlbumOnDiskLiveSkipAndCustomDir(t *testing.T) {
+	fullAlb := dy.Video{
+		ID: "albFull", Author: "作者", Desc: "已有完整图文", AwemeType: 68,
+		Album: &dy.PhotoAlbum{Photos: []dy.Photo{
+			{DownloadURL: "https://x.test/img?id=f1"},
+			{DownloadURL: "https://x.test/img?id=f2"},
+		}},
+	}
+	partialAlb := dy.Video{
+		ID: "albPartial", Author: "作者", Desc: "未完图文", AwemeType: 68,
+		Album: &dy.PhotoAlbum{Photos: []dy.Photo{
+			{DownloadURL: "https://x.test/img?id=p1"},
+			{DownloadURL: "https://x.test/img?id=p2"},
+		}},
+	}
+	livePost := dy.Video{ID: "live1", Author: "主播", Live: &dy.Live{RoomID: "r1"}}
+
+	var imgHits atomic.Int32
+	a, tt, _, _ := batchApp(t, "收藏", func(id string, w http.ResponseWriter, r *http.Request) {
+		imgHits.Add(1)
+		_, _ = w.Write([]byte("\xff\xd8\xff\xe0" + id))
+	}, []dy.Video{fullAlb, partialAlb, livePost})
+
+	// 作品 tab does NOT show 下载全部; 收藏 tab DOES.
+	a.showMine("作品")
+	tt.Frame()
+	if tt.HasText("下载全部") {
+		t.Fatal("下载全部 should not appear on 作品 tab")
+	}
+	a.showMine("收藏")
+	tt.Frame()
+	if !tt.HasText("下载全部") {
+		t.Fatalf("下载全部 missing on 收藏 tab: %q", tt.Texts())
+	}
+
+	// Use custom downloadDir: fullAlb has 2 photos (skipped), partialAlb has only 1 real photo + .DS_Store + .part (NOT skipped!).
+	customDir := filepath.Join(t.TempDir(), "FavExports")
+	a.downloadDir = customDir
+	fullDir := filepath.Join(customDir, albumDir(platformDouyin, fullAlb))
+	_ = os.MkdirAll(fullDir, 0o755)
+	_ = os.WriteFile(filepath.Join(fullDir, "01.jpeg"), []byte("ok1"), 0o644)
+	_ = os.WriteFile(filepath.Join(fullDir, "02.jpeg"), []byte("ok2"), 0o644)
+
+	partialDir := filepath.Join(customDir, albumDir(platformDouyin, partialAlb))
+	_ = os.MkdirAll(partialDir, 0o755)
+	_ = os.WriteFile(filepath.Join(partialDir, "01.jpeg"), []byte("old"), 0o644)
+	_ = os.WriteFile(filepath.Join(partialDir, ".DS_Store"), []byte("mac"), 0o644)
+	_ = os.WriteFile(filepath.Join(partialDir, ".photo-1.part"), []byte("tmp"), 0o644)
+
+	if err := tt.Click("下载全部"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return tt.HasText("「收藏」已全部加入：新下载 1 个，跳过 1 个已下载的") &&
+			len(a.dl.jobs) == 1 && a.dl.jobs[0].Completed
+	})
+	if imgHits.Load() != 2 {
+		t.Fatalf("imgHits = %d, want 2 (only partialAlb downloaded)", imgHits.Load())
+	}
+	if b, err := os.ReadFile(filepath.Join(partialDir, "02.jpg")); err != nil || !strings.Contains(string(b), "p2") {
+		t.Fatalf("partialAlb 02.jpg = %q, %v", b, err)
+	}
+}
+
+func TestDownloadAllConsecutiveFailuresAndPageError(t *testing.T) {
+	// 1. 3 consecutive download failures pause the batch and drop remaining queued jobs.
+	a, tt, read, _ := batchApp(t, "喜欢", func(_ string, w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "denied", http.StatusForbidden)
+	}, []dy.Video{played("1"), played("2"), played("3"), played("4"), played("5")}, []dy.Video{played("6")})
+
+	if err := tt.Click("下载全部"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return tt.HasText("连续 3 个下载失败，批量下载已暂停") && a.dl.batch == nil
+	})
+	if len(a.dl.jobs) != 3 || read.Load() != 1 {
+		t.Fatalf("after 3 fails: jobs=%d read=%d (want 3 jobs, 1 page)", len(a.dl.jobs), read.Load())
+	}
+
+	// 2. A success resets the consecutive failure counter (2 fails, 1 ok, 2 fails => finishes all 5).
+	a2, tt2, _, _ := batchApp(t, "喜欢", func(id string, w http.ResponseWriter, _ *http.Request) {
+		if id == "3" {
+			_, _ = io.WriteString(w, "ok")
+			return
+		}
+		http.Error(w, "denied", http.StatusForbidden)
+	}, []dy.Video{played("1"), played("2"), played("3"), played("4"), played("5")})
+
+	if err := tt2.Click("下载全部"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a2, tt2, func() bool {
+		return tt2.HasText("「喜欢」已全部加入：新下载 5 个，跳过 0 个已下载的") && a2.dl.batch == nil
+	})
+
+	// 3. Page fetch error (e.g. verification required) pauses the batch with reason.
+	c, _ := fakeDouyin(t, func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, "ok")
+	})
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	var pageCalls atomic.Int32
+	likes := &page{title: "喜欢", grid: true, done: true, list: []*slot{{v: played("1")}}, restart: func() dy.Pager[dy.Video] {
+		return func() ([]dy.Video, error) {
+			if pageCalls.Add(1) == 1 {
+				return []dy.Video{played("1")}, nil
+			}
+			return nil, errors.New("需要验证")
+		}
+	}}
+	a3 := withRoots(&app{pages: []*page{{title: "推荐", done: true}}, c: c, posted: make(chan func(), 256)})
+	t.Cleanup(a3.cancelAllDownloads)
+	a3.mine = map[string]*page{"喜欢": likes}
+	a3.dl.gap = time.Millisecond
+	a3.showMine("喜欢")
+	tt3 := newTester(a3)
+	tt3.Frame()
+	if err := tt3.Click("下载全部"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a3, tt3, func() bool {
+		return tt3.HasText("批量下载已暂停：需要验证") && a3.dl.batch == nil
+	})
+}
+
+func TestDownloadAllCancelSingleQueuedAndAccountSwitchStopsBatch(t *testing.T) {
+	var firstStarted atomic.Bool
+	releaseFirst := make(chan struct{})
+	t.Cleanup(func() {
+		select {
+		case <-releaseFirst:
+		default:
+			close(releaseFirst)
+		}
+	})
+	a, tt, _, _ := batchApp(t, "喜欢", func(id string, w http.ResponseWriter, r *http.Request) {
+		if id == "1" {
+			firstStarted.Store(true)
+			select {
+			case <-releaseFirst:
+			case <-r.Context().Done():
+				return
+			}
+		}
+		_, _ = io.WriteString(w, "v"+id)
+	}, []dy.Video{played("1"), played("2")})
+
+	if err := tt.Click("下载全部"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a, tt, func() bool { return firstStarted.Load() && tt.HasText("等待中") })
+
+	// Cancel the queued job (#2, shown first in newest-first dialog) via its UI button while #1 runs.
+	if err := tt.Click("取消"); err != nil {
+		t.Fatalf("cancel queued job: %v", err)
+	}
+	tt.Frame()
+	if a.dl.jobs[1].queued || a.dl.jobs[1].state() != "已中断" {
+		t.Fatalf("queued job after cancel: queued=%v state=%q", a.dl.jobs[1].queued, a.dl.jobs[1].state())
+	}
+	close(releaseFirst)
+	waitFor(t, a, tt, func() bool {
+		return a.dl.batch == nil && a.dl.jobs[0].Completed && a.dl.jobs[1].state() == "已中断"
+	})
+
+	// Switching accounts stops an active batch download cleanly.
+	stopA2 := make(chan struct{})
+	t.Cleanup(func() { close(stopA2) })
+	a2, tt2, _, _ := batchApp(t, "喜欢", func(_ string, w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-stopA2:
+		}
+	}, []dy.Video{played("1"), played("2")})
+	if err := tt2.Click("下载全部"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, a2, tt2, func() bool { return a2.dl.batch != nil && tt2.HasText("等待中") })
+	a2.resetAccount()
+	if a2.dl.batch != nil || slices.ContainsFunc(a2.dl.jobs, func(j *dyDownloadJob) bool { return j.queued }) {
+		t.Fatalf("resetAccount did not stop batch: batch=%v jobs=%+v", a2.dl.batch, a2.dl.jobs)
+	}
+	a2.cancelAllDownloads()
+}
+
 

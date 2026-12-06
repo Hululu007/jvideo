@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -40,13 +41,37 @@ type dyDownloadJob struct {
 	task   *downloadTask // linked top-right progress card, nil when suppressed
 	cancel context.CancelFunc
 	status string
+	batch  bool // 下载全部's, saved one after another
+	queued bool // a batch's, waiting its turn
 }
 
 type dyDownloads struct {
 	jobs []*dyDownloadJob
 	open bool
 	file string // "" without a settings file, as in tests
+
+	batch    *dyBatch
+	stepping bool          // a batch's next step waits out its gap
+	gap      time.Duration // between a batch's steps, batchGap when 0
+	fails    int           // a batch's posts failed in a row
+	note     string        // how the last batch ended
 }
+
+// A batch is 我的喜欢 or 我的收藏 downloaded whole (下载全部): one step at a
+// time, batchGap apart, a post saved or the next page read once those before
+// are saved, so that Douyin sees a person's pace. A page that fails, as to a
+// verification, or batchMaxFails posts failing in a row stop it.
+type dyBatch struct {
+	platform, from string
+	next           dy.Pager[dy.Video]
+	fetching       bool
+	added, skipped int
+}
+
+const (
+	batchGap      = 1500 * time.Millisecond
+	batchMaxFails = 3
+)
 
 func (a *app) loadDyDownloads() {
 	d := &a.dl
@@ -121,6 +146,28 @@ func (a *app) downloadDst(v dy.Video) (string, error) {
 	return downloadDstIn(dir, v), nil
 }
 
+// onDisk reports whether v is at dst already: its file, or a folder with as
+// many saved pictures as the album has (ignoring hidden or .part files).
+func onDisk(dst string, v dy.Video) bool {
+	if !v.IsAlbum() {
+		info, err := os.Stat(dst)
+		return err == nil && !info.IsDir()
+	}
+	es, err := os.ReadDir(dst)
+	if err != nil {
+		return false
+	}
+	pics := 0
+	for _, e := range es {
+		name := e.Name()
+		if e.IsDir() || strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".part") {
+			continue
+		}
+		pics++
+	}
+	return pics >= len(v.Album.Photos)
+}
+
 // add puts v at the top of the list, as a new job or replacing its old entry.
 func (d *dyDownloads) add(platform string, v dy.Video, dst string) *dyDownloadJob {
 	if v.ID != "" {
@@ -141,7 +188,7 @@ func (d *dyDownloads) add(platform string, v dy.Video, dst string) *dyDownloadJo
 }
 
 func (a *app) hasActiveDownload(id string) bool {
-	if j := a.dl.find(platformDouyin, id); j != nil && j.cancel != nil {
+	if j := a.dl.find(platformDouyin, id); j != nil && (j.cancel != nil || j.queued) {
 		return true
 	}
 	return false
@@ -150,7 +197,7 @@ func (a *app) hasActiveDownload(id string) bool {
 func (a *app) activeDownloadCount() int {
 	n := 0
 	for _, j := range a.dl.jobs {
-		if j.cancel != nil {
+		if j.cancel != nil || j.queued {
 			n++
 		}
 	}
@@ -158,7 +205,11 @@ func (a *app) activeDownloadCount() int {
 }
 
 func (a *app) cancelAllDownloads() {
-	for _, j := range a.dl.jobs {
+	d := &a.dl
+	if d.batch != nil || slices.ContainsFunc(d.jobs, func(j *dyDownloadJob) bool { return j.queued }) {
+		a.stopBatch("")
+	}
+	for _, j := range d.jobs {
 		if j.cancel != nil {
 			j.cancel()
 		}
@@ -324,39 +375,42 @@ func (a *app) runDownload(j *dyDownloadJob) {
 	}
 	client, clientErr := a.dyDownloadClient()
 	ctx, cancel := context.WithCancel(context.Background())
-	j.cancel, j.status, j.Completed, j.Error = cancel, "正在准备下载…", false, ""
+	j.cancel, j.queued, j.status, j.Completed, j.Error = cancel, false, "正在准备下载…", false, ""
 	s, v, quality, dst, id, album, platform := j.s, j.v, a.quality, j.Dst, j.ID, j.Album, j.Platform
 	dir := filepath.Dir(dst)
 	dirLabel := a.dirDisplayLabel(dir)
 	if s != nil {
 		s.saved = "保存中…"
 	}
-	kind := downloadVideo
-	revealFile := true
-	itemsTotal := 0
-	if album {
-		kind = downloadAlbumAll
-		revealFile = false
-		if v != nil && v.IsAlbum() {
-			itemsTotal = len(v.Album.Photos)
+	var task *downloadTask
+	if !j.batch {
+		kind := downloadVideo
+		revealFile := true
+		itemsTotal := 0
+		if album {
+			kind = downloadAlbumAll
+			revealFile = false
+			if v != nil && v.IsAlbum() {
+				itemsTotal = len(v.Album.Photos)
+			}
 		}
+		task = a.registerDownload(&downloadTask{
+			slot:       s,
+			job:        j,
+			kind:       kind,
+			title:      filepath.Base(dst),
+			dir:        dir,
+			dirLabel:   dirLabel,
+			destPath:   dst,
+			revealFile: revealFile,
+			startedAt:  a.downloadNow(),
+			total:      -1,
+			itemsTotal: itemsTotal,
+			state:      dlRunning,
+			cancel:     cancel,
+		})
+		j.task = task
 	}
-	task := a.registerDownload(&downloadTask{
-		slot:       s,
-		job:        j,
-		kind:       kind,
-		title:      filepath.Base(dst),
-		dir:        dir,
-		dirLabel:   dirLabel,
-		destPath:   dst,
-		revealFile: revealFile,
-		startedAt:  a.downloadNow(),
-		total:      -1,
-		itemsTotal: itemsTotal,
-		state:      dlRunning,
-		cancel:     cancel,
-	})
-	j.task = task
 	a.persistDownloads()
 
 	go func() {
@@ -490,10 +544,116 @@ func (a *app) runDownload(j *dyDownloadJob) {
 			if s != nil {
 				s.saved = savedMsg
 			}
-			a.toast = onOff(cancelled, "已取消下载", savedMsg)
+			if s != nil || !j.batch {
+				a.toast = onOff(cancelled, "已取消下载", savedMsg)
+			}
+			if d := &a.dl; j.batch && d.batch != nil && !cancelled {
+				d.fails = onOff(err == nil, 0, d.fails+1)
+				if d.fails >= batchMaxFails {
+					a.stopBatch(fmt.Sprintf("连续 %d 个下载失败，批量下载已暂停", d.fails))
+				}
+			}
 			a.persistDownloads()
+			a.pumpBatch()
 		})
 	}()
+}
+
+// downloadAll is 下载全部 of 我的 from (喜欢 or 收藏): every post of it not in
+// the download folder yet saved, one after another.
+func (a *app) downloadAll(from string) {
+	d := &a.dl
+	d.open = true
+	p := a.mine[from]
+	if d.batch != nil || p == nil || p.restart == nil {
+		return
+	}
+	d.batch = &dyBatch{platform: platformDouyin, from: from, next: p.restart()}
+	d.note, d.fails = "", 0
+	a.pumpBatch()
+}
+
+// pumpBatch takes the batch's next step a gap on, unless a post of it is
+// saving or a step is already on its way: the next post waiting, else the
+// next page.
+func (a *app) pumpBatch() {
+	d := &a.dl
+	saving := slices.ContainsFunc(d.jobs, func(j *dyDownloadJob) bool { return j.batch && j.cancel != nil })
+	waiting := slices.ContainsFunc(d.jobs, func(j *dyDownloadJob) bool { return j.queued })
+	if d.stepping || saving || !waiting && (d.batch == nil || d.batch.fetching) {
+		return
+	}
+	d.stepping = true
+	gap := cmp.Or(d.gap, batchGap)
+	go func() {
+		time.Sleep(gap)
+		a.post(func() {
+			d.stepping = false
+			a.batchStep()
+		})
+	}()
+}
+
+func (a *app) batchStep() {
+	d := &a.dl
+	if i := slices.IndexFunc(d.jobs, func(j *dyDownloadJob) bool { return j.queued }); i >= 0 {
+		a.runDownload(d.jobs[i])
+		return
+	}
+	b := d.batch
+	if b == nil || b.fetching {
+		return
+	}
+	b.fetching = true
+	next := b.next
+	go func() {
+		vs, err := next()
+		a.post(func() {
+			b.fetching = false
+			if d.batch != b { // 全部取消
+				return
+			}
+			if err != nil {
+				a.stopBatch("批量下载已暂停：" + err.Error())
+				return
+			}
+			if len(vs) == 0 {
+				d.batch = nil
+				d.note = fmt.Sprintf("「%s」已全部加入：新下载 %d 个，跳过 %d 个已下载的", b.from, b.added, b.skipped)
+			}
+			for _, v := range vs {
+				if v.Live != nil {
+					continue
+				}
+				dst, err := a.downloadDst(v)
+				if err != nil {
+					a.stopBatch("批量下载已暂停：" + err.Error())
+					return
+				}
+				if j := d.find(b.platform, v.ID); j != nil && (j.Completed || j.cancel != nil || j.queued) || onDisk(dst, v) {
+					b.skipped++
+					continue
+				}
+				j := d.add(b.platform, v, dst)
+				j.batch, j.queued = true, true
+				b.added++
+			}
+			a.persistDownloads()
+			a.pumpBatch()
+		})
+	}()
+}
+
+// stopBatch ends the batch with note: its posts waiting leave the list, while
+// any job currently saving continues unless cancelled separately.
+func (a *app) stopBatch(note string) {
+	d := &a.dl
+	d.batch, d.note, d.fails = nil, note, 0
+	d.jobs = slices.DeleteFunc(d.jobs, func(j *dyDownloadJob) bool { return j.queued })
+	if note != "" {
+		a.toast = note
+	}
+	a.persistDownloads()
 }
 
 // state is what 下载列表 says of j.
@@ -501,6 +661,8 @@ func (j *dyDownloadJob) state() string {
 	switch {
 	case j.cancel != nil:
 		return j.status
+	case j.queued:
+		return "等待中"
 	case j.Completed:
 		return "已完成"
 	case j.Error != "":
@@ -535,15 +697,24 @@ func (a *app) downloadsDialog(c *ui.Context) {
 		ui.Themed(c, &dlgTheme).Background(ui.Transparent).Grow(1).MinHeight(0).Gap(10).Children(func() {
 			ui.Row(c.Key("dy-downloads-head")).AlignItems(ui.Center).Gap(8).Children(func() {
 				ui.Text(c, "下载列表").FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
-				if slices.ContainsFunc(d.jobs, func(j *dyDownloadJob) bool { return j.cancel == nil }) &&
+				active := func(j *dyDownloadJob) bool { return j.cancel != nil || j.queued }
+				if (d.batch != nil || slices.ContainsFunc(d.jobs, active)) && ui.Button(c.Key("dy-downloads-stop"), "全部取消").Clicked() {
+					a.cancelAllDownloads()
+				}
+				if slices.ContainsFunc(d.jobs, func(j *dyDownloadJob) bool { return !active(j) }) &&
 					ui.Button(c.Key("dy-downloads-clear"), "清除记录").Clicked() {
-					d.jobs = slices.DeleteFunc(d.jobs, func(j *dyDownloadJob) bool { return j.cancel == nil })
+					d.jobs = slices.DeleteFunc(d.jobs, func(j *dyDownloadJob) bool { return !active(j) })
 					a.persistDownloads()
 				}
 				if iconButton(c.Key("dy-downloads-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 					d.open = false
 				}
 			})
+			if b := d.batch; b != nil {
+				ui.Text(c, fmt.Sprintf("正在批量下载「%s」：已加入 %d 个，跳过 %d 个已下载的", b.from, b.added, b.skipped)).TextColor(pal.muted).FontSize(13)
+			} else if d.note != "" {
+				ui.Text(c, d.note).TextColor(pal.muted).FontSize(13).MaxLines(2)
+			}
 			if len(d.jobs) == 0 {
 				ui.Text(c, "还没有下载任务").TextColor(pal.muted)
 			}
@@ -565,12 +736,19 @@ func (a *app) downloadsDialog(c *ui.Context) {
 							if ui.Button(c.Key(key+":cancel"), "取消").Clicked() {
 								j.cancel()
 							}
+						case j.queued:
+							if ui.Button(c.Key(key+":cancel"), "取消").Clicked() {
+								j.queued = false
+								a.persistDownloads()
+								a.pumpBatch()
+							}
 						case j.Completed:
 							if ui.Button(c.Key(key+":reveal"), revealLabel).Clicked() {
 								a.openDownloadPath(j.Dst, true)
 							}
 						default:
 							if ui.Button(c.Key(key+":retry"), "重试").Clicked() {
+								j.batch = false
 								a.runDownload(j)
 							}
 						}
