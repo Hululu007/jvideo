@@ -187,6 +187,9 @@ func (a *app) view(c *ui.Context) {
 			}
 		}
 		root.Children(func() {
+		if a.mode != modeDouyin {
+			a.clearPictureClicks()
+		}
 		if a.mode == modeHongguo {
 			a.hgView(c)
 			return
@@ -1053,12 +1056,13 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 const controlsHideAfter = 2500 * time.Millisecond
 
 type picturePress struct {
-	page  *page
-	slot  *slot
-	nav   time.Time
-	x, y  float32
-	mouse bool
-	moved bool
+	page   *page
+	slot   *slot
+	nav    time.Time
+	downAt time.Time
+	x, y   float32
+	mouse  bool
+	moved  bool
 }
 
 func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
@@ -1066,7 +1070,15 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 		return false
 	}
 	if ev.Kind == ui.InputPointerDown {
-		a.picturePress = picturePress{page: p, slot: a.shownVideo(), nav: a.lastNav, x: ev.X, y: ev.Y, mouse: ev.Pointer == ui.PointerMouse}
+		a.picturePress = picturePress{
+			page:   p,
+			slot:   a.shownVideo(),
+			nav:    a.lastNav,
+			downAt: a.pictureEventNow(ev),
+			x:      ev.X,
+			y:      ev.Y,
+			mouse:  ev.Pointer == ui.PointerMouse,
+		}
 		return true
 	}
 	press := &a.picturePress
@@ -1084,10 +1096,15 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 		*press = picturePress{}
 		if !ev.Canceled && started.page == p && a.cur() == p && started.slot == a.shownVideo() && started.nav == a.lastNav {
 			if started.mouse && started.slot != nil && dy >= swipeDistance && dy > dx {
+				a.clearPendingPictureClick()
 				a.stepVideo(p, onOff(ev.Y < started.y, 1, -1), time.Now())
 			} else if !started.mouse || !started.moved && max(dx, dy) < clickSlop {
-				a.toggle()
+				a.handlePictureClick(p, started.slot, started.downAt, ev)
+			} else {
+				a.clearPendingPictureClick()
 			}
+		} else {
+			a.clearPendingPictureClick()
 		}
 		return true
 	}
@@ -1097,6 +1114,7 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 // The stage takes the wheel. Only its picture takes a press so the controls
 // above it keep their own click and drag gestures.
 func (a *app) stage(c *ui.Context, p *page) {
+	a.settlePictureClick(c, p)
 	var albumWait time.Duration
 	if p.idx < len(p.list) {
 		if s := p.list[p.idx]; s.albumOpen() {
@@ -1324,6 +1342,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			c.After(controlsHideAfter)
 		}
 		a.controls(c, s, at, bounds.W, alpha, wantControls)
+		a.drawLikeHearts(c, p, s)
 		a.boostBadge(c)
 		a.stageIndicator(c)
 		a.startMutedPill(c)

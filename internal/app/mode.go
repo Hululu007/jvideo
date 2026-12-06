@@ -788,6 +788,7 @@ func (a *app) switchMode(next appMode) {
 		a.neteaseSuspend()
 	}
 	a.clearDanmakuCanvases()
+	a.clearPictureClicks()
 
 	a.mode = next
 	a.muteAtStart()

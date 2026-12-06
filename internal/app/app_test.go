@@ -102,7 +102,7 @@ func TestControls(t *testing.T) {
 		t.Fatalf("after typing: paused %v, query %q", a.paused, a.query)
 	}
 	tt.ClickAt(600, 400) // the video
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	if !a.paused {
 		t.Fatal("clicking the video did not pause")
 	}
@@ -168,6 +168,7 @@ func TestVideoPictureMouseSwipe(t *testing.T) {
 			}
 
 			drag(2, -3)
+			tt.Advance(pictureDoubleClickDelay)
 			assert(0, true)
 			drag(0, 100) // dragging past the first video leaves it paused
 			assert(0, true)
@@ -3155,7 +3156,7 @@ func TestTheaterTopEdgeMovesWindow(t *testing.T) {
 		t.Fatal("the stage's top edge toggled playback instead of moving the window")
 	}
 	tt.ClickAt(550, 300) // the picture, below the strip
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	if a.paused == paused {
 		t.Fatal("the picture below the strip no longer toggles playback")
 	}
