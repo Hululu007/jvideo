@@ -635,27 +635,7 @@ func (a *app) sendComment(sh *sheet) {
 			req.ReplyID = reply.rootID
 			req.ReplyToReplyID = reply.replyID
 		}
-		cm, err := publish(req)
-		a.post(func() {
-			sh.draft.sending = false
-			if err != nil {
-				switch {
-				case errors.Is(err, dy.ErrNeedLogin):
-					a.signedIn = false
-					a.openLogin()
-					sh.draft.err = err.Error()
-				case errors.Is(err, dy.ErrVerify):
-					sh.draft.err = "需要完成验证，验证后请再点发送"
-					a.verify("/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id="+videoID+
-						"&cursor=0&count=20&item_type=0&insert_ids=&whale_cut_token=&cut_version=1&rcFT=", func() {
-						sh.draft.err = "验证已完成，请再点发送"
-					})
-				default:
-					sh.draft.err = err.Error()
-				}
-				return
-			}
-
+		shown := func(cm dy.Comment) {
 			if cm.Author == "" {
 				cm.Author = meName
 			}
@@ -708,6 +688,36 @@ func (a *app) sendComment(sh *sheet) {
 				}
 			}
 			a.toast = "评论已发送"
+		}
+		cm, err := publish(req)
+		a.post(func() {
+			sh.draft.sending = false
+			if err != nil {
+				switch {
+				case errors.Is(err, dy.ErrNeedLogin):
+					a.signedIn = false
+					a.openLogin()
+					sh.draft.err = err.Error()
+				case errors.Is(err, dy.ErrVerify):
+					sh.draft.err = "需要完成验证，验证后请再点发送"
+					a.verify("/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id="+videoID+
+						"&cursor=0&count=20&item_type=0&insert_ids=&whale_cut_token=&cut_version=1&rcFT=", func() {
+						sh.draft.err = "验证已完成，请再点发送"
+					})
+				default:
+					sh.draft.err = err.Error()
+					a.verifyPassport(err, func(b []byte) {
+						cm, err := dy.PublishedComment(b)
+						if err != nil {
+							sh.draft.err = err.Error()
+							return
+						}
+						shown(cm)
+					})
+				}
+				return
+			}
+			shown(cm)
 		})
 	}()
 }
