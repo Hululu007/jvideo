@@ -792,11 +792,9 @@ func TestThemeSettingInWindowGroup(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
-	// Theme toggle is no longer in the top bar.
-	for _, removed := range []string{"切换浅色主题", "切换深色主题"} {
-		if _, ok := tt.Find(removed); ok {
-			t.Fatalf("top bar should not contain removed theme button %q", removed)
-		}
+	// Top bar exposes the quick theme toggle button.
+	if _, ok := tt.Find("切换深色主题"); !ok {
+		t.Fatalf("top bar missing theme toggle button")
 	}
 
 	// Open 设置 → 播放 (where the 窗口 group lives) and switch 外观主题.
@@ -988,4 +986,35 @@ func TestModeSpeedsKeptApart(t *testing.T) {
 			t.Fatalf("%v from old settings at %gx, want 1.25x", appMode(m), got)
 		}
 	}
+}
+
+// clickScrolledTo clicks label on the settings page, wheeling the page at the
+// point at (from settingsWheelAt) until label scrolls into view: rows are
+// taller on Windows, so what shows unscrolled on macOS may sit under the fold
+// there.
+func clickScrolledTo(t *testing.T, tt *ui.Tester, at ui.Rect, label string) {
+	t.Helper()
+	for i := 0; ; i++ {
+		err := tt.Click(label)
+		if err == nil {
+			return
+		}
+		if i == 20 {
+			t.Fatal(err)
+		}
+		tt.Wheel(at.X+at.W/2, at.Y+at.H/2, 0, 120)
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+	}
+}
+
+// settingsWheelAt is where to wheel the settings page: over row, one near the
+// page's top, on screen whatever the platform's font.
+func settingsWheelAt(t *testing.T, tt *ui.Tester, row string) ui.Rect {
+	t.Helper()
+	at, ok := tt.Find(row)
+	if !ok || at.W <= 0 || at.H <= 0 {
+		t.Fatalf("settings show no %q to scroll by", row)
+	}
+	return at
 }

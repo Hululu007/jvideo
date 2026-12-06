@@ -133,6 +133,7 @@ func TestPlaybackShowsCoverUntilFirstPicture(t *testing.T) {
 		t.Fatal("loading stage should show the cover without a loading label")
 	}
 	tt.ClickAt(650, 380)
+	tt.Advance(pictureDoubleClickDelay)
 	if !a.paused {
 		t.Fatal("cover intercepted the playback click")
 	}

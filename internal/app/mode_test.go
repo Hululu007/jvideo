@@ -379,9 +379,7 @@ func TestHGSettingsReconfigureAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("重置"); err != nil {
-		t.Fatal(err)
-	}
+	clickScrolledTo(t, tt, settingsWheelAt(t, tt, "清晰度"), "重置")
 	deadline := time.After(2 * time.Second)
 	for a.hgResetBusy {
 		select {

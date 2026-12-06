@@ -333,3 +333,64 @@ func TestSkipLiveAllLiveBatchesStopWithMessage(t *testing.T) {
 		t.Fatal("more fetched again after the cap without a refresh")
 	}
 }
+
+// 跳过广告带货 (#183) is off until switched on in 设置 → 抖音 → 播放, and kept. On,
+// 推荐 leaves Douyin's ads out, those already loaded included, fetches past
+// batches of nothing else and stops after maxEmptySkipBatches of them; an
+// author's videos keep theirs.
+func TestSkipAdsInRecommend(t *testing.T) {
+	ad := func(id string) dy.Video { v := testNormalVideo(id, "广告 "+id); v.Ad = true; return v }
+
+	file := filepath.Join(t.TempDir(), "settings.json")
+	loaded := stub("推荐", 2)
+	loaded.list[0].v, loaded.list[1].v = ad("ad-0"), testNormalVideo("v-0", "看过的视频")
+	a := withRoots(&app{pages: []*page{loaded}})
+	a.loadSettings(file)
+	if a.skipAds {
+		t.Fatal("skipAds on by default")
+	}
+	tt := newTester(a)
+	if err := tt.Click("设置"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("跳过广告带货开关"); err != nil {
+		t.Fatalf("%v: %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !a.skipAds || len(loaded.list) != 1 || loaded.list[0].v.ID != "v-0" {
+		t.Fatalf("after switching on: skipAds %v, 推荐 %d items", a.skipAds, len(loaded.list))
+	}
+	if b, err := os.ReadFile(file); err != nil || !strings.Contains(string(b), `"skipAds": true`) {
+		t.Fatalf("settings.json: %s, %v", b, err)
+	}
+
+	batches := [][]dy.Video{{ad("ad-1"), ad("ad-2")}, {ad("ad-3"), testNormalVideo("v-1", "正常视频")}}
+	var calls atomic.Int32
+	feed := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		if i := int(calls.Add(1)) - 1; i < len(batches) {
+			return batches[i], nil
+		}
+		return nil, nil
+	}}
+	author := &page{title: "作者", authorID: "u1", next: func() ([]dy.Video, error) { return []dy.Video{ad("ad-author")}, nil }}
+	b := withRoots(&app{pages: []*page{feed}, posted: make(chan func(), 32), skipAds: true})
+	b.more(feed)
+	waitPosted(t, b, func() bool { return len(feed.list) == 1 })
+	if feed.list[0].v.ID != "v-1" {
+		t.Fatalf("推荐 = %s, want v-1", feed.list[0].v.ID)
+	}
+	b.more(author)
+	waitPosted(t, b, func() bool { return len(author.list) == 1 })
+
+	var fetches atomic.Int32
+	ads := &page{title: "推荐", next: func() ([]dy.Video, error) {
+		return []dy.Video{ad(fmt.Sprintf("ad-%d", fetches.Add(1)))}, nil
+	}}
+	c := withRoots(&app{pages: []*page{ads}, posted: make(chan func(), 16), skipAds: true})
+	c.more(ads)
+	waitPosted(t, c, func() bool { return ads.msg != "" && !ads.fetching })
+	if got := fetches.Load(); got != maxEmptySkipBatches || ads.msg != "接连几批都是广告，已先停下。再点一次左侧栏可刷新" {
+		t.Fatalf("fetched %d batches, msg %q", got, ads.msg)
+	}
+}

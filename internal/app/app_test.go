@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -102,7 +103,7 @@ func TestControls(t *testing.T) {
 		t.Fatalf("after typing: paused %v, query %q", a.paused, a.query)
 	}
 	tt.ClickAt(600, 400) // the video
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	if !a.paused {
 		t.Fatal("clicking the video did not pause")
 	}
@@ -168,6 +169,7 @@ func TestVideoPictureMouseSwipe(t *testing.T) {
 			}
 
 			drag(2, -3)
+			tt.Advance(pictureDoubleClickDelay)
 			assert(0, true)
 			drag(0, 100) // dragging past the first video leaves it paused
 			assert(0, true)
@@ -1985,12 +1987,108 @@ func TestBarExtras(t *testing.T) {
 	if !pt.HasText("@作者") {
 		t.Fatalf("小窗 shows %q", pt.Texts())
 	}
+	// #177: 回到主窗口 plays on in the main window; 关闭小窗 pauses.
+	if err := pt.Click("回到主窗口"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.pipOn || tt.HasText("小窗播放中") || a.paused {
+		t.Fatalf("回到主窗口: 小窗 %v, paused %v, main window %q", a.pipOn, a.paused, tt.Texts())
+	}
+	if err := tt.Click("小窗"); err != nil {
+		t.Fatal(err)
+	}
+	pt.Move(240, 135)
+	pt.Frame()
 	if err := pt.Click("关闭小窗"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
 	if a.pipOn || tt.HasText("小窗播放中") {
 		t.Fatal("closing 小窗 left the window without its video")
+	}
+	if !a.paused {
+		t.Fatal("关闭小窗 left the video playing")
+	}
+}
+
+// #178: 小窗's bar has the progress, which a press and a drag move the video
+// along, and 上一个 and 下一个, which step through the feed.
+func TestPipProgressAndSteps(t *testing.T) {
+	if runtime.GOOS == "linux" {
+		t.Skip("offline media.Open decoding is not implemented on Linux")
+	}
+	f, err := media.Open("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	vd, _ := f.Video()
+	var speed atomic.Uint64
+	p := stub("推荐", 2)
+	s := p.list[0]
+	ready(t, s)
+	ready(t, p.list[1])
+	s.dec = &paced{VideoDecoder: vd, speed: &speed}
+	defer s.dec.Close()
+	s.v.Duration = 10 * time.Second
+	a := withRoots(&app{pages: []*page{p}})
+	a.setPip(true)
+	pt := ui.NewTester(a.pipView, 480, 270)
+	pt.Move(240, 100)
+	pt.Frame()
+	r, ok := pt.Find("进度")
+	if !ok {
+		t.Fatalf("no progress in 小窗: %q", pt.Texts())
+	}
+	y := r.Y + r.H/2
+	pt.Press(r.X+r.W*0.25, y)
+	pt.Frame()
+	pt.Move(r.X+r.W*0.75, y)
+	pt.Frame()
+	pt.Release(r.X+r.W*0.75, y)
+	pt.Frame()
+	if got := time.Duration(s.dec.to.Load() - 1); a.dragging || got < 7400*time.Millisecond || got > 7600*time.Millisecond {
+		t.Fatalf("after the release: dragging %v, going to %v", a.dragging, got)
+	}
+	if ai, ok := pt.Access("上一个"); !ok || !ai.Disabled {
+		t.Fatalf("上一个 on the first video: %+v, found %v", ai, ok)
+	}
+	if err := pt.Click("下一个"); err != nil {
+		t.Fatal(err)
+	}
+	pt.Frame()
+	if p.idx != 1 || !a.pipOn {
+		t.Fatalf("下一个: playing %d, 小窗 %v", p.idx, a.pipOn)
+	}
+	if err := pt.Click("上一个"); err != nil {
+		t.Fatal(err)
+	}
+	if p.idx != 0 {
+		t.Fatalf("上一个: playing %d", p.idx)
+	}
+}
+
+// #178: 小窗 flies the video's bullet comments, which the main window, showing
+// 小窗播放中, flies no more meanwhile.
+func TestPipFliesDanmaku(t *testing.T) {
+	p := stub("推荐", 1)
+	s := p.list[0]
+	ready(t, s)
+	s.v.Duration = time.Minute
+	s.resume = 10 * time.Second
+	s.danmaku = []dy.Danmaku{{At: 9500 * time.Millisecond, Text: "前方高能"}, {At: 9800 * time.Millisecond, Text: "好看"}}
+	a := withRoots(&app{pages: []*page{p}})
+	a.setPip(true)
+	tt := newTester(a)
+	tt.Frame()
+	if n := len(s.dm.lane); n != 0 {
+		t.Fatalf("the main window flies %d comments with 小窗 on", n)
+	}
+	pt := ui.NewTester(a.pipView, 480, 270)
+	pt.Frame()
+	if n := len(s.dm.lane); n != 2 {
+		t.Fatalf("小窗 flies %d comments, want 2", n)
 	}
 }
 
@@ -3091,26 +3189,26 @@ func TestTopBarNoOverlap(t *testing.T) {
 	}
 }
 
-// Streamlined top bar keeps only pin / account / settings on the right across
-// wide player views, while Douyin 私信 and 通知 live in the left dock and fit
-// cleanly within minWinH.
+// Streamlined top bar keeps theme / pin / account / settings on the right
+// across wide player views, while Douyin 私信 and 通知 live in the left dock
+// and fit cleanly within minWinH.
 func TestTopBarStreamlinedAndDockMessages(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, unread: 7, signedIn: true, me: dy.User{Name: "测试用户"}})
 	tt := ui.NewTester(a.view, 1280, minWinH)
 	tt.Frame()
 	tt.Frame()
 
-	// Top bar no longer contains theme, portrait, DM, or notification buttons.
+	// Top bar no longer contains portrait, DM, or notification buttons.
 	for _, ai := range tt.AccessAll() {
 		if ai.Bounds.Y >= topBarHeight || ai.Bounds.W <= 0 {
 			continue
 		}
 		switch ai.Name {
-		case "切换浅色主题", "切换深色主题", "小竖屏", "私信", "通知":
+		case "小竖屏", "私信", "通知":
 			t.Fatalf("unexpected control %q in top bar: %+v", ai.Name, ai.Bounds)
 		}
 	}
-	for _, wantTop := range []string{"窗口置顶", "设置"} {
+	for _, wantTop := range []string{"切换深色主题", "窗口置顶", "设置"} {
 		box, ok := tt.Find(wantTop)
 		if !ok || box.Y >= topBarHeight {
 			t.Fatalf("expected %q in top bar, got ok=%v box=%+v", wantTop, ok, box)
@@ -3155,7 +3253,7 @@ func TestTheaterTopEdgeMovesWindow(t *testing.T) {
 		t.Fatal("the stage's top edge toggled playback instead of moving the window")
 	}
 	tt.ClickAt(550, 300) // the picture, below the strip
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	if a.paused == paused {
 		t.Fatal("the picture below the strip no longer toggles playback")
 	}

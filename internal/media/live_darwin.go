@@ -284,16 +284,27 @@ func (l *Live) Play() {
 	}
 }
 
+func (l *Live) canPlayFastLocked() bool {
+	return objc.Send[int](l.item, sel("status")) == 1 &&
+		objc.Send[bool](l.item, sel("canPlayFastForward")) &&
+		(l.out != 0 || l.layered)
+}
+
 // setRateLocked plays at l.speed, or at maxRateUnready while the item is
 // not ready or nothing shows its video, which poll, NewLayer and UsePixels
 // raise once both hold.
 func (l *Live) setRateLocked() {
 	rate := l.speed
-	l.capped = rate > maxRateUnready && (objc.Send[int](l.item, sel("status")) != 1 || l.out == 0 && !l.layered)
+	l.capped = rate > maxRateUnready && !l.canPlayFastLocked()
 	if l.capped {
 		rate = maxRateUnready
 	}
 	l.player.Send(sel("setRate:"), rate)
+	if rate > maxRateUnready && objc.Send[float32](l.player, sel("rate")) <= maxRateUnready {
+		// AVPlayer can briefly keep rate capped at 2× right after a layer attaches
+		// or before fast-forward readiness settles; stay capped so poll retries.
+		l.capped = true
+	}
 }
 
 func (l *Live) Pause() {
@@ -533,7 +544,7 @@ func (l *Live) poll(deadline *time.Time) (ui.VideoFrame, error, bool) {
 			l.setRateLocked()
 		}
 	}
-	if l.capped && status == 1 && (l.out != 0 || l.layered) && !l.paused && l.seekDone == nil {
+	if l.capped && !l.paused && l.seekDone == nil && l.canPlayFastLocked() {
 		l.setRateLocked()
 	}
 	at := objc.Send[cmTime](l.player, sel("currentTime"))

@@ -595,6 +595,132 @@ func TestHGPlayerEOFAutoNextAndFinalEpisodeToast(t *testing.T) {
 	}
 }
 
+// #189: a season's last episode goes on to the next season's first episode,
+// even where history left that season further on; it stops at a season not
+// yet out, and does not switch with the setting off or auto-next off.
+func TestHGPlayerLastEpisodeGoesOnToNextSeason(t *testing.T) {
+	seasons := []hg.Season{
+		{SeriesID: "ser-s1", Title: "长剧 第一季", Label: "第1季", EpisodeCount: 1, ReleaseStatus: hg.ReleaseFinished, Current: true},
+		{SeriesID: "ser-s2", Title: "长剧 第二季", Label: "第2季", EpisodeCount: 2, ReleaseStatus: hg.ReleaseReleased},
+		{SeriesID: "ser-s3", Title: "长剧 第三季", Label: "第3季", ReleaseStatus: hg.ReleaseUpcoming, StatusText: "待上线"},
+	}
+	open := func(t *testing.T) (*app, *ui.Tester, *playerStubHGService, func()) {
+		svc := &playerStubHGService{
+			resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+				return hg.Playback{
+					EpisodeID: epID,
+					Duration:  60 * time.Second,
+					ExpiresAt: time.Now().Add(10 * time.Minute),
+					Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+				}, nil
+			},
+		}
+		svc.seasonsFn = func(context.Context, string) ([]hg.Season, error) { return slices.Clone(seasons), nil }
+		svc.episodesFn = func(_ context.Context, id string) ([]hg.Episode, error) {
+			if id != "ser-s2" {
+				return nil, nil
+			}
+			return []hg.Episode{{ID: "s2-ep-1", Index: 1}, {ID: "s2-ep-2", Index: 2}}, nil
+		}
+		a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 60*time.Second)
+		a.switchMode(modeHongguo)
+		tt.Frame()
+		a.hgOpenPlayer(hg.Series{ID: "ser-s1", Title: "长剧 第一季", EpisodeCount: 1}, []hg.Episode{{ID: "s1-ep-1", Index: 1}}, 0)
+		waitUntil(t, a, tt, "season 1 playing with its seasons", func() bool {
+			return a.hg.player.pl.vp != nil && len(a.hg.player.seasons) == 3
+		})
+		end := func() {
+			mu.Lock()
+			vp := (*opened)[len(*opened)-1].player
+			mu.Unlock()
+			vp.setErr(io.EOF)
+			tt.Frame()
+		}
+		return a, tt, svc, end
+	}
+
+	t.Run("next season", func(t *testing.T) {
+		a, tt, svc, end := open(t)
+		if err := a.hg.hist.RecordProgress(hg.Series{ID: "ser-s2", Title: "长剧 第二季"}, hg.Episode{ID: "s2-ep-2", Index: 2}, 10*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		end()
+		waitUntil(t, a, tt, "season 2 episode 1 playing", func() bool {
+			hp := a.hg.player
+			return hp.series.ID == "ser-s2" && hp.listLoaded && hp.pl.vp != nil && !hp.loading
+		})
+		if hp := a.hg.player; hp.epIdx != 0 || svc.resolveCount("s2-ep-1") != 1 || svc.resolveCount("s2-ep-2") != 0 {
+			t.Fatalf("season 2 started at episode index %d, resolves ep1=%d ep2=%d", hp.epIdx, svc.resolveCount("s2-ep-1"), svc.resolveCount("s2-ep-2"))
+		}
+		if !toasted(a, tt, "已自动连播下一季：第2季") {
+			t.Fatalf("no toast for season 2: %q", tt.Texts())
+		}
+
+		end() // s2-ep-1 → s2-ep-2
+		waitUntil(t, a, tt, "season 2 episode 2 playing", func() bool {
+			return a.hg.player.epIdx == 1 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+		})
+		end() // the next season is not out yet
+		if hp := a.hg.player; hp.series.ID != "ser-s2" || !hp.paused || !toasted(a, tt, "本季播放完毕，第3季暂未上线") {
+			t.Fatalf("after season 2: series=%s paused=%v texts=%q", hp.series.ID, hp.paused, tt.Texts())
+		}
+	})
+
+	for _, tc := range []struct {
+		name string
+		set  func(*app)
+	}{
+		{"setting off", func(a *app) { a.hgNextSeasonOff = true }},
+		{"autoNext off", func(a *app) { a.hgAutoNextOff = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a, tt, svc, end := open(t)
+			tc.set(a)
+			end()
+			for range 5 {
+				tt.Frame()
+			}
+			if hp := a.hg.player; hp.series.ID != "ser-s1" || !hp.paused || !toasted(a, tt, "全剧播放完毕") || svc.resolveCount("s2-ep-1") != 0 {
+				t.Fatalf("series=%s paused=%v texts=%q", hp.series.ID, hp.paused, tt.Texts())
+			}
+		})
+	}
+
+	t.Run("setting persistence", func(t *testing.T) {
+		file := filepath.Join(t.TempDir(), "settings.json")
+		a := withRoots(&app{pages: []*page{stub("推荐", 1)}, mode: modeHongguo})
+		a.loadSettings(file)
+		if a.hgNextSeasonOff {
+			t.Fatal("hgNextSeasonOff should be false by default")
+		}
+		tt := newTester(a)
+		a.openSettings(settingsHongguo)
+		tt.Frame()
+		if err := tt.Click("自动连播下一季开关"); err != nil {
+			t.Fatalf("%v: %q", err, tt.Texts())
+		}
+		tt.Frame()
+		if !a.hgNextSeasonOff {
+			t.Fatal("clicking 自动连播下一季开关 did not turn off next season")
+		}
+		b, err := os.ReadFile(file)
+		if err != nil || !bytes.Contains(b, []byte(`"hgNextSeason": false`)) {
+			t.Fatalf("settings.json: %s, err=%v", b, err)
+		}
+		reloaded := &app{}
+		reloaded.loadSettings(file)
+		if !reloaded.hgNextSeasonOff {
+			t.Fatal("reloaded hgNextSeasonOff should be true")
+		}
+	})
+}
+
+// toasted is whether msg is the toast to show or one shown.
+func toasted(a *app, tt *ui.Tester, msg string) bool {
+	tt.Frame()
+	return a.toast == msg || tt.HasText(msg)
+}
+
 func TestHGPlayerExpiredPrefetchAndFailedOpenReResolves(t *testing.T) {
 	var rmu sync.Mutex
 	ep1Attempt := 0
@@ -2158,5 +2284,103 @@ func TestHGPlayerPip(t *testing.T) {
 	a.switchMode(modeDouyin)
 	if a.pipOn {
 		t.Fatal("小窗 stayed open out of 红果")
+	}
+}
+
+// #178: 红果's 小窗 has the progress and 上一集/下一集 on its bar, and flies the
+// episode's bullet comments, which the main window flies no more meanwhile.
+func TestHGPipControlsAndDanmaku(t *testing.T) {
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}}}, nil
+		},
+		danmakuFn: func(_ context.Context, seriesID, epID string, startMs int64, cursor string) (hg.DanmakuPage, error) {
+			return hg.DanmakuPage{Items: []hg.Danmaku{{At: 8 * time.Second, Text: "高能预警弹幕"}, {At: 9 * time.Second, Text: "太爽了吧"}}}, nil
+		},
+	}
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgOpenPlayer(hg.Series{ID: "s1", Title: "闪婚总裁", EpisodeCount: 2}, []hg.Episode{{ID: "e1", Index: 1}, {ID: "e2", Index: 2}}, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "episode and comments loaded", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading && a.hg.player.dmLoaded
+	})
+	if err := tt.Click("小窗"); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	vp := (*opened)[len(*opened)-1].player
+	mu.Unlock()
+	vp.setPos(10 * time.Second)
+	tt.Frame()
+	if n := len(a.hg.player.dm.lane); n != 0 {
+		t.Fatalf("the main window flies %d comments with 小窗 on", n)
+	}
+	pip := ui.NewTester(a.pipView, 480, 270)
+	pip.Move(240, 100)
+	pip.Frame()
+	if n := len(a.hg.player.dm.lane); n != 2 {
+		t.Fatalf("小窗 flies %d comments, want 2", n)
+	}
+	r, ok := pip.Find("进度")
+	if !ok {
+		t.Fatalf("no progress in 小窗: %q", pip.Texts())
+	}
+	pip.Press(r.X+r.W/2, r.Y+r.H/2)
+	pip.Frame()
+	pip.Release(r.X+r.W/2, r.Y+r.H/2)
+	pip.Frame()
+	vp.mu.Lock()
+	seeks := slices.Clone(vp.seeks)
+	vp.mu.Unlock()
+	if len(seeks) == 0 || seeks[len(seeks)-1] < 44*time.Second || seeks[len(seeks)-1] > 46*time.Second {
+		t.Fatalf("a press mid-progress seeks to %v, want 45s", seeks)
+	}
+	if ai, ok := pip.Access("上一集"); !ok || !ai.Disabled {
+		t.Fatalf("上一集 on the first episode: %+v, found %v", ai, ok)
+	}
+	if err := pip.Click("下一集"); err != nil {
+		t.Fatal(err)
+	}
+	if a.hg.player.epIdx != 1 || !a.pipOn {
+		t.Fatalf("下一集: episode %d, 小窗 %v", a.hg.player.epIdx, a.pipOn)
+	}
+}
+
+// #177: 小窗 minimizes the main window, which builds no frame meanwhile; the
+// episode moves on to the next as it ends all the same.
+func TestMinimizedHGMovesOnAsEpisodeEnds(t *testing.T) {
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}}}, nil
+		},
+	}
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgOpenPlayer(hg.Series{ID: "s1", Title: "闪婚总裁", EpisodeCount: 2}, []hg.Episode{{ID: "e1", Index: 1}, {ID: "e2", Index: 2}}, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "episode playing", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading && !a.hg.player.paused
+	})
+	mu.Lock()
+	fp := (*opened)[len(*opened)-1].player
+	mu.Unlock()
+	fp.mu.Lock()
+	fp.pos = 90*time.Second - 100*time.Millisecond
+	fp.mu.Unlock()
+	// What the minimized window does in place of its frames, then what it
+	// posted, building no frame.
+	a.followVideo()
+	for a.hg.player.epIdx != 1 {
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-time.After(time.Second):
+			t.Fatalf("the episode ended while minimized and did not move on: playing episode %d", a.hg.player.epIdx)
+		}
 	}
 }

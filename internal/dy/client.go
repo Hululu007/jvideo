@@ -120,6 +120,7 @@ type Video struct {
 	WideCover        string // a 16:9 cover of 1760×990, which 精选 has for most of its videos; "" elsewhere
 	Mix              Mix    // the series the video is an episode of, if any
 	Live             *Live  // a live room in the list, which has no PlayURL
+	Ad               bool   // Douyin marks it a paid ad (is_ads): 千川's 带货 promotions, games' and apps' ads
 	Created          time.Time
 	Pinned           bool // the author pinned it atop their posts
 
@@ -1094,7 +1095,8 @@ type aweme struct {
 	Room *struct {
 		Raw string `json:"rawdata"`
 	} `json:"cell_room"` // a live room, in place of a video
-	Type   int `json:"aweme_type"`
+	Type   int  `json:"aweme_type"`
+	Ads    bool `json:"is_ads"`
 	Images []struct {
 		addr                    // url_list: WebP, WebP, JPEG (2026-12-02, 470 of 470)
 		CleanDownload []string  `json:"watermark_free_download_url_list"`
@@ -1215,7 +1217,7 @@ func videos(list []aweme) []Video {
 		if a.Mix != nil {
 			mix = Mix{a.Mix.ID, a.Mix.Name, a.Mix.Statis.Episode, a.Mix.Statis.Updated}
 		}
-		v := Video{Mix: mix, ID: a.ID, AwemeType: a.Type, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus,
+		v := Video{Mix: mix, ID: a.ID, AwemeType: a.Type, Ad: a.Ads, Desc: a.Desc, Author: a.Author.Nickname, AuthorID: a.Author.SecUID, AuthorUID: a.Author.UID, AuthorFollow: a.Author.FollowStatus,
 			Likes: a.Stats.Likes, Comments: a.Stats.Comments, Collects: a.Stats.Collects, Shares: a.Stats.Shares,
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
@@ -1441,7 +1443,7 @@ func (c *Client) CommentSearchPrompt(videoID string) (SearchPrompt, error) {
 }
 
 // Feed returns the next page of the recommend feed: about 6 videos when
-// logged in, 2 on the first call. Ads are dropped. It carries no 图文
+// logged in, 2 on the first call. Ads come in it, marked Ad. It carries no 图文
 // posts, whatever video_type_select says: Douyin's own page gets none either
 // (#69).
 func (c *Client) Feed() ([]Video, error) {

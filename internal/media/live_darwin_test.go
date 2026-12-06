@@ -138,6 +138,9 @@ func TestLiveBuffersLongAndLargeVideos(t *testing.T) {
 // the first picture as the sound plays on. Once both hold it plays at the
 // rate asked (#195).
 func TestLiveTakesFastRatesOnceReady(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
 	t.Parallel()
 	path, err := filepath.Abs("../../testdata/silent.mp4")
 	if err != nil {
@@ -168,16 +171,30 @@ func TestLiveTakesFastRatesOnceReady(t *testing.T) {
 		}
 		t.Cleanup(func() { onMain(t, layer.Close) })
 	}
-	state := func(l *Live) (status int, rate float32) {
+	state := func(l *Live) (status int, rate float32, canFast bool) {
 		defer autorelease()()
 		l.mu.Lock()
 		defer l.mu.Unlock()
-		return objc.Send[int](l.item, sel("status")), objc.Send[float32](l.player, sel("rate"))
+		return objc.Send[int](l.item, sel("status")),
+			objc.Send[float32](l.player, sel("rate")),
+			objc.Send[bool](l.item, sel("canPlayFastForward"))
 	}
 	wantRate := func(t *testing.T, l *Live, want float32, when string) {
 		t.Helper()
-		if _, rate := state(l); rate != want {
-			t.Fatalf("%s: plays at %g×, want %g×", when, rate, want)
+		if status, rate, canFast := state(l); rate != want {
+			t.Fatalf("%s: plays at %g×, want %g× (status=%d canPlayFastForward=%v)", when, rate, want, status, canFast)
+		}
+	}
+	waitRate := func(t *testing.T, l *Live, want float32, when string) {
+		t.Helper()
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			status, rate, canFast := state(l)
+			if rate == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: plays at %g×, want %g× (status=%d canPlayFastForward=%v)", when, rate, want, status, canFast)
+			}
 		}
 	}
 	open := func(t *testing.T, url string) *Live {
@@ -194,6 +211,14 @@ func TestLiveTakesFastRatesOnceReady(t *testing.T) {
 		l := open(t, "file://"+path)
 		if _, _, err := l.WaitReady(); err != nil {
 			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(2 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+			if _, _, canFast := state(l); canFast {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("the ready item never reported canPlayFastForward")
+			}
 		}
 		return l
 	}
@@ -213,7 +238,7 @@ func TestLiveTakesFastRatesOnceReady(t *testing.T) {
 		}
 		wantRate(t, l, 2, "ready without a layer, polled")
 		newLayer(t, l)
-		wantRate(t, l, 3, "ready with a layer")
+		waitRate(t, l, 3, "ready with a layer")
 	})
 
 	t.Run("ready item waits for its pixel output", func(t *testing.T) {
@@ -223,7 +248,7 @@ func TestLiveTakesFastRatesOnceReady(t *testing.T) {
 		if err := l.UsePixels(); err != nil {
 			t.Fatal(err)
 		}
-		wantRate(t, l, 3, "ready with pixel output")
+		waitRate(t, l, 3, "ready with pixel output")
 	})
 
 	// YouTube attaches the layer before the item is ready.
@@ -241,7 +266,7 @@ func TestLiveTakesFastRatesOnceReady(t *testing.T) {
 		defer unlock()
 		l := open(t, srv.URL+"/fast.mp4")
 		start(l, 3)
-		if status, _ := state(l); status == 1 {
+		if status, _, _ := state(l); status == 1 {
 			t.Fatal("the item was ready before its server answered")
 		}
 		wantRate(t, l, 2, "not ready")
@@ -249,15 +274,15 @@ func TestLiveTakesFastRatesOnceReady(t *testing.T) {
 		wantRate(t, l, 2, "not ready with a layer")
 		unlock()
 		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
-			status, _ := state(l)
+			status, rate, canFast := state(l)
 			if _, err := l.Frame(); err != nil {
 				t.Fatal(err)
 			}
-			if status == 1 {
+			if status == 1 && canFast && rate == 3 {
 				break
 			}
 			if time.Now().After(deadline) {
-				t.Fatal("the item never became ready")
+				t.Fatalf("the item never reached 3× (status=%d canPlayFastForward=%v rate=%g×)", status, canFast, rate)
 			}
 		}
 		wantRate(t, l, 3, "ready with a layer")

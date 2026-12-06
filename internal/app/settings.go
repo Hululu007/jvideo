@@ -26,6 +26,7 @@ import (
 type settings struct {
 	AutoNext       bool     `json:"autoNext"`
 	SkipLive       bool     `json:"skipLive,omitempty"`
+	SkipAds        bool     `json:"skipAds,omitempty"`     // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
 	AutoHideHUD    bool     `json:"autoHideHUD,omitempty"` // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
 	LoudnessNorm   bool     `json:"loudnessNorm,omitempty"` // 音量均衡
 	Danmaku        bool     `json:"danmaku"`
@@ -55,6 +56,7 @@ type settings struct {
 	EnabledModes     []string `json:"enabledModes,omitempty"`
 	HGStartPage      string   `json:"hgStartPage,omitempty"`      // Hongguo: "" (发现), "rank", "filter", "new", "track"
 	HGAutoNext       *bool  `json:"hgAutoNext,omitempty"`       // nil or true: auto-advance Hongguo episodes
+	HGNextSeason     *bool  `json:"hgNextSeason,omitempty"`     // nil or true: a season's last episode goes on to the next season's first (#189)
 	HGQuality        string `json:"hgQuality,omitempty"`        // "" or 智能 for Hongguo's pick
 	BiliStartPage    string `json:"biliStartPage,omitempty"`    // Bilibili: "" (首页), "dynamic", "popular", "rank", "pgc", "live", "mine"
 	BiliAutoPip      *bool  `json:"biliAutoPip,omitempty"`      // nil or true: auto-open 小窗 when leaving a playing Bilibili video/live
@@ -118,6 +120,7 @@ func (s settings) equal(other settings) bool {
 	}
 	return s.AutoNext == other.AutoNext &&
 		s.SkipLive == other.SkipLive &&
+		s.SkipAds == other.SkipAds &&
 		s.AutoHideHUD == other.AutoHideHUD &&
 		s.LoudnessNorm == other.LoudnessNorm &&
 		s.Danmaku == other.Danmaku &&
@@ -148,6 +151,7 @@ func (s settings) equal(other settings) bool {
 		slices.Equal(normalizeModeStrings(s.EnabledModes), normalizeModeStrings(other.EnabledModes)) &&
 		s.HGStartPage == other.HGStartPage &&
 		eqBoolPtr(s.HGAutoNext, other.HGAutoNext, true) &&
+		eqBoolPtr(s.HGNextSeason, other.HGNextSeason, true) &&
 		s.HGQuality == other.HGQuality &&
 		s.BiliStartPage == other.BiliStartPage &&
 		eqBoolPtr(s.BiliAutoPip, other.BiliAutoPip, true) &&
@@ -209,6 +213,7 @@ func (a *app) loadSettings(file string) {
 	a.autoNext, a.autoHideHUD, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
 	a.upd.lastSeenVersion = strings.TrimSpace(s.LastSeenVersion)
 	a.setSkipLive(s.SkipLive)
+	a.setSkipAds(s.SkipAds)
 	a.setDanmakuStyle(danmakuStyle{
 		Speed:   s.DanmakuSpeed,
 		Size:    s.DanmakuSize,
@@ -231,6 +236,7 @@ func (a *app) loadSettings(file string) {
 	}
 	a.hgStartPage = parseHGStartPage(s.HGStartPage)
 	a.hgAutoNextOff = s.HGAutoNext != nil && !*s.HGAutoNext
+	a.hgNextSeasonOff = s.HGNextSeason != nil && !*s.HGNextSeason
 	a.hgQuality = parseHGQuality(s.HGQuality)
 	a.biliStartPage = parseBiliStartPage(s.BiliStartPage)
 	a.biliAutoPipOff = s.BiliAutoPip != nil && !*s.BiliAutoPip
@@ -309,6 +315,7 @@ func (a *app) current() settings {
 	return settings{
 		AutoNext:         a.autoNext,
 		SkipLive:         a.skipLive,
+		SkipAds:          a.skipAds,
 		AutoHideHUD:      a.autoHideHUD,
 		LoudnessNorm:     a.loudnessNorm,
 		Danmaku:          !a.dmOff,
@@ -339,6 +346,7 @@ func (a *app) current() settings {
 		EnabledModes:     enabledModeStrings(a.enabledModes),
 		HGStartPage:      a.hgStartPage,
 		HGAutoNext:       boolFalse(a.hgAutoNextOff),
+		HGNextSeason:     boolFalse(a.hgNextSeasonOff),
 		HGQuality:        a.hgQuality,
 		BiliStartPage:    a.biliStartPage,
 		BiliAutoPip:      boolFalse(a.biliAutoPipOff),
@@ -1059,11 +1067,6 @@ func (a *app) settingsBody(c *ui.Context) {
 		})
 		group("窗口", func() {
 			row("外观主题", "浅色、深色或跟随系统外观", func() {
-				themeChoices := []struct{ key, label string }{
-					{"", "跟随系统"},
-					{"light", "浅色"},
-					{"dark", "深色"},
-				}
 				labels := make([]string, len(themeChoices))
 				label := themeChoices[0].label
 				for i, tc := range themeChoices {
@@ -1313,6 +1316,12 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.setSkipLive(on)
 				}
 			})
+			row("跳过广告带货", "推荐流自动跳过抖音标为广告的视频，包括带货推广（作者主页、搜索不受影响）", func() {
+				on := a.skipAds
+				if ui.Switch(c.Key("skipAds"), &on).Label("跳过广告带货开关").Changed() {
+					a.setSkipAds(on)
+				}
+			})
 			row("自动隐藏界面", "鼠标静止时自动隐藏底栏、标题与互动栏；关闭则常驻显示（清屏时仍隐藏）", func() {
 				ui.Switch(c.Key("autoHideHUD"), &a.autoHideHUD).Label("自动隐藏界面开关")
 			})
@@ -1462,6 +1471,12 @@ func (a *app) settingsBody(c *ui.Context) {
 			row("自动连播下一集", "播完当前剧集后自动切换到下一集", func() {
 				if ui.Switch(c.Key("hgAutoNext"), &hgAutoNext).Label("红果自动连播开关").Changed() {
 					a.hgAutoNextOff = !hgAutoNext
+				}
+			})
+			hgNextSeason := !a.hgNextSeasonOff
+			row("自动连播下一季", "多季短剧播完一季的最后一集，接着播下一季第 1 集", func() {
+				if ui.Switch(c.Key("hgNextSeason"), &hgNextSeason).Label("自动连播下一季开关").Changed() {
+					a.hgNextSeasonOff = !hgNextSeason
 				}
 			})
 			row("清晰度", "智能：按网速自动选择", func() {
