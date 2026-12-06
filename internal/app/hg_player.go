@@ -1150,7 +1150,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			if dur := hp.duration(); dur > 2*time.Second && startPos >= dur-time.Second {
 				startPos = 0
 			}
-			hp.applySpeed(a.rate())
+			hp.applySpeed(a.rateOf(modeHongguo))
 			if startPos > 0 {
 				hp.seekMedia(startPos)
 			} else {
@@ -1751,10 +1751,10 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 				if overBar || hp.hud.overlayHovered { // the bar and the controls over the comments take the pointer
 					pt = dmPointer{}
 				}
-				at := hp.at() - time.Duration(float64(late)*a.rate())
+				at := hp.at() - time.Duration(float64(late)*a.rateOf(modeHongguo))
 				flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
 				if next > 0 {
-					next = time.Duration(float64(next) / a.rate())
+					next = time.Duration(float64(next) / a.rateOf(modeHongguo))
 				}
 				return flying, next
 			})
@@ -2260,10 +2260,10 @@ func (a *app) hgQualityMenu(c *ui.Context, hp *hgPlayer) {
 
 func (a *app) hgSpeedMenu(c *ui.Context, hp *hgPlayer) {
 	label := "倍速"
-	if a.speed != 0 && a.speed != 1 {
-		label = strconv.FormatFloat(a.speed, 'f', -1, 64) + "x"
+	if a.speedOf(modeHongguo) != 1 {
+		label = strconv.FormatFloat(a.speedOf(modeHongguo), 'f', -1, 64) + "x"
 	}
-	b := chip(c.Key("hg-speed"), label, a.speed != 0 && a.speed != 1)
+	b := chip(c.Key("hg-speed"), label, a.speedOf(modeHongguo) != 1)
 	b.Label("倍速：" + label)
 	if b.Clicked() {
 		hp.speedOpen = !hp.speedOpen
@@ -2274,9 +2274,9 @@ func (a *app) hgSpeedMenu(c *ui.Context, hp *hgPlayer) {
 	barMenu(c, "hg-speed-menu", b, &hp.speedOpen, 84, func() {
 		for _, sp := range speeds {
 			name := strconv.FormatFloat(sp, 'f', -1, 64) + "x"
-			if choice(c, name, sp == a.speed || a.speed == 0 && sp == 1).Clicked() {
+			if choice(c, name, sp == a.speedOf(modeHongguo)).Clicked() {
 				hp.speedOpen = false
-				a.setSpeed(sp)
+				a.setSpeed(modeHongguo, sp)
 			}
 		}
 	})

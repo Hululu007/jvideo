@@ -1044,7 +1044,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 			if dur := bp.duration(); dur > 2*time.Second && startPos >= dur-time.Second {
 				startPos = 0
 			}
-			speed := a.speed
+			speed := a.speedOf(modeBili)
 			if speed <= 0 {
 				speed = 1
 			}
@@ -1486,7 +1486,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 			bp.pl = pl
 			bp.errMsg = ""
 			bp.finished = false
-			speed := a.speed
+			speed := a.speedOf(modeBili)
 			if speed <= 0 {
 				speed = 1
 			}
@@ -1871,12 +1871,12 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 					if overBar || bp.hud.overlayHovered {
 						pt = dmPointer{}
 					}
-					t := bp.at() - time.Duration(float64(late)*a.playSpeed())
+					t := bp.at() - time.Duration(float64(late)*a.speedOf(modeBili))
 					flying, next := flyDanmakuArea(a, &bp.dm, bp.danmaku, func(d bili.Danmaku) dy.Danmaku {
 						return dy.Danmaku{At: d.At, Text: d.Text}
 					}, t, w, h, pt)
 					if next > 0 {
-						next = time.Duration(float64(next) / a.playSpeed())
+						next = time.Duration(float64(next) / a.speedOf(modeBili))
 					}
 					return flying, next
 				})
@@ -2298,10 +2298,10 @@ func (a *app) biliQualityMenu(c *ui.Context, bp *biliPlayer) {
 
 func (a *app) biliSpeedMenu(c *ui.Context, bp *biliPlayer) {
 	label := "倍速"
-	if a.speed != 0 && a.speed != 1 {
-		label = strconv.FormatFloat(a.speed, 'f', -1, 64) + "x"
+	if a.speedOf(modeBili) != 1 {
+		label = strconv.FormatFloat(a.speedOf(modeBili), 'f', -1, 64) + "x"
 	}
-	btn := chip(c.Key("bili-speed"), label, a.speed != 0 && a.speed != 1)
+	btn := chip(c.Key("bili-speed"), label, a.speedOf(modeBili) != 1)
 	btn.Label("倍速：" + label)
 	if btn.Clicked() {
 		bp.speedOpen = !bp.speedOpen
@@ -2312,9 +2312,9 @@ func (a *app) biliSpeedMenu(c *ui.Context, bp *biliPlayer) {
 	barMenu(c, "bili-speed-menu", btn, &bp.speedOpen, 84, func() {
 		for _, sp := range speeds {
 			name := strconv.FormatFloat(sp, 'f', -1, 64) + "x"
-			if choice(c, name, sp == a.speed || a.speed == 0 && sp == 1).Clicked() {
+			if choice(c, name, sp == a.speedOf(modeBili)).Clicked() {
 				bp.speedOpen = false
-				a.setSpeed(sp)
+				a.setSpeed(modeBili, sp)
 			}
 		}
 	})

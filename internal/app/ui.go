@@ -2500,10 +2500,10 @@ func (a *app) qualityMenu(c *ui.Context, s *slot) {
 // speedMenu chooses the speed, as Douyin's: 2x down to 0.75x.
 func (a *app) speedMenu(c *ui.Context) {
 	label := "倍速"
-	if a.speed != 0 && a.speed != 1 {
-		label = strconv.FormatFloat(a.speed, 'f', -1, 64) + "x"
+	if a.playSpeed() != 1 {
+		label = strconv.FormatFloat(a.playSpeed(), 'f', -1, 64) + "x"
 	}
-	b := chip(c.Key("speed"), label, a.speed != 0 && a.speed != 1)
+	b := chip(c.Key("speed"), label, a.playSpeed() != 1)
 	b.Label("倍速：" + label)
 	if b.Clicked() {
 		a.speedOpen = !a.speedOpen
@@ -2511,9 +2511,9 @@ func (a *app) speedMenu(c *ui.Context) {
 	barMenu(c, "speed-menu", b, &a.speedOpen, 84, func() {
 		for _, sp := range speeds {
 			name := strconv.FormatFloat(sp, 'f', -1, 64) + "x"
-			if choice(c, name, sp == a.speed || a.speed == 0 && sp == 1).Clicked() {
+			if choice(c, name, sp == a.playSpeed()).Clicked() {
 				a.speedOpen = false
-				a.setSpeed(sp)
+				a.setSpeed(a.mode, sp)
 			}
 		}
 	})

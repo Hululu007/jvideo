@@ -198,7 +198,6 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 		settingsFile: filepath.Join(dir, "settings.json"),
 		hgDirect:     true,
 		volume:       0.8,
-		speed:        1,
 		newHGService: func(hg.Config) (hg.Service, error) {
 			return svc, nil
 		},
@@ -984,7 +983,7 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	mu.Unlock()
 
 	a.setVolume(0.35, false)
-	a.setSpeed(1.5)
+	a.setSpeed(a.mode, 1.5)
 	vp.mu.Lock()
 	gotVol, gotMuted, gotSpeed := vp.volume, vp.muted, vp.speed
 	vp.mu.Unlock()

@@ -788,7 +788,7 @@ func TestControlBar(t *testing.T) {
 	ready(t, p.list[0])
 	p.list[0].v.Qualities = []dy.Quality{{Name: "1080P"}, {Name: "720P"}}
 	a := withRoots(&app{pages: []*page{p}})
-	a.setSpeed(1)
+	a.setSpeed(a.mode, 1)
 	tt := newTester(a)
 	for _, name := range []string{"弹幕", "连播", "清屏"} {
 		if err := tt.Click(name); err != nil {
@@ -812,8 +812,8 @@ func TestControlBar(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if a.speed != 1.5 || a.speedOpen || !tt.HasText("1.5x") {
-		t.Fatalf("speed %v, menu open %v", a.speed, a.speedOpen)
+	if a.playSpeed() != 1.5 || a.speedOpen || !tt.HasText("1.5x") {
+		t.Fatalf("speed %v, menu open %v", a.playSpeed(), a.speedOpen)
 	}
 	if err := tt.Click("清晰度：智能"); err != nil {
 		t.Fatal(err)
@@ -842,7 +842,7 @@ func TestControlBar(t *testing.T) {
 	if a.theater || !tt.HasText("精选") || len(a.pages) != 1 {
 		t.Fatal("Escape did not leave 网页全屏, or left the page")
 	}
-	a.setSpeed(1)
+	a.setSpeed(a.mode, 1)
 	s := p.list[0]
 	if a.watch(s, 10*time.Second) || a.watch(s, 30*time.Second) {
 		t.Fatal("next while playing on")
@@ -2899,11 +2899,11 @@ func TestDanmakuPlaybackSpeedCompensationAndStyleControls(t *testing.T) {
 	// 1. Speed compensation: after 4 real seconds (4s video at 1x, 8s video at 2x),
 	// a bullet starting at 0s must be at the exact same x position.
 	dm := []dy.Danmaku{{At: 0, Text: "倍速弹幕测试"}}
-	a1 := &app{speed: 1}
+	a1 := &app{speeds: speedsAll(1)}
 	f1 := &dmField{}
 	at1x, _ := flyDanmaku(a1, f1, dm, sameDanmaku, 4*time.Second, 800)
 
-	a2 := &app{speed: 2}
+	a2 := &app{speeds: speedsAll(2)}
 	f2 := &dmField{}
 	at2x, _ := flyDanmaku(a2, f2, dm, sameDanmaku, 8*time.Second, 800)
 
@@ -2913,7 +2913,7 @@ func TestDanmakuPlaybackSpeedCompensationAndStyleControls(t *testing.T) {
 
 	// Slowing danmaku speed to 0.5x doubles crossing duration: at 4s it has only
 	// crossed half as far as at 1x.
-	aSlow := &app{speed: 1, dmStyle: danmakuStyle{Speed: 0.5}}
+	aSlow := &app{speeds: speedsAll(1), dmStyle: danmakuStyle{Speed: 0.5}}
 	fSlow := &dmField{}
 	atSlow, _ := flyDanmaku(aSlow, fSlow, dm, sameDanmaku, 4*time.Second, 800)
 	if len(atSlow) != 1 || atSlow[0].x <= at1x[0].x {

@@ -689,7 +689,6 @@ func newBiliTestApp(t *testing.T, svc bili.Service) (*app, *ui.Tester, *biliOpen
 		posted:       make(chan func(), 128),
 		settingsFile: filepath.Join(dir, "settings.json"),
 		volume:       1,
-		speed:        1,
 		newBiliService: func(bili.Config) bili.Service {
 			return svc
 		},
@@ -726,7 +725,6 @@ func TestBiliModeSwitchLazyInitAndPersistence(t *testing.T) {
 		posted:       make(chan func(), 64),
 		settingsFile: settingsPath,
 		volume:       1,
-		speed:        1,
 		newBiliService: func(bili.Config) bili.Service {
 			initCalls++
 			return svc

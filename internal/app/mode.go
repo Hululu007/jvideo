@@ -27,6 +27,7 @@ const (
 	modeHongguo
 	modeBili
 	modeNetease
+	modeCount = iota // the number of modes, for per-mode arrays
 )
 
 func (m appMode) String() string {
@@ -814,6 +815,7 @@ func (a *app) switchMode(next appMode) {
 		a.paused = a.cur().paused
 		a.fill()
 	}
+	a.applyRate() // the decoders' speed follows the mode showing (#217)
 	a.saveSettings()
 	a.redraw()
 }
