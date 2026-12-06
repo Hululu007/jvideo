@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -405,6 +406,11 @@ type app struct {
 	quitFn              func()
 	uiScale             float32 // 界面大小, one of uiScales; 0 for 100% (#37)
 	tray                *mygo.Tray
+	// screenLocked is set while Windows shows the lock screen; screenLocks
+	// counts the locks so a stream that opens after an unlock still stays
+	// paused if the screen locked while it was opening (#212).
+	screenLocked bool
+	screenLocks  uint64
 	dmText              string // the bullet comment being written
 	dmBox               ui.Handle
 	later               map[string]bool // the videos in 稍后再看, by ID, as far as known
@@ -3745,6 +3751,14 @@ func Run() error {
 			}
 			a.unregisterBossKey()
 		})
+		if runtime.GOOS == "windows" {
+			offLock := mygo.Power.OnLockScreen(a.pauseOnScreenLock)
+			offUnlock := mygo.Power.OnUnlockScreen(func() { a.screenLocked = false })
+			a.win.OnClosed(func() {
+				offLock()
+				offUnlock()
+			})
+		}
 		a.win.OnClose(func(e *mygo.CloseEvent) {
 			if a.onWindowCloseRequest() {
 				e.PreventDefault()

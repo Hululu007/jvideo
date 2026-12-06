@@ -885,6 +885,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 	bp.errMsg = ""
 
 	gen := bp.loadGen
+	pauseOnOpen := a.pauseOnOpen()
 	bvid := bp.video.BVID
 	qn := bp.wantQN
 	svc := b.svc
@@ -1055,7 +1056,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 				bp.resume = 0
 			}
 			volumeNow.Store(a.loudness())
-			if bp.resumePaused {
+			if bp.resumePaused || pauseOnOpen() {
 				bp.resumePaused = false
 				bp.paused = true
 				bp.pauseMedia()
@@ -1435,6 +1436,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 	}
 
 	resume := bp.resume
+	pauseOnOpen := a.pauseOnOpen()
 	bp.releasePlayer()
 	ctx, cancel := context.WithCancel(context.Background())
 	bp.cancel = cancel
@@ -1493,7 +1495,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 				bp.seekMedia(resume)
 			}
 			volumeNow.Store(a.loudness())
-			if bp.resumePaused {
+			if bp.resumePaused || pauseOnOpen() {
 				bp.resumePaused = false
 				bp.paused = true
 				bp.pauseMedia()
