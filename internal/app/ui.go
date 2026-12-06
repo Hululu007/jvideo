@@ -3137,6 +3137,12 @@ func (a *app) commentList(c *ui.Context, sh *sheet) {
 	}
 	sh.rows = append(sh.rows, commentRow{kind: rowFooter})
 	sh.list.KeepOffset = true
+	sh.list.NearEnd = 2
+	sh.list.EndReached = func(_ int) {
+		if len(sh.items) > 0 && sh.msg == "" {
+			a.moreComments(sh)
+		}
+	}
 	if sh.list.Key == nil {
 		sh.list.Key = func(i int) any {
 			r := sh.rows[i]
