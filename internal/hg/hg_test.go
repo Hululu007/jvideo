@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,10 +20,11 @@ import (
 	"time"
 
 	"github.com/beilunyang/openhongguo/adapters/filestore"
-	"github.com/beilunyang/openhongguo/adapters/httptransport"
 	"github.com/beilunyang/openhongguo/sdk"
 	"github.com/beilunyang/openhongguo/sdk/model"
 	"github.com/egoist/mygo/ui/video"
+
+	"douyin/internal/netproxy"
 )
 
 func TestSearchSendsCategoryAndCursor(t *testing.T) {
@@ -41,7 +44,7 @@ func TestSearchSendsCategoryAndCursor(t *testing.T) {
 	}))
 	defer srv.Close()
 	sc, err := sdk.NewClient(sdk.Options{
-		Transport: newDirectTransport(), ProfileStore: newProfileStore(""),
+		Transport: newSDKTransport(true), ProfileStore: newProfileStore(""),
 		APIOrigin: srv.URL, RegisterOrigin: srv.URL,
 	})
 	if err != nil {
@@ -177,7 +180,7 @@ func TestResolvePlaybackFallsBackToRemoteSigner(t *testing.T) {
 	}))
 	defer apiSrv.Close()
 
-	tr := newDirectTransport()
+	tr := newSDKTransport(true)
 	c, err := New(Config{ProfileDir: dir, SignerURL: signerSrv.URL, SignerToken: "tok-123", Direct: true, PlaybackConfigURL: "-"})
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +244,7 @@ func TestDirectTransportBypassesProxyAndMatchesContract(t *testing.T) {
 	t.Setenv("no_proxy", "")
 
 	// Non-direct transport respects HTTP_PROXY for non-loopback destinations.
-	nonDirect := httptransport.New()
+	nonDirect := newSDKTransport(false)
 	proxyResp, err := nonDirect.Do(context.Background(), &sdk.Request{
 		Method: http.MethodGet,
 		URL:    "http://hg-proxy-check.invalid/probe",
@@ -257,7 +260,7 @@ func TestDirectTransportBypassesProxyAndMatchesContract(t *testing.T) {
 	}
 
 	// Direct transport must have Proxy == nil and must not send requests to HTTP_PROXY.
-	direct := newDirectTransport().(*rawHTTPTransport)
+	direct := newSDKTransport(true)
 	if direct.client.Transport.(*http.Transport).Proxy != nil {
 		t.Fatal("direct transport Proxy is non-nil, want nil")
 	}
@@ -822,7 +825,7 @@ func TestUpcomingSeriesAndSeasonsBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.sdk, err = sdk.NewClient(sdk.Options{
-		Transport:      newDirectTransport(),
+		Transport:      newSDKTransport(true),
 		ProfileStore:   filestore.New(filepath.Join(t.TempDir(), defaultProfileFile)),
 		APIOrigin:      apiSrv.URL,
 		RegisterOrigin: apiSrv.URL,
@@ -850,6 +853,69 @@ func TestUpcomingSeriesAndSeasonsBoundary(t *testing.T) {
 	}
 	if !seasons[1].IsUpcoming() || seasons[1].Current || seasons[1].DisplayStatus() != "待上线" {
 		t.Fatalf("season[1] = %+v, want upcoming 待上线", seasons[1])
+	}
+}
+
+func TestResetDeviceUsesSystemProxyUnlessDirect(t *testing.T) {
+	for _, name := range []string{"HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(name, "")
+	}
+	const host = "log5-applog-lq.fqnovel.com"
+	var proxyHits atomic.Int32
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodConnect && r.Host == host+":443" {
+			proxyHits.Add(1)
+		}
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	if err := netproxy.SetRuntimeSystemProxy(proxy.URL); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = netproxy.SetRuntimeSystemProxy("") })
+
+	original := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = original })
+	tr := original.(*http.Transport).Clone()
+	dial := tr.DialContext
+	var directHits atomic.Int32
+	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == proxy.Listener.Addr().String() {
+			return dial(ctx, network, addr)
+		}
+		directHits.Add(1)
+		return nil, &net.DNSError{IsNotFound: true, Name: "private-dns-value"}
+	}
+	http.DefaultTransport = tr
+	var logs bytes.Buffer
+	previousLog := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(previousLog) })
+
+	cfg := Config{PlaybackConfigURL: "-"}
+	c, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ResetDevice(t.Context()); !errors.Is(err, sdk.ErrTransport) {
+		t.Fatalf("expected the fake proxy's registration failure, got %v", err)
+	}
+	if proxyHits.Load() == 0 || directHits.Load() != 0 {
+		t.Fatalf("system mode sent %d CONNECT requests and %d direct dials", proxyHits.Load(), directHits.Load())
+	}
+	before := proxyHits.Load()
+	cfg.Direct = true
+	if err := c.Reconfigure(cfg); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.ResetDevice(t.Context()); !errors.Is(err, sdk.ErrTransport) {
+		t.Fatalf("expected the direct DNS failure, got %v", err)
+	}
+	if proxyHits.Load() != before || directHits.Load() == 0 {
+		t.Fatalf("direct mode sent %d more CONNECT requests and %d direct dials", proxyHits.Load()-before, directHits.Load())
+	}
+	if got := logs.String(); !strings.Contains(got, host+" (proxy=direct): DNS name not found") || strings.Contains(got, "private-dns-value") {
+		t.Fatalf("expected a redacted DNS diagnostic, got %q", got)
 	}
 }
 
@@ -946,7 +1012,7 @@ func TestResolvePlaybackRemoteFallbackSurvivesSlowLocalTimeout(t *testing.T) {
 		apiSrv.Close()
 	}()
 
-	tr := newDirectTransport()
+	tr := newSDKTransport(true)
 	c, err := New(Config{ProfileDir: dir, SignerURL: signerSrv.URL, Direct: true, PlaybackConfigURL: "-"})
 	if err != nil {
 		t.Fatal(err)
@@ -1013,7 +1079,7 @@ func TestCorruptedDeviceProfileAutoRecovers(t *testing.T) {
 	}
 	c.fallbackBase = apiSrv.URL
 	c.sdk, err = sdk.NewClient(sdk.Options{
-		Transport:      newDirectTransport(),
+		Transport:      newSDKTransport(true),
 		ProfileStore:   newProfileStore(profilePath),
 		APIOrigin:      apiSrv.URL,
 		RegisterOrigin: apiSrv.URL,
