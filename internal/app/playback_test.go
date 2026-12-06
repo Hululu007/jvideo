@@ -8,11 +8,13 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"douyin/internal/dy"
+	"douyin/internal/netease"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -402,5 +404,195 @@ func TestReverseAutoNextInAuthorWorks(t *testing.T) {
 	ends(feed)
 	if feed.idx != 1 {
 		t.Fatalf("倒序连播 turned a feed around: playing %d, want 1", feed.idx)
+	}
+}
+
+// #220: 切走窗口时, chosen in 设置 and kept, pauses what plays as the app is
+// left and plays it on as it comes back, leaving what the user paused
+// paused; 自动小窗播放 plays it on in 小窗 (抖音/红果/B站), which coming back
+// closes, leaves 小窗/小竖屏/托盘 alone, and never pops 小窗 for 网易云音乐.
+func TestLeavingTheAppPausesOrOpensPip(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	p := stub("推荐", 2)
+	a := withRoots(&app{pages: []*page{p}})
+	a.loadSettings(file)
+	tt := newTester(a)
+	a.openSettings(settingsPlay)
+	tt.Frame()
+	anchor, _ := tt.Find("调速步进")
+	for i := 0; ; i++ {
+		err := tt.Click("切走窗口时选择")
+		if err == nil {
+			break
+		}
+		if i == 15 {
+			t.Fatal(err)
+		}
+		tt.Wheel(anchor.X, anchor.Y, 0, 120)
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+	}
+	tt.Frame()
+	if err := tt.Click("自动暂停"); err != nil {
+		t.Fatalf("自动暂停: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	a.saveSettings()
+	next := &app{}
+	next.loadSettings(file)
+	if a.blurAction != blurPause || next.blurAction != blurPause {
+		t.Fatalf("自动暂停 chosen %q, read back %q", a.blurAction, next.blurAction)
+	}
+
+	// Douyin: pause on blur, resume on focus; manual pause stays paused.
+	a.leftApp()
+	if !a.paused {
+		t.Fatal("left the app, the video plays on")
+	}
+	a.cameBack()
+	if a.paused {
+		t.Fatal("came back, the video stays paused")
+	}
+	a.toggle() // the user pauses it
+	a.leftApp()
+	a.cameBack()
+	if !a.paused {
+		t.Fatal("came back, the video the user paused plays")
+	}
+
+	// Douyin grid page (not playing): blurPause does not flip paused.
+	a.toggle() // unpause
+	grid := &page{title: "精选", grid: true}
+	a.pages = []*page{grid}
+	a.leftApp()
+	if a.paused || a.blurResume != nil {
+		t.Fatalf("blur on grid page should not pause: paused=%v blurResume=%v", a.paused, a.blurResume != nil)
+	}
+	a.pages = []*page{p}
+
+	// Douyin: blurPip opens 小窗 and cameBack closes it; existing 小窗 blocks further action.
+	a.blurAction = blurPip
+	a.leftApp()
+	if !a.pipOn || !a.blurPip {
+		t.Fatalf("left the app, 小窗 did not open: pipOn=%v blurPip=%v", a.pipOn, a.blurPip)
+	}
+	a.blurAction = blurPause
+	a.leftApp() // 小窗's own going: nothing more
+	if a.paused {
+		t.Fatal("with 小窗 open, leaving paused it")
+	}
+	a.cameBack()
+	if a.pipOn || a.paused || a.blurPip {
+		t.Fatalf("came back: 小窗 %v, paused %v, blurPip %v", a.pipOn, a.paused, a.blurPip)
+	}
+
+	// Portrait companion mode must not open 小窗 on blurPip.
+	a.portrait = true
+	a.blurAction = blurPip
+	a.leftApp()
+	if a.pipOn || a.blurPip {
+		t.Fatalf("portrait mode should not open 小窗 on blur: pipOn=%v blurPip=%v", a.pipOn, a.blurPip)
+	}
+	a.portrait = false
+
+	// Tray hibernation clears pending blurResume so waking from tray never blasts audio.
+	a.blurAction = blurPause
+	a.leftApp()
+	if !a.paused || a.blurResume == nil {
+		t.Fatalf("expected blur pause before tray: paused=%v blurResume=%v", a.paused, a.blurResume != nil)
+	}
+	a.hibernateForTray()
+	a.cameBack()
+	if !a.paused {
+		t.Fatal("cameBack after hibernateForTray must not auto-resume audio")
+	}
+
+	// Hongguo mode: blurPip opens 小窗 and cameBack closes it; blurPause pauses & resumes.
+	hgVP := &fakeHGVideoPlayer{playing: true, dur: 90 * time.Second}
+	ah := &app{
+		mode: modeHongguo,
+		hg: &hgApp{
+			stack:  []*hgPage{{kind: hgPagePlayer}},
+			player: &hgPlayer{pl: players{vp: hgVP}},
+		},
+		blurAction: blurPip,
+	}
+	ah.leftApp()
+	if !ah.pipOn || !ah.blurPip {
+		t.Fatalf("hg blurPip did not open 小窗: pipOn=%v blurPip=%v", ah.pipOn, ah.blurPip)
+	}
+	ah.cameBack()
+	if ah.pipOn || ah.blurPip {
+		t.Fatalf("hg cameBack did not close 小窗: pipOn=%v blurPip=%v", ah.pipOn, ah.blurPip)
+	}
+	ah.blurAction = blurPause
+	ah.leftApp()
+	if !ah.hg.player.paused {
+		t.Fatal("hg blurPause did not pause episode")
+	}
+	ah.cameBack()
+	if ah.hg.player.paused {
+		t.Fatal("hg cameBack did not resume episode")
+	}
+
+	// Bilibili video mode: unloaded player (vp==nil) is ignored; playing video opens 小窗 / pauses & resumes.
+	biliApp := &biliApp{
+		stack:  []*biliPage{{kind: biliPagePlayer}},
+		player: &biliPlayer{},
+	}
+	ab := &app{mode: modeBili, bili: biliApp, blurAction: blurPip}
+	ab.leftApp()
+	if ab.pipOn || ab.blurPip {
+		t.Fatalf("bili blurPip with nil vp should not open 小窗: pipOn=%v blurPip=%v", ab.pipOn, ab.blurPip)
+	}
+	biliApp.player.pl.vp = &fakeHGVideoPlayer{playing: true, dur: 2 * time.Minute}
+	ab.leftApp()
+	if !ab.pipOn || !ab.blurPip {
+		t.Fatalf("bili blurPip did not open 小窗: pipOn=%v blurPip=%v", ab.pipOn, ab.blurPip)
+	}
+	ab.cameBack()
+	if ab.pipOn || ab.blurPip {
+		t.Fatalf("bili cameBack did not close 小窗: pipOn=%v blurPip=%v", ab.pipOn, ab.blurPip)
+	}
+	ab.blurAction = blurPause
+	ab.leftApp()
+	if !ab.bili.player.paused {
+		t.Fatal("bili blurPause did not pause video")
+	}
+	ab.cameBack()
+	if ab.bili.player.paused {
+		t.Fatal("bili cameBack did not resume video")
+	}
+
+	// NetEase Music mode: blurPip must NOT open 小窗 or interrupt music; blurPause pauses & resumes cleanly.
+	song := netease.Song{ID: 42, Name: "夜曲"}
+	audio := &fakeNeteaseAudio{playing: true, dur: 3 * time.Minute}
+	np := newNeteasePlayer(netease.QualityExHigh)
+	np.current = &song
+	np.audio = audio
+	an := &app{
+		mode:       modeNetease,
+		netease:    &neteaseApp{player: np},
+		blurAction: blurPip,
+	}
+	an.leftApp()
+	if an.pipOn || an.blurPip || !an.neteasePlaying() {
+		t.Fatalf("netease blurPip should leave music playing without 小窗: pipOn=%v blurPip=%v playing=%v", an.pipOn, an.blurPip, an.neteasePlaying())
+	}
+	an.blurAction = blurPause
+	an.leftApp()
+	if an.neteasePlaying() || !np.paused {
+		t.Fatalf("netease blurPause did not pause music: playing=%v paused=%v", an.neteasePlaying(), np.paused)
+	}
+	an.cameBack()
+	if !an.neteasePlaying() || np.paused {
+		t.Fatalf("netease cameBack did not resume music: playing=%v paused=%v", an.neteasePlaying(), np.paused)
+	}
+	// User manually pauses music: blurPause + cameBack leaves it paused.
+	an.neteaseTogglePlay()
+	an.leftApp()
+	an.cameBack()
+	if an.neteasePlaying() || !np.paused {
+		t.Fatalf("netease user-paused track should stay paused: playing=%v paused=%v", an.neteasePlaying(), np.paused)
 	}
 }

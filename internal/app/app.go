@@ -345,6 +345,9 @@ type app struct {
 	autoNext            bool          // 连播: the next video once one ends, rather than again
 	reverseNext         bool          // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
 	followLatest        bool          // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
+	blurAction          string        // 切走窗口时, one of blurActions (#220)
+	blurResume          func()        // plays on what leaving the app paused, as it comes back
+	blurPip             bool          // 小窗 opened as the app was left, closed as it comes back
 	skipLive            bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
 	skipAds             bool          // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
 	autoHideHUD         bool          // 自动隐藏界面: auto-hide Douyin stage controls/caption/rail when pointer is idle
@@ -1494,6 +1497,7 @@ func (a *app) setPipMode(on, inactive bool) {
 	a.pipOn = on
 	if !on {
 		a.biliAutoPipActive = false
+		a.blurPip = false
 		a.pipVideo.hide()
 		if a.pip != nil {
 			w := a.pip
@@ -1534,7 +1538,7 @@ func (a *app) setPipMode(on, inactive bool) {
 	w.OnClosed(func() {
 		if a.pip == w { // closed from its own window
 			a.pipVideo.hide()
-			a.pip, a.pipOn, a.biliAutoPipActive = nil, false, false
+			a.pip, a.pipOn, a.biliAutoPipActive, a.blurPip = nil, false, false, false
 			a.stopDetachedBiliPip()
 			if a.mode != modeBili {
 				a.showMain()
@@ -4066,6 +4070,20 @@ func Run() error {
 				a.sendWatchedNow()
 			}
 		})
+		// 切走窗口时 (#220): Windows reports no app going inactive, so the
+		// window's blur, and the app no longer active once things settle.
+		a.win.OnBlur(func() {
+			if a.blurAction != blurKeep && !a.inTray {
+				time.AfterFunc(blurSettle, func() {
+					a.post(func() {
+						if !mygo.App.IsActive() {
+							a.leftApp()
+						}
+					})
+				})
+			}
+		})
+		a.win.OnFocus(a.cameBack)
 		a.followWhileMinimized(a.win)
 		a.win.OnClosed(func() {
 			a.unregisterBossKey()

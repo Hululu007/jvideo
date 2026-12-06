@@ -79,6 +79,7 @@ type settings struct {
 	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
 	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
 	CommentsWidth float32 `json:"commentsWidth,omitempty"` // 抖音右侧评论区宽度，拖动左边缘后记住；0 为跟随窗口默认 (#226)
+	BlurAction    string  `json:"blurAction,omitempty"`   // 切走窗口时: "", "pause" or "pip" (#220)
 	DockLabels    bool    `json:"dockLabels,omitempty"`   // 侧栏显示文字: each dock entry's name under its icon (#151)
 	UIScale       float32 `json:"uiScale,omitempty"`      // 界面大小, one of uiScales; 0 for 100%
 
@@ -177,6 +178,7 @@ func (s settings) equal(other settings) bool {
 		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
 		s.CommentsWidth == other.CommentsWidth &&
+		s.BlurAction == other.BlurAction &&
 		s.DockLabels == other.DockLabels &&
 		s.UIScale == other.UIScale &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
@@ -294,6 +296,9 @@ func (a *app) loadSettings(file string) {
 		a.setCloseAction(closeActionAsk)
 	}
 	a.commentsW = max(0, s.CommentsWidth)
+	if slices.ContainsFunc(blurActions, func(b struct{ value, label string }) bool { return b.value == s.BlurAction }) {
+		a.blurAction = s.BlurAction
+	}
 	a.dockLabels = s.DockLabels
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
@@ -380,6 +385,7 @@ func (a *app) current() settings {
 		CloseAction:      onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
 		CloseToTray:      a.closeAction == closeActionTray,
 		CommentsWidth:    a.commentsW,
+		BlurAction:       a.blurAction,
 		DockLabels:       a.dockLabels,
 		UIScale:          onOff(a.uiScale == 1, 0, a.uiScale),
 		KeyBindings:      a.keyOverrides,
@@ -1129,6 +1135,18 @@ func (a *app) settingsBody(c *ui.Context) {
 				label := a.closeAction.label()
 				if ui.Select(c.Key("closeAction"), &label, closeActionLabels).Width(120).Label("关闭主窗口时行为").Changed() {
 					a.setCloseAction(closeActionForLabel(label))
+				}
+			})
+			row("切走窗口时", "切到别的程序时暂停或转到小窗，切回来接着播；小窗支持抖音、红果和 B 站，网易云音乐不弹小窗", func() {
+				labels, label := make([]string, len(blurActions)), ""
+				for i, b := range blurActions {
+					labels[i] = b.label
+					if b.value == a.blurAction {
+						label = b.label
+					}
+				}
+				if ui.Select(c.Key("blurAction"), &label, labels).Width(140).Label("切走窗口时选择").Changed() {
+					a.blurAction, a.blurResume, a.blurPip = blurActions[slices.Index(labels, label)].value, nil, false
 				}
 			})
 			bossKeyRow("老板键", "全局快捷键，按下立即暂停并隐藏到托盘，再按恢复")

@@ -745,6 +745,7 @@ func (a *app) switchMode(next appMode) {
 	if next == a.mode || !a.isModeEnabled(next) {
 		return
 	}
+	a.blurResume, a.blurPip = nil, false
 	a.closeAISubSession()
 	a.sheet, a.notes, a.dms = nil, nil, nil
 	a.sugSeq++
