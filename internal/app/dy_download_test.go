@@ -674,4 +674,139 @@ func TestDownloadAllCancelSingleQueuedAndAccountSwitchStopsBatch(t *testing.T) {
 	a2.cancelAllDownloads()
 }
 
+func TestDownloadOverlayRetryReattachesDedupesAndReplacesStaleCards(t *testing.T) {
+	var failPlay atomic.Bool
+	failPlay.Store(true)
+	var playHits atomic.Int32
+	c, _ := fakeDouyin(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.Contains(r.URL.Path, "/aweme/detail/"):
+			id := r.URL.Query().Get("aweme_id")
+			_, _ = io.WriteString(w, `{"status_code":0,"aweme_detail":{"aweme_id":"`+id+`","desc":"重试测试","video":{"play_addr":{"url_list":["https://x.test/aweme/v1/play/?id=`+id+`"]}}}}`)
+		case strings.Contains(r.URL.Path, "/aweme/v1/play/"):
+			playHits.Add(1)
+			if failPlay.Load() {
+				http.Error(w, "err", http.StatusInternalServerError)
+				return
+			}
+			_, _ = io.WriteString(w, "ok-video")
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	home := t.TempDir()
+	downloads := filepath.Join(home, "Downloads")
+	settings := filepath.Join(home, "settings.json")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	// (a) Failed download -> 清除记录 detaches job -> overlay 重试下载 re-attaches it to a.dl.jobs & persists.
+	s1 := &slot{v: played("r1")}
+	a := withRoots(&app{
+		pages:              []*page{{title: "推荐", done: true, list: []*slot{s1}}},
+		c:                  c,
+		settingsFile:       settings,
+		downloadConfirmOff: true,
+		posted:             make(chan func(), 64),
+	})
+	t.Cleanup(a.cancelAllDownloads)
+	a.loadDyDownloads()
+	ready(t, s1)
+	tt := newTester(a)
+	tt.Frame()
+
+	tt.Key(ui.Shift, ui.KeyD)
+	waitFor(t, a, tt, func() bool { return len(a.downloads) == 1 && a.downloads[0].state == dlFailed })
+
+	a.dl.open = true
+	tt.Frame()
+	if err := tt.Click("清除记录"); err != nil {
+		t.Fatalf("清除记录: %v", err)
+	}
+	a.dl.open = false
+	tt.Frame()
+	if len(a.dl.jobs) != 0 {
+		t.Fatalf("expected jobs cleared, got %d", len(a.dl.jobs))
+	}
+
+	failPlay.Store(false)
+	if err := tt.Click("重试下载"); err != nil {
+		t.Fatalf("overlay 重试下载: %v", err)
+	}
+	waitFor(t, a, tt, func() bool {
+		return len(a.dl.jobs) == 1 && a.dl.jobs[0].Completed && len(a.downloads) == 1 && a.downloads[0].state == dlDone
+	})
+	if b, err := os.ReadFile(filepath.Join(downloads, "抖音-作者-r1.mp4")); err != nil || string(b) != "ok-video" {
+		t.Fatalf("reattached retry file = %q, %v", b, err)
+	}
+	reloaded := &app{settingsFile: settings}
+	reloaded.loadDyDownloads()
+	if len(reloaded.dl.jobs) != 1 || reloaded.dl.jobs[0].ID != "r1" || !reloaded.dl.jobs[0].Completed {
+		t.Fatalf("reattached job not persisted: %+v", reloaded.dl.jobs)
+	}
+
+	// (b) Overlay 重试下载 refuses duplicate transfer when the same post ID is already queued/active.
+	failPlay.Store(true)
+	playHits.Store(0)
+	s2 := &slot{v: played("r2")}
+	a2 := withRoots(&app{
+		pages:              []*page{{title: "推荐", done: true, list: []*slot{s2}}},
+		c:                  c,
+		downloadConfirmOff: true,
+		posted:             make(chan func(), 64),
+	})
+	t.Cleanup(a2.cancelAllDownloads)
+	ready(t, s2)
+	tt2 := newTester(a2)
+	tt2.Frame()
+
+	tt2.Key(ui.Shift, ui.KeyD)
+	waitFor(t, a2, tt2, func() bool { return len(a2.downloads) == 1 && a2.downloads[0].state == dlFailed })
+	prevSaved := s2.saved
+	hitsBefore := playHits.Load()
+
+	// Another job for r2 is now queued (e.g. from batch download).
+	a2.dl.jobs = []*dyDownloadJob{{Platform: platformDouyin, ID: "r2", Dst: filepath.Join(downloads, "抖音-作者-r2.mp4"), queued: true, batch: true}}
+	if err := tt2.Click("重试下载"); err != nil {
+		t.Fatalf("overlay 重试下载 while queued: %v", err)
+	}
+	tt2.Frame()
+	if !tt2.HasText("已在下载列表中") {
+		t.Fatalf("duplicate overlay retry missing toast, texts=%q", tt2.Texts())
+	}
+	if len(a2.downloads) != 0 || s2.saved != prevSaved || playHits.Load() != hitsBefore {
+		t.Fatalf("duplicate overlay retry should drop stale card without restarting: downloads=%d saved=%q hits=%d/%d",
+			len(a2.downloads), s2.saved, playHits.Load(), hitsBefore)
+	}
+
+	// (c) Cross-slot re-download of the same post ID removes the earlier slot's failed overlay card.
+	failPlay.Store(true)
+	s3a := &slot{v: played("r3")}
+	s3b := &slot{v: played("r3")}
+	a3 := withRoots(&app{
+		pages:              []*page{{title: "推荐", done: true, list: []*slot{s3a, s3b}}},
+		c:                  c,
+		downloadConfirmOff: true,
+		posted:             make(chan func(), 64),
+	})
+	t.Cleanup(a3.cancelAllDownloads)
+	ready(t, s3a)
+	ready(t, s3b)
+	tt3 := newTester(a3)
+	tt3.Frame()
+
+	a3.save(s3a)
+	waitFor(t, a3, tt3, func() bool { return len(a3.downloads) == 1 && a3.downloads[0].state == dlFailed })
+
+	failPlay.Store(false)
+	a3.save(s3b)
+	waitFor(t, a3, tt3, func() bool {
+		return len(a3.downloads) == 1 && a3.downloads[0].slot == s3b && a3.downloads[0].state == dlDone
+	})
+	if len(a3.downloads) != 1 {
+		t.Fatalf("expected stale cross-slot failed card removed, got %d cards", len(a3.downloads))
+	}
+}
+
+
 

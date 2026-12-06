@@ -461,9 +461,18 @@ func (a *app) startDownload(s *slot, kind downloadKind, dir string, photoIdx int
 func (a *app) registerDownload(t *downloadTask) *downloadTask {
 	a.nextDownloadID++
 	t.id = a.nextDownloadID
-	// Drop any old finished/failed card for the same slot or job so re-downloading stays tidy.
+	// Drop any old finished/failed card for the same slot or post so re-downloading stays tidy.
 	a.downloads = slices.DeleteFunc(a.downloads, func(existing *downloadTask) bool {
-		return existing.state != dlRunning && ((t.slot != nil && existing.slot == t.slot) || (t.job != nil && existing.job == t.job))
+		if existing.state == dlRunning {
+			return false
+		}
+		if t.slot != nil && existing.slot == t.slot {
+			return true
+		}
+		if t.job != nil && existing.job != nil {
+			return existing.job == t.job || (t.job.ID != "" && existing.job.Platform == t.job.Platform && existing.job.ID == t.job.ID)
+		}
+		return false
 	})
 	a.downloads = append(a.downloads, t)
 	return t
@@ -942,14 +951,10 @@ func (a *app) downloadProgressOverlay(c *ui.Context) {
 							if retryBtn.Clicked() {
 								job, slot, kind, dir, idx := t.job, t.slot, t.kind, t.dir, t.photoIdx
 								a.removeDownloadTask(t)
-								if slot != nil {
-									slot.saved = ""
-								}
 								if job != nil {
-									job.batch = false
-									job.s = slot
-									a.runDownload(job)
+									a.retryDownloadJob(job, slot)
 								} else if slot != nil {
+									slot.saved = ""
 									a.startDownload(slot, kind, dir, idx)
 								}
 							}

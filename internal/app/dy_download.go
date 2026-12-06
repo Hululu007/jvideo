@@ -559,6 +559,33 @@ func (a *app) runDownload(j *dyDownloadJob) {
 	}()
 }
 
+// retryDownloadJob restarts job as a standalone download, refusing to launch a
+// duplicate transfer if the same post is already active or queued, and
+// re-attaching job to 下载列表 if it was previously cleared.
+func (a *app) retryDownloadJob(job *dyDownloadJob, slot *slot) {
+	if job == nil {
+		return
+	}
+	if job.cancel != nil || job.queued || a.hasActiveDownload(job.ID) {
+		a.toast = "已在下载列表中"
+		return
+	}
+	if !slices.Contains(a.dl.jobs, job) {
+		if job.ID != "" {
+			a.dl.jobs = slices.DeleteFunc(a.dl.jobs, func(existing *dyDownloadJob) bool {
+				return existing.Platform == job.Platform && existing.ID == job.ID && existing.cancel == nil && !existing.queued
+			})
+		}
+		a.dl.jobs = append(a.dl.jobs, job)
+	}
+	if slot != nil {
+		slot.saved = ""
+	}
+	job.batch = false
+	job.s = slot
+	a.runDownload(job)
+}
+
 // downloadAll is 下载全部 of 我的 from (喜欢 or 收藏): every post of it not in
 // the download folder yet saved, one after another.
 func (a *app) downloadAll(from string) {
@@ -748,8 +775,7 @@ func (a *app) downloadsDialog(c *ui.Context) {
 							}
 						default:
 							if ui.Button(c.Key(key+":retry"), "重试").Clicked() {
-								j.batch = false
-								a.runDownload(j)
+								a.retryDownloadJob(j, nil)
 							}
 						}
 					})
