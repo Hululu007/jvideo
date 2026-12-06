@@ -467,6 +467,38 @@ func TestParseChangelogAndMarkdownNotes(t *testing.T) {
 	}
 }
 
+func TestReleaseConfigInvariants(t *testing.T) {
+	cfgRaw, err := os.ReadFile(filepath.Join("..", "..", "mygo.json"))
+	if err != nil {
+		t.Fatalf("read repo mygo.json: %v", err)
+	}
+	var cfg struct {
+		Out   string `json:"out"`
+		MacOS struct {
+			Icon                 string `json:"icon"`
+			MinimumSystemVersion string `json:"minimumSystemVersion"`
+		} `json:"macos"`
+		Updates json.RawMessage `json:"updates"`
+	}
+	if err := json.Unmarshal(cfgRaw, &cfg); err != nil {
+		t.Fatalf("parse repo mygo.json: %v", err)
+	}
+	if cfg.Out != "build.noindex" {
+		t.Errorf("mygo.json out = %q, want %q", cfg.Out, "build.noindex")
+	}
+	// Go 1.27 links darwin binaries with minos 13.0; mygo's Info.plist default
+	// is 12.0, which lets macOS 12 install an app that cannot launch (#248).
+	if cfg.MacOS.MinimumSystemVersion != "13.0" {
+		t.Errorf("mygo.json macos.minimumSystemVersion = %q, want %q to match the binary's minos", cfg.MacOS.MinimumSystemVersion, "13.0")
+	}
+	if cfg.MacOS.Icon == "" {
+		t.Error("mygo.json macos.icon must not be empty")
+	}
+	if len(cfg.Updates) > 0 && string(cfg.Updates) != "null" {
+		t.Errorf("mygo.json must not contain updates (Jvideo uses its own in-app updater), got %s", string(cfg.Updates))
+	}
+}
+
 func TestUpdateDialogMarkdownRendering(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
 	a.upd.found = &release{
