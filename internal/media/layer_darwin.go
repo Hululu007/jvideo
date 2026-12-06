@@ -85,6 +85,10 @@ func (l *Live) NewLayer() (*Layer, error) {
 		l.out = 0
 	}
 	l.frame = nil
+	l.layered = true
+	if l.capped && !l.paused && l.seekDone == nil {
+		l.setRateLocked()
+	}
 	return &Layer{layer: layer, mask: mask, gravities: gravities}, nil
 }
 

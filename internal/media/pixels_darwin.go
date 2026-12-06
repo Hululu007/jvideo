@@ -27,6 +27,9 @@ func (l *Live) UsePixels() error {
 	}
 	l.item.Send(sel("addOutput:"), l.out)
 	l.last = 0
+	if l.capped && !l.paused && l.seekDone == nil {
+		l.setRateLocked()
+	}
 	return nil
 }
 
