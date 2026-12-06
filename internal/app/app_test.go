@@ -1900,6 +1900,45 @@ func TestBarFitsNarrowVideo(t *testing.T) {
 	}
 }
 
+// Playback timestamps use tabular numerals so ticking seconds (e.g. 00:01 -> 00:08)
+// never change the time label's width or make adjacent bar controls jitter.
+func TestBarTimeTabularWidth(t *testing.T) {
+	p := stub("推荐", 1)
+	dur := 59 * time.Minute
+	p.list[0].v.Duration = dur
+	a := withRoots(&app{pages: []*page{p}})
+	tt := newTester(a)
+	tt.SetSize(1280, 820)
+	tt.Frame()
+	tt.Frame()
+
+	var baseW, baseDanmakuX float32
+	a.dragging = true
+	for i, sec := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 44, 671, 2328, 3539} {
+		a.dragAt = float32(sec) / float32(dur/time.Second)
+		tt.Frame()
+		want := clock(time.Duration(sec)*time.Second) + " / " + clock(dur)
+		tr, ok := tt.Find(want)
+		if !ok {
+			t.Fatalf("sec %d: missing time label %q in %q", sec, want, tt.Texts())
+		}
+		dm, ok := tt.Find("弹幕")
+		if !ok {
+			t.Fatalf("sec %d: missing 弹幕 button", sec)
+		}
+		if i == 0 {
+			baseW, baseDanmakuX = tr.W, dm.X
+			continue
+		}
+		if math.Abs(float64(tr.W-baseW)) > 0.01 {
+			t.Errorf("sec %d (%q): time width = %.3f, want %.3f (delta %.3f)", sec, want, tr.W, baseW, tr.W-baseW)
+		}
+		if math.Abs(float64(dm.X-baseDanmakuX)) > 0.01 {
+			t.Errorf("sec %d (%q): 弹幕 X = %.3f, want %.3f (delta %.3f)", sec, want, dm.X, baseDanmakuX, dm.X-baseDanmakuX)
+		}
+	}
+}
+
 // The time over the progress follows the pointer as it slides along, each
 // move, not only when the playing clock next redraws.
 func TestProgressHoverFollows(t *testing.T) {
