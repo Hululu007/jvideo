@@ -34,8 +34,9 @@ var installWebView2Fn = wv2.InstallRuntime
 type web struct {
 	a              *app
 	v              *mygo.WebView
-	openFn         func(url string) error          // test hook overriding NewWebView/LoadURL
-	cookiesFn      func() ([]dy.Cookie, error)     // test hook overriding WebKit cookie reads
+	openFn         func(url string) error                           // test hook overriding NewWebView/LoadURL
+	evalFn         func(ctx context.Context, js string) ([]byte, error) // test hook overriding WebKit JS evaluation
+	cookiesFn      func() ([]dy.Cookie, error)                      // test hook overriding WebKit cookie reads
 	httpCheckFn    func([]dy.Cookie) (bool, error) // test hook overriding CheckLogin in startLogin
 	clearCookiesFn func()                          // test hook overriding siteCookies deletion in logout
 	authGen        atomic.Uint64                   // bumped on logout and explicit login to fence startLogin
@@ -280,6 +281,9 @@ func (w *web) page(ctx context.Context) (*mygo.Page, error) {
 }
 
 func (w *web) Eval(ctx context.Context, js string) ([]byte, error) {
+	if w.evalFn != nil {
+		return w.evalFn(ctx, js)
+	}
 	defer w.use()()
 	p, err := w.page(ctx)
 	if err != nil {

@@ -917,32 +917,55 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 				}
 				a.adjustProfileFollowers(secUID, -step)
 				a.toast = onOff(want, "关注", "取消关注") + "没成功：" + err.Error()
-				if errors.Is(err, dy.ErrNeedLogin) {
+				switch {
+				case errors.Is(err, dy.ErrNeedLogin):
 					a.recheckLogin(onOff(want, "关注", "取消关注"))
+				case a.verifyPassport(err, func(b []byte) {
+					st, err := dy.FollowStatus(b, want)
+					if err != nil {
+						a.toast = onOff(want, "关注", "取消关注") + "没成功：" + err.Error()
+						return
+					}
+					a.adjustProfileFollowers(secUID, step)
+					a.followed(secUID, name, st, want, nil, time.Time{})
+				}):
 				}
 				return
 			}
-			a.followState[secUID] = st
-			if a.me.Following+step >= 0 {
-				a.me.Following += step
-			}
-			if want {
-				if video != nil && video.v.AuthorID == secUID && a.mode == modeDouyin && a.shownVideo() == video && a.lastNav == nav {
-					a.followConfirmation = followConfirmation{video, a.clockNow().Add(followConfirmationTime)}
-				}
-				if name != "" {
-					a.toast = "已关注 " + name
-				} else {
-					a.toast = "已关注"
-				}
-			} else {
-				a.toast = "已取消关注"
-			}
-			// 关注's list has changed: fetched now, or as 关注 is next entered.
-			a.accountSync().follows.at = time.Time{}
-			a.refreshFollows()
+			a.followed(secUID, name, st, want, video, nav)
 		})
 	}()
+}
+
+// followed shows secUID's follow, st, as Douyin took it, and on a follow
+// from video's slot, still shown as nav left it, the follow's confirmation.
+func (a *app) followed(secUID, name string, st int, want bool, video *slot, nav time.Time) {
+	if a.followState == nil {
+		a.followState = map[string]int{}
+	}
+	a.followState[secUID] = st
+	step := -1
+	if want {
+		step = 1
+	}
+	if a.me.Following+step >= 0 {
+		a.me.Following += step
+	}
+	if want {
+		if video != nil && video.v.AuthorID == secUID && a.mode == modeDouyin && a.shownVideo() == video && a.lastNav == nav {
+			a.followConfirmation = followConfirmation{video, a.clockNow().Add(followConfirmationTime)}
+		}
+		if name != "" {
+			a.toast = "已关注 " + name
+		} else {
+			a.toast = "已关注"
+		}
+	} else {
+		a.toast = "已取消关注"
+	}
+	// 关注's list has changed: fetched now, or as 关注 is next entered.
+	a.accountSync().follows.at = time.Time{}
+	a.refreshFollows()
 }
 
 func (a *app) adjustProfileFollowers(secUID string, delta int) {
@@ -977,8 +1000,15 @@ func (a *app) write(s *slot, busy, on *bool, n *int, send func(string, bool) err
 			if err != nil {
 				*on, *n = !want, *n-step
 				a.toast = onOff(want, "", "取消") + what + "没成功：" + err.Error()
-				if errors.Is(err, dy.ErrNeedLogin) {
+				switch {
+				case errors.Is(err, dy.ErrNeedLogin):
 					a.recheckLogin(onOff(want, "", "取消") + what)
+				case a.verifyPassport(err, func([]byte) {
+					if *on != want {
+						*on, *n = want, *n+step
+					}
+					a.toast = "验证通过，已" + onOff(want, "", "取消") + what
+				}):
 				}
 			}
 		})
@@ -1031,8 +1061,15 @@ func (a *app) toggleCommentLike(sh *sheet, id string, reply bool) {
 				cm.Liked, cm.Likes = !want, cm.Likes-step
 			}
 			a.toast = onOff(want, "", "取消") + "赞评论没成功：" + err.Error()
-			if errors.Is(err, dy.ErrNeedLogin) {
+			switch {
+			case errors.Is(err, dy.ErrNeedLogin):
 				a.recheckLogin(onOff(want, "", "取消") + "赞评论")
+			case a.verifyPassport(err, func([]byte) {
+				if cm := sh.find(id); cm != nil && cm.Liked != want {
+					cm.Liked, cm.Likes = want, cm.Likes+step
+				}
+				a.toast = "验证通过，已" + onOff(want, "", "取消") + "赞评论"
+			}):
 			}
 		})
 	}()
@@ -1057,6 +1094,116 @@ func (a *app) applyLoginRecheck(what string, st loginCheck) {
 	a.signedIn = false
 	a.accountGen++
 	a.openLogin()
+}
+
+var (
+	passportWaitTimeout = 15 * time.Second
+	captchaPollInterval = 500 * time.Millisecond
+)
+
+// verifyPassport, for a write Douyin held for the account's identity
+// verification (dy.ErrVerifyPassport, #260), shows douyinHome over the
+// window and has it send the held write again: on that answer Douyin's SDK
+// brings its 短信 / 扫码 verification up over the page, and once the user is
+// through the write goes once more. landed runs with Douyin's answer when
+// it took the write; nothing else sends it again, so it lands at most once.
+// It tells whether err was such a write.
+func (a *app) verifyPassport(err error, landed func([]byte)) bool {
+	var pe *dy.PassportError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	if a.loginOpen { // the panel holds the page for something else: this write stays refused
+		return true
+	}
+	wasFull := a.web.v != nil && !a.web.signOnly
+	if err := a.web.open(douyinHome); err != nil {
+		a.toast = "验证页打不开：" + err.Error()
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	a.loginOpen, a.web.layout = true, true
+	a.login = login{verify: true, stop: cancel}
+	a.loginGen++
+	gen := a.loginGen
+	go func() {
+		defer cancel()
+		if wasFull { // past the old document, as verify waits
+			select {
+			case <-ctx.Done():
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		b, err := a.passPassport(ctx, pe)
+		if err == nil && a.c != nil {
+			_ = a.c.RefreshGuard()
+		}
+		a.post(func() {
+			if a.loginGen != gen { // closed already
+				return
+			}
+			a.loginOpen, a.web.layout, a.login = false, false, login{}
+			a.loginGen++
+			if err != nil {
+				a.web.destroy() // not its failed verification for the next try
+				a.toast = "身份验证没有完成：" + err.Error()
+				return
+			}
+			a.web.touch()
+			landed(b)
+		})
+	}()
+	return true
+}
+
+// passPassport sends pe's write from the laid-out page until Douyin takes
+// it: held again, it waits for Douyin's verification to come up over the
+// page and go, then sends it once more, three times at most.
+func (a *app) passPassport(ctx context.Context, pe *dy.PassportError) ([]byte, error) {
+	if _, err := a.web.Eval(ctx, `while (!(innerWidth > 0 && innerHeight > 0)) await new Promise(r => setTimeout(r, 100));
+while (document.readyState !== "complete") await new Promise(r => setTimeout(r, 100));
+return true;`); err != nil {
+		return nil, err
+	}
+	for round := 1; ; round++ {
+		b, err := pe.Resend(ctx)
+		if !errors.Is(err, dy.ErrVerifyPassport) || round == 3 {
+			return b, err
+		}
+		if !a.web.waitCaptcha(ctx, true, passportWaitTimeout) {
+			return nil, errors.New("抖音的身份验证没有出现，可在抖音 App 里完成验证后再试")
+		}
+		if !a.web.waitCaptcha(ctx, false, 0) {
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// waitCaptcha waits, up to within (none: as long as ctx), until the page
+// shows Douyin's verification, or with shown false until it no longer does.
+func (w *web) waitCaptcha(ctx context.Context, shown bool, within time.Duration) bool {
+	if within > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, within)
+		defer cancel()
+	}
+	for {
+		switch w.captchaState(ctx) {
+		case captchaShown, captchaHidden:
+			if shown {
+				return true
+			}
+		case captchaNone:
+			if !shown {
+				return true
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(captchaPollInterval):
+		}
+	}
 }
 
 // loadShareFriends asks again whom Douyin's share panel offers, as the
@@ -1279,6 +1426,13 @@ func (a *app) toggleLater(v dy.Video) {
 			if err != nil {
 				a.later[v.ID] = !on
 				a.toast = onOff(on, "加入", "移出") + "稍后再看没成功：" + err.Error()
+				a.verifyPassport(err, func([]byte) {
+					if a.later == nil {
+						a.later = map[string]bool{}
+					}
+					a.later[v.ID] = on
+					a.toast = onOff(on, "已加入稍后再看", "已移出稍后再看")
+				})
 				return
 			}
 			a.toast = onOff(on, "已加入稍后再看", "已移出稍后再看")
@@ -1312,6 +1466,7 @@ func (a *app) sendBullet(s *slot) {
 					s.danmaku = slices.Delete(s.danmaku, j, j+1)
 				}
 				a.toast = "弹幕没发出去：" + err.Error()
+				a.verifyPassport(err, func([]byte) { a.toast = "弹幕已发送" })
 				return
 			}
 			a.toast = "弹幕已发送"
