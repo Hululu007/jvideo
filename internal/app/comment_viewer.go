@@ -75,13 +75,14 @@ func (a *app) picViewerDialog(c *ui.Context) {
 	pic := v.pics[v.idx]
 	fullURL := pic.Full()
 	var bmp *ui.Bitmap
+	var player *ui.VideoPlayer // a GIF's or an animated WebP's frames, playing (#230)
 	if v.fullEdge > 0 && fullURL != "" {
 		bmp = v.img.getKeyed("@full:"+fullURL, fullURL, v.fullEdge)
 	} else {
-		bmp = v.img.getFull(fullURL)
+		bmp, player = v.img.getFull(fullURL)
 	}
 	if bmp == nil && pic.Thumb != "" {
-		bmp = v.img.getSized(pic.Thumb, commentPicEdge)
+		bmp, player = v.img.getMotion(pic.Thumb, pic.Thumb, commentPicEdge) // the list's, while the whole one loads
 	}
 
 	winW, winH := c.Size()
@@ -222,7 +223,11 @@ func (a *app) picViewerDialog(c *ui.Context) {
 					ui.Text(c, "图片载入中…").FontSize(13).TextColor(vid.muted)
 					return
 				}
-				ui.Image(c, bmp).Absolute().Size(drawW, drawH).Left((boxW-drawW)/2 + v.panX).Top((boxH-drawH)/2 + v.panY).PassThrough()
+				if player != nil {
+					ui.Video(c, player).Absolute().Size(drawW, drawH).Left((boxW-drawW)/2 + v.panX).Top((boxH-drawH)/2 + v.panY).PassThrough()
+				} else {
+					ui.Image(c, bmp).Absolute().Size(drawW, drawH).Left((boxW-drawW)/2 + v.panX).Top((boxH-drawH)/2 + v.panY).PassThrough()
+				}
 			})
 			_, _, dragged := canvas.DragEnded()
 			if canvas.Clicked() && !dragged && bmp != nil {

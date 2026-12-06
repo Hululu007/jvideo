@@ -3551,7 +3551,7 @@ func (a *app) commentBody(c *ui.Context, sh *sheet, cm dy.Comment, size float32)
 	}
 	for i, pic := range cm.Pics {
 		const edge = 120
-		bmp := a.img.getSized(pic.Thumb, commentPicEdge)
+		bmp, player := a.img.getMotion(pic.Thumb, pic.Thumb, commentPicEdge) // a GIF or an animated WebP plays (#230)
 		w, h := float32(edge), float32(edge)
 		if bmp != nil {
 			bw, bh := bmp.Size()
@@ -3560,7 +3560,10 @@ func (a *app) commentBody(c *ui.Context, sh *sheet, cm dy.Comment, size float32)
 		}
 		b := ui.ButtonBase(c.Key(fmt.Sprint("pic", i))).Size(w, h).Radius(8).Clip().Background(pal.hover).Margin(2, 0, 0, 0).FocusRing(false).Label("查看评论图片")
 		b.Children(func() {
-			if bmp != nil {
+			switch {
+			case player != nil:
+				ui.Video(c, player).Size(w, h)
+			case bmp != nil:
 				ui.Image(c, bmp).Size(w, h)
 			}
 		})

@@ -43,6 +43,15 @@ type picture struct {
 	drawn    int    // first frame (1-based) that returned bmp to the view
 	released bool   // ReleasePixels called after GPU upload
 	bytes    int
+	player   *ui.VideoPlayer // its frames, for a moving one asked for by getMotion; closed as it goes
+}
+
+// drop closes p's player, as p leaves the cache.
+func (p *picture) drop() {
+	if p.player != nil {
+		p.player.Close()
+		p.player = nil
+	}
 }
 
 const (
@@ -76,15 +85,32 @@ func (im *images) getSized(url string, maxEdge int) *ui.Bitmap {
 }
 
 // getFull returns the picture at url decoded up to commentFullEdge under a
-// distinct cache key so a lightbox never reuses a 256px comment thumbnail.
-func (im *images) getFull(url string) *ui.Bitmap {
-	if url == "" {
-		return nil
-	}
-	return im.getKeyed("@full:"+url, url, commentFullEdge)
+// distinct cache key so a lightbox never reuses a 256px comment thumbnail,
+// and the player of its frames if it moves (getMotion).
+func (im *images) getFull(url string) (*ui.Bitmap, *ui.VideoPlayer) {
+	return im.getMotion("@full:"+url, url, commentFullEdge)
 }
 
 func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
+	if p := im.picture(key, url, maxEdge, false); p != nil {
+		return p.bmp
+	}
+	return nil
+}
+
+// getMotion is getKeyed for a picture that may move, a comment's GIF or
+// animated WebP (#230): with its still, the player of its frames, which
+// ui.Video plays while it shows; nil for a still one.
+func (im *images) getMotion(key, url string, maxEdge int) (*ui.Bitmap, *ui.VideoPlayer) {
+	if p := im.picture("@motion:"+key, url, maxEdge, true); p != nil {
+		return p.bmp, p.player
+	}
+	return nil, nil
+}
+
+// picture is the picture kept by key, nil until it has loaded or failed;
+// asking starts the loading, with a player of its frames if motion.
+func (im *images) picture(key, url string, maxEdge int, motion bool) *picture {
 	if im == nil || url == "" {
 		return nil
 	}
@@ -101,7 +127,7 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 		im.touchSeq++
 		p = &picture{loading: true, used: im.frame, order: im.touchSeq}
 		im.m[key] = p
-		go im.load(url, p, maxEdge, im.gen)
+		go im.load(key, url, p, maxEdge, im.gen, motion)
 		return nil
 	}
 	im.touchSeq++
@@ -114,13 +140,13 @@ func (im *images) getKeyed(key, url string, maxEdge int) *ui.Bitmap {
 			return nil
 		}
 		p.loading = true
-		go im.load(url, p, maxEdge, im.gen)
+		go im.load(key, url, p, maxEdge, im.gen, motion)
 		return nil
 	}
 	if p.bmp != nil && p.drawn == 0 {
 		p.drawn = im.frame + 1
 	}
-	return p.bmp
+	return p
 }
 
 // failedAt reports whether the picture asked for by key failed to load.
@@ -132,12 +158,14 @@ func (im *images) failedAt(key string) bool {
 	return p != nil && p.failed
 }
 
-func (im *images) load(url string, p *picture, maxEdge, gen int) {
+func (im *images) load(key, url string, p *picture, maxEdge, gen int, motion bool) {
 	var bmp *ui.Bitmap
+	var player *ui.VideoPlayer
 	var encoded []byte
 	var err error
+	playing := 0 // the bytes the player holds
 	cacheDir := im.cacheDir
-	if cached := readCoverCache(cacheDir, url, maxEdge); len(cached) > 0 {
+	if cached := readCoverCache(cacheDir, url, maxEdge); len(cached) > 0 && !motion {
 		if b, derr := ui.DecodeBitmap(cached); derr == nil {
 			bmp = b
 		}
@@ -148,24 +176,35 @@ func (im *images) load(url string, p *picture, maxEdge, gen int) {
 		if err == nil {
 			im.decoding <- struct{}{}
 			bmp, encoded, err = decodePictureEdgeBytes(raw, maxEdge)
+			if motion && err == nil {
+				if d, n := motionDecoder(raw); d != nil {
+					if player, _ = ui.NewVideoPlayer(d); player != nil {
+						player.SetLoop(true)
+						playing = n
+					}
+				}
+			}
 			<-im.decoding
 		}
 	}
 	<-im.slots
 	im.post(func() {
-		if gen != im.gen {
+		if gen != im.gen || im.m[key] != p {
+			if player != nil {
+				player.Close()
+			}
 			if bmp != nil {
 				bmp.ReleasePixels()
 			}
 			return
 		}
-		p.loading, p.bmp, p.failed = false, bmp, err != nil
+		p.loading, p.bmp, p.player, p.failed = false, bmp, player, err != nil
 		if err != nil && im.failed != nil {
 			im.failed(err)
 		}
 		if bmp != nil {
 			w, h := bmp.Size()
-			p.bytes = w * h * 4
+			p.bytes = w*h*4 + playing
 			im.bytes += p.bytes
 		}
 	})
@@ -219,6 +258,7 @@ func (im *images) sweep() {
 				break
 			}
 			im.bytes -= e.p.bytes
+			e.p.drop()
 			delete(im.m, e.key)
 		}
 	}
@@ -233,6 +273,7 @@ func (im *images) clear() {
 	}
 	im.gen++
 	for _, p := range im.m {
+		p.drop()
 		if p.bmp != nil && !p.released {
 			p.bmp.ReleasePixels()
 		}
@@ -314,12 +355,12 @@ func decodePictureEdgeBytes(data []byte, maxEdge int) (*ui.Bitmap, []byte, error
 // webPPreview rewrites the first frame of an animated WebP as a still WebP.
 // The shared image cache keeps a single preview, as it does for a GIF.
 func webPPreview(data []byte) []byte {
-	const headerSize, frameHeaderSize = 30, 16
-	if len(data) < headerSize || string(data[:4]) != "RIFF" || string(data[8:16]) != "WEBPVP8X" ||
+	const frameHeaderSize = 16
+	if len(data) < webPHeader || string(data[:4]) != "RIFF" || string(data[8:16]) != "WEBPVP8X" ||
 		binary.LittleEndian.Uint32(data[16:20]) != 10 || data[20]&0x02 == 0 {
 		return data
 	}
-	for chunks := data[headerSize:]; len(chunks) >= 8; {
+	for chunks := data[webPHeader:]; len(chunks) >= 8; {
 		size := uint64(binary.LittleEndian.Uint32(chunks[4:8]))
 		padded := size + size%2
 		if padded > uint64(len(chunks)-8) {
@@ -327,17 +368,9 @@ func webPPreview(data []byte) []byte {
 		}
 		if string(chunks[:4]) == "ANMF" && size >= frameHeaderSize+8 {
 			frame := chunks[8 : 8+size]
-			imageData := frame[frameHeaderSize:]
-			still := make([]byte, headerSize, headerSize+len(imageData))
-			copy(still, data[:headerSize])
-			still[20] = 0
-			if string(imageData[:4]) == "ALPH" {
-				still[20] = 0x10
-			}
-			copy(still[24:30], frame[6:12]) // the frame's dimensions, without its canvas offset
-			still = append(still, imageData...)
-			binary.LittleEndian.PutUint32(still[4:8], uint32(len(still)-8))
-			return still
+			var dims [6]byte // the frame's dimensions, without its canvas offset
+			copy(dims[:], frame[6:12])
+			return webPStill(nil, data, dims, frame[frameHeaderSize:])
 		}
 		chunks = chunks[8+padded:]
 	}
