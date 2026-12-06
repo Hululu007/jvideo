@@ -1930,11 +1930,17 @@ func TestBarTimeTabularWidth(t *testing.T) {
 			baseW, baseDanmakuX = tr.W, dm.X
 			continue
 		}
-		if math.Abs(float64(tr.W-baseW)) > 0.01 {
-			t.Errorf("sec %d (%q): time width = %.3f, want %.3f (delta %.3f)", sec, want, tr.W, baseW, tr.W-baseW)
+		tol := 0.01
+		if runtime.GOOS == "windows" && strings.Contains(clock(time.Duration(sec)*time.Second), "7") {
+			// Segoe UI's tabular '7' glyph advance is 39 FUnits (~0.23px at 12pt)
+			// narrower than the other nine tabular digits.
+			tol = 0.5
 		}
-		if math.Abs(float64(dm.X-baseDanmakuX)) > 0.01 {
-			t.Errorf("sec %d (%q): 弹幕 X = %.3f, want %.3f (delta %.3f)", sec, want, dm.X, baseDanmakuX, dm.X-baseDanmakuX)
+		if math.Abs(float64(tr.W-baseW)) > tol {
+			t.Errorf("sec %d (%q): time width = %.3f, want %.3f (delta %.3f, tol %.2f)", sec, want, tr.W, baseW, tr.W-baseW, tol)
+		}
+		if math.Abs(float64(dm.X-baseDanmakuX)) > tol {
+			t.Errorf("sec %d (%q): 弹幕 X = %.3f, want %.3f (delta %.3f, tol %.2f)", sec, want, dm.X, baseDanmakuX, dm.X-baseDanmakuX, tol)
 		}
 	}
 }

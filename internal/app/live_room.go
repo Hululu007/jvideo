@@ -243,7 +243,7 @@ func (a *app) liveLotteryBadge(c *ui.Context, lottery dy.LiveLottery) {
 	c.After(min(time.Second, left))
 	ui.Column(c.Key("live-lottery")).Absolute().Top(44).Right(16).MaxWidth(200).Padding(6, 10).Gap(3).
 		Radius(8).Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-		ui.Text(c, "福袋 · "+clock(left.Round(time.Second))).FontSize(12).FontWeight(700).FontFeatures("tnum", "kern=0").TextColor(white)
+		ui.Text(c, "福袋 · "+clock(left.Round(time.Second))).FontSize(12).FontWeight(700).FontFeatures("tnum").TextColor(white)
 		if lottery.Prize != "" {
 			ui.Text(c, lottery.Prize).FontSize(11).TextColor(white).SingleLine()
 		}

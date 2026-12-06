@@ -2085,7 +2085,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			if compactTime {
 				timeLabel = biliClock(shown)
 			}
-			ui.Text(c, timeLabel).FontSize(12).FontWeight(500).FontFeatures("tnum", "kern=0").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
+			ui.Text(c, timeLabel).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
 
 			if show[biliBarDanmaku] && chip(c.Key("bili-dm"), "弹", !a.dmOff).Label(onOff(a.dmOff, "开启弹幕", "关闭弹幕")).Clicked() {
 				a.dmOff = !a.dmOff
@@ -2248,7 +2248,7 @@ func (a *app) biliProgress(c *ui.Context, bp *biliPlayer, at, dur time.Duration)
 			x := max(0, min(w-tipW, w*pointer-tipW/2))
 			ui.Box(c.Key("bili-tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(24).PaddingX(8).Radius(6).Center().
 				Background(ui.RGBA(0, 0, 0, 0.78)).PassThrough().Children(func() {
-				ui.Text(c, tipText).FontSize(11.5).FontWeight(600).FontFeatures("tnum", "kern=0").TextColor(white).SingleLine()
+				ui.Text(c, tipText).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white).SingleLine()
 			})
 		})
 	}
