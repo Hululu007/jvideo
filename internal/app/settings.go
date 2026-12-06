@@ -25,6 +25,7 @@ import (
 // the login's cookies, and are saved as soon as one changes.
 type settings struct {
 	AutoNext       bool     `json:"autoNext"`
+	FollowLatest   bool     `json:"followLatest,omitempty"` // 关注 sorted 最新, the newest videos first (#227)
 	SkipLive       bool     `json:"skipLive,omitempty"`
 	SkipAds        bool     `json:"skipAds,omitempty"`     // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
 	AutoHideHUD    bool     `json:"autoHideHUD,omitempty"` // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
@@ -120,6 +121,7 @@ func (s settings) equal(other settings) bool {
 		return va == vb
 	}
 	return s.AutoNext == other.AutoNext &&
+		s.FollowLatest == other.FollowLatest &&
 		s.SkipLive == other.SkipLive &&
 		s.SkipAds == other.SkipAds &&
 		s.AutoHideHUD == other.AutoHideHUD &&
@@ -213,6 +215,10 @@ func (a *app) loadSettings(file string) {
 		autoCheckUpdate = *s.AutoCheckUpdate
 	}
 	a.autoNext, a.autoHideHUD, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
+	a.followLatest = s.FollowLatest
+	if a.follow != nil && a.follow.restart != nil && len(a.follow.list) == 0 && !a.follow.fetching {
+		a.follow.next = a.follow.restart()
+	}
 	a.upd.lastSeenVersion = strings.TrimSpace(s.LastSeenVersion)
 	a.setSkipLive(s.SkipLive)
 	a.setSkipAds(s.SkipAds)
@@ -317,6 +323,7 @@ func (a *app) current() settings {
 	}
 	return settings{
 		AutoNext:         a.autoNext,
+		FollowLatest:     a.followLatest,
 		SkipLive:         a.skipLive,
 		SkipAds:          a.skipAds,
 		AutoHideHUD:      a.autoHideHUD,

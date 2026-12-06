@@ -1172,3 +1172,35 @@ func TestFollowers(t *testing.T) {
 		t.Fatalf("cursors = %v", cursors)
 	}
 }
+
+// #227: NewestFirst gives what comes out of order within its hold newest
+// first, page by page, and all of it, each once.
+func TestNewestFirst(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	v := func(n int) Video { return Video{ID: fmt.Sprint(n), Created: day.AddDate(0, 0, n)} }
+	pages := [][]Video{{v(9), v(7), v(8)}, {v(5), v(6), v(4)}, {v(2), v(3)}, {v(1)}}
+	next := NewestFirst(func() ([]Video, error) {
+		if len(pages) == 0 {
+			return nil, nil
+		}
+		vs := pages[0]
+		pages = pages[1:]
+		return vs, nil
+	}, 3)
+	var got []string
+	for {
+		vs, err := next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(vs) == 0 {
+			break
+		}
+		for _, x := range vs {
+			got = append(got, x.ID)
+		}
+	}
+	if s := fmt.Sprint(got); s != "[9 8 7 6 5 4 3 2 1]" {
+		t.Fatalf("gave %s", s)
+	}
+}

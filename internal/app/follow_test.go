@@ -445,3 +445,94 @@ func TestSelfProfileHasNoFollowButton(t *testing.T) {
 		t.Fatal("unexpected follow state for self")
 	}
 }
+
+// #227: 关注's 排序 at the top, set to 最新, loads it anew with the newest
+// videos first, not in Douyin's order; the choice is kept, and 综合 puts
+// Douyin's order back.
+func TestFollowSortedLatest(t *testing.T) {
+	day := time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)
+	v := func(n int) dy.Video {
+		return dy.Video{ID: fmt.Sprint("v", n), Desc: fmt.Sprint("第", n, "天"), Author: "作者", Created: day.AddDate(0, 0, n)}
+	}
+	feed := func() dy.Pager[dy.Video] {
+		pages := [][]dy.Video{{v(3), v(1)}, {v(5), v(2)}, {v(4)}}
+		return func() ([]dy.Video, error) {
+			if len(pages) == 0 {
+				return nil, nil
+			}
+			vs := pages[0]
+			pages = pages[1:]
+			return vs, nil
+		}
+	}
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16), settingsFile: t.TempDir() + "/settings.json"})
+	a.follow = a.followPage(feed)
+	a.pages = []*page{a.follow}
+	tt := newTester(a)
+	loaded := func() []string {
+		t.Helper()
+		for !a.follow.done {
+			tt.Frame()
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(2 * time.Second):
+				t.Fatalf("关注 did not load: %d videos", len(a.follow.list))
+			}
+		}
+		var ids []string
+		for _, s := range a.follow.list {
+			ids = append(ids, s.v.ID)
+		}
+		return ids
+	}
+	if got := fmt.Sprint(loaded()); got != "[v3 v1 v5 v2 v4]" {
+		t.Fatalf("综合 shows %s, want Douyin's order", got)
+	}
+	for _, label := range []string{"关注排序", "最新发布"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v; %q", label, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if got := fmt.Sprint(loaded()); got != "[v5 v4 v3 v2 v1]" {
+		t.Fatalf("最新 shows %s, want the newest first", got)
+	}
+	a.saveSettings()
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if !next.followLatest {
+		t.Fatal("关注 sorted 最新 not kept")
+	}
+	// Reloaded settings also apply when followPage is constructed after loadSettings (as in Run -> attachDouyinClient).
+	next.follow = next.followPage(feed)
+	next.posted = make(chan func(), 16)
+	next.pages = []*page{next.follow}
+	ttNext := newTester(next)
+	for !next.follow.done {
+		ttNext.Frame()
+		select {
+		case fn := <-next.posted:
+			fn()
+		case <-time.After(2 * time.Second):
+			t.Fatalf("reloaded 关注 did not load: %d videos", len(next.follow.list))
+		}
+	}
+	var reloadedIDs []string
+	for _, s := range next.follow.list {
+		reloadedIDs = append(reloadedIDs, s.v.ID)
+	}
+	if got := fmt.Sprint(reloadedIDs); got != "[v5 v4 v3 v2 v1]" {
+		t.Fatalf("reloaded 最新 shows %s, want newest first", got)
+	}
+
+	for _, label := range []string{"关注排序", "综合排序"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v", label, err)
+		}
+		tt.Frame()
+	}
+	if got := fmt.Sprint(loaded()); got != "[v3 v1 v5 v2 v4]" {
+		t.Fatalf("back to 综合: %s", got)
+	}
+}

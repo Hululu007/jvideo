@@ -759,6 +759,12 @@ func (a *app) topBar(c *ui.Context, p *page) {
 						a.refresh(p)
 					}
 				}
+				if p == a.follow { // 综合排序 as Douyin orders it, or 最新发布 first (#227)
+					order := onOff(a.followLatest, "最新发布", "综合排序")
+					if ui.Select(c.Key("follow-order"), &order, []string{"综合排序", "最新发布"}).Width(112).Label("关注排序").Changed() {
+						a.setFollowLatest(order == "最新发布")
+					}
+				}
 			}
 		})
 		left, fieldW := a.searchField(c)

@@ -2367,6 +2367,35 @@ func (c *Client) FollowFeed() Pager[Video] {
 		"level=1&count=20&pull_type=0&aweme_ids=&room_ids=&webcast_sdk_version=170400&webcast_version_code=170400")
 }
 
+// NewestFirst pages through next's videos the newest first, as 关注 sorted
+// by when each came out (#227): Douyin gives its follow feed in an order of
+// its own, so it reads ahead till it holds hold videos past those it gives,
+// and gives the newest. What it gave stays given, so a list only grows; a
+// video that comes more than hold behind its place goes at the top of the
+// page it comes in.
+func NewestFirst(next Pager[Video], hold int) Pager[Video] {
+	var held []Video
+	done := false
+	return func() ([]Video, error) {
+		for !done && len(held) <= hold {
+			vs, err := next()
+			if err != nil {
+				return nil, err
+			}
+			done = len(vs) == 0
+			held = append(held, vs...)
+		}
+		slices.SortStableFunc(held, func(x, y Video) int { return y.Created.Compare(x.Created) })
+		n := len(held)
+		if !done {
+			n -= hold
+		}
+		out := slices.Clone(held[:n])
+		held = slices.Delete(held, 0, n)
+		return out, nil
+	}
+}
+
 // FriendFeed pages through the videos of the user's friends, those who
 // follow back, as 朋友 shows them.
 // shortcut: its entries are read as 关注's are (data[].aweme); the account it was mapped on had no friends' videos to show the shape.
