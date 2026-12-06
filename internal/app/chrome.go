@@ -539,13 +539,20 @@ func (a *app) topRight(c *ui.Context) {
 type dockLook struct {
 	stacked    bool
 	labelAlpha float32
+	rowH       float32
 }
 
 // dockFrame starts a mode's left dock of rows entries and divs dividers,
 // centred down a window winH high, and tells its entries how to look.
 func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int) (ui.Element, dockLook) {
-	look := dockLook{stacked: a.dockLabels}
-	estH := 16 + float32(rows)*(onOff(look.stacked, dockStackedH, dockRowH)+5) + float32(divs)*9
+	rowH := onOff(a.dockLabels, dockStackedH, dockRowH)
+	estH := 16 + float32(rows)*(rowH+5) + float32(divs)*9
+	if maxH := winH - 76; winH > 0 && rows > 0 && estH > maxH {
+		fit := (maxH - 16 - float32(divs)*9)/float32(rows) - 5
+		rowH = max(38, min(rowH, fit))
+		estH = 16 + float32(rows)*(rowH+5) + float32(divs)*9
+	}
+	look := dockLook{stacked: a.dockLabels, rowH: rowH}
 	dock := ui.Column(c.Key(key)).Absolute().Left(dockLeft).Top(max(66, (winH-estH)/2)).
 		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
 		Background(pal.dockTint).Border(1, pal.dockBorder).
@@ -563,10 +570,14 @@ func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int)
 // unread badge, and an optional notification dot on the icon.
 func dockActionRow(c *ui.Context, key string, icon *ui.SVG, text, accessLabel string, on bool, activeText ui.Color, look dockLook, badge int, dot string) bool {
 	b := ui.ButtonBase(c.Key(key)).Radius(14).AlignItems(ui.Center).FocusRing(false).Label(accessLabel)
+	rowH := look.rowH
+	if rowH <= 0 {
+		rowH = onOff(look.stacked, dockStackedH, dockRowH)
+	}
 	if look.stacked {
-		b.Column().Height(dockStackedH).Gap(3).Justify(ui.Center)
+		b.Column().Height(rowH).Gap(3).Justify(ui.Center)
 	} else {
-		b.Row().Height(dockRowH).PaddingX(11).Gap(10).Justify(ui.Start)
+		b.Row().Height(rowH).PaddingX(11).Gap(10).Justify(ui.Start)
 	}
 	bg, color := ui.Transparent, pal.muted
 	switch {
@@ -646,11 +657,14 @@ func (a *app) dock(c *ui.Context, h float32) {
 	}
 
 	root := a.pages[0]
-	// 历史 + content roots + 私信 & 通知, with 2 dividers.
-	dock, look := a.dockFrame(c, "dock", h, len(items)+3, 2)
+	// 历史 + 下载列表 + content roots + 私信 & 通知, with 2 dividers.
+	dock, look := a.dockFrame(c, "dock", h, len(items)+4, 2)
 	dock.Children(func() {
 		if dockRow(c, "dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, look, "") {
 			a.openHubHistory()
+		}
+		if dockActionRow(c, "dock:downloads", iconDownload, "下载列表", "下载列表", a.dl.open, pal.strong, look, a.activeDownloadCount(), "") {
+			a.dl.open = !a.dl.open
 		}
 		ui.Box(c.Key("div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {

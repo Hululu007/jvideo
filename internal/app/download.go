@@ -54,6 +54,7 @@ type downloadConfirm struct {
 type downloadTask struct {
 	id           int
 	slot         *slot
+	job          *dyDownloadJob
 	kind         downloadKind
 	title        string
 	dir          string
@@ -203,7 +204,10 @@ func (a *app) activeDownloadFor(s *slot) *downloadTask {
 	}
 	for i := len(a.downloads) - 1; i >= 0; i-- {
 		t := a.downloads[i]
-		if t.slot == s && t.state == dlRunning {
+		if t.state != dlRunning {
+			continue
+		}
+		if t.slot == s || (t.job != nil && s.v.ID != "" && t.job.ID == s.v.ID) {
 			return t
 		}
 	}
@@ -221,12 +225,20 @@ func (a *app) requestDownload(s *slot, kind downloadKind) {
 	photoIdx := 0
 	switch kind {
 	case downloadVideo:
+		if a.hasActiveDownload(s.v.ID) {
+			a.toast = "已在下载列表中"
+			return
+		}
 		if s.v.IsAlbum() {
 			kind = downloadAlbumAll
 		} else if a.c == nil {
 			return
 		}
 	case downloadAlbumAll:
+		if a.hasActiveDownload(s.v.ID) {
+			a.toast = "已在下载列表中"
+			return
+		}
 		if !s.v.IsAlbum() {
 			return
 		}
@@ -292,90 +304,27 @@ func (a *app) startDownload(s *slot, kind downloadKind, dir string, photoIdx int
 
 	switch kind {
 	case downloadVideo:
-		if s.v.IsAlbum() {
-			a.startDownload(s, downloadAlbumAll, dir, 0)
-			return
-		}
-		if a.c == nil {
-			return
-		}
-		u := videoQuality(s.v, a.quality).URL
-		name := fileName("抖音", s.v)
-		dst := filepath.Join(dir, name)
-		ctx, cancel := context.WithCancel(context.Background())
-		task := a.registerDownload(&downloadTask{
-			slot:       s,
-			kind:       downloadVideo,
-			title:      name,
-			dir:        dir,
-			dirLabel:   dirLabel,
-			destPath:   dst,
-			revealFile: true,
-			startedAt:  a.downloadNow(),
-			total:      -1,
-			state:      dlRunning,
-			cancel:     cancel,
-		})
-		s.saved = "保存中…"
-		download := a.c.DownloadWithProgress
-		go func() {
-			err := download(ctx, u, dst, func(p dy.DownloadProgress) {
-				task.atomicDownloaded.Store(p.Downloaded)
-				task.atomicTotal.Store(p.Total)
-				if task.progressPending.CompareAndSwap(false, true) {
-					a.post(func() {
-						task.progressPending.Store(false)
-						if task.state != dlRunning {
-							return
-						}
-						task.updateBytes(a.downloadNow(), task.atomicDownloaded.Load(), task.atomicTotal.Load())
-					})
-				}
-			})
-			a.post(func() {
-				wasCanceled := errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled
-				cancel()
-				if wasCanceled {
-					task.state = dlCanceled
-					s.saved = ""
-					a.removeDownloadTask(task)
-					a.toast = "已取消下载"
-					return
-				}
-				if err != nil {
-					task.state = dlFailed
-					task.errText = err.Error()
-					s.saved = "下载失败：" + err.Error()
-					a.toast = s.saved
-					return
-				}
-				if dl := task.atomicDownloaded.Load(); dl > task.downloaded {
-					task.downloaded = dl
-				}
-				if tot := task.atomicTotal.Load(); tot > 0 {
-					task.total = tot
-				} else if task.downloaded > 0 {
-					task.total = task.downloaded
-				}
-				task.state = dlDone
-				s.saved = "已存到 " + dirLabel + "/" + filepath.Base(dst)
-				a.toast = s.saved
-			})
-		}()
+		a.startPostDownload(s, dir)
+		return
 
-	case downloadAlbumAll, downloadAlbumCurrent:
+	case downloadAlbumAll:
+		if !s.v.IsAlbum() {
+			return
+		}
+		a.startPostDownload(s, dir)
+		return
+
+	case downloadAlbumCurrent:
 		if !s.v.IsAlbum() {
 			return
 		}
 		ps := s.photos()
-		n, from := len(ps), 0
-		if kind == downloadAlbumCurrent {
-			if photoIdx < 0 || photoIdx >= n {
-				_, photoIdx = s.photoAt()
-			}
-			from = photoIdx
-			ps = ps[from : from+1]
+		n := len(ps)
+		if photoIdx < 0 || photoIdx >= n {
+			_, photoIdx = s.photoAt()
 		}
+		from := photoIdx
+		ps = ps[from : from+1]
 		albumFolder := albumDir("抖音", s.v)
 		albumPath := filepath.Join(dir, albumFolder)
 		ctx, cancel := context.WithCancel(context.Background())
@@ -396,51 +345,13 @@ func (a *app) startDownload(s *slot, kind downloadKind, dir string, photoIdx int
 		savePhoto := a.saveImageToTemp
 		s.saved = "保存中…"
 		go func() {
-			err := os.MkdirAll(albumPath, 0o755)
-			saved := 0
-			for i, ph := range ps {
-				if err != nil {
-					break
-				}
-				if ctx.Err() != nil {
-					err = ctx.Err()
-					break
-				}
-				var tmpPath string
-				var head []byte
-				var used string
-				for _, candidate := range []string{photoSource(ph), ph.FallbackURL, ph.URL} {
-					if candidate == "" || candidate == used {
-						continue
+			saved, err := saveAlbumPhotos(ctx, savePhoto, albumPath, ps, n, from, func(doneCount int) {
+				a.post(func() {
+					if task.state == dlRunning {
+						task.itemsDone = doneCount
 					}
-					used = candidate
-					if tmpPath, head, err = savePhoto(ctx, candidate, albumPath); err == nil {
-						break
-					}
-					if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, dy.ErrImageTooLarge) || ctx.Err() != nil {
-						break
-					}
-				}
-				if err == nil && ctx.Err() != nil {
-					_ = os.Remove(tmpPath)
-					err = ctx.Err()
-				}
-				if err == nil {
-					dst := filepath.Join(albumPath, photoName(n, from+i, guessImageExt(used, head)))
-					if err = os.Rename(tmpPath, dst); err != nil {
-						_ = os.Remove(tmpPath)
-					}
-				}
-				if err == nil {
-					saved++
-					doneCount := saved
-					a.post(func() {
-						if task.state == dlRunning {
-							task.itemsDone = doneCount
-						}
-					})
-				}
-			}
+				})
+			})
 			a.post(func() {
 				wasCanceled := errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled
 				cancel()
@@ -550,9 +461,9 @@ func (a *app) startDownload(s *slot, kind downloadKind, dir string, photoIdx int
 func (a *app) registerDownload(t *downloadTask) *downloadTask {
 	a.nextDownloadID++
 	t.id = a.nextDownloadID
-	// Drop any old finished/failed card for the same slot so re-downloading stays tidy.
+	// Drop any old finished/failed card for the same slot or job so re-downloading stays tidy.
 	a.downloads = slices.DeleteFunc(a.downloads, func(existing *downloadTask) bool {
-		return existing.slot == t.slot && existing.state != dlRunning
+		return existing.state != dlRunning && ((t.slot != nil && existing.slot == t.slot) || (t.job != nil && existing.job == t.job))
 	})
 	a.downloads = append(a.downloads, t)
 	return t
@@ -1022,17 +933,24 @@ func (a *app) downloadProgressOverlay(c *ui.Context) {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, iconWarning).Size(14, 14).TextColor(pal.accent)
 						ui.Text(c, "下载失败").FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
-						if t.slot != nil {
+						if t.job != nil || t.slot != nil {
 							retryBtn := ui.ButtonBase(c.Key(fmt.Sprintf("dl-retry-%d", t.id))).Height(22).PaddingX(8).
 								Radius(6).Center().FocusRing(false).Label("重试下载")
 							retryBtn.Background(onOff(retryBtn.Hovered(), pal.press, pal.hover)).Children(func() {
 								ui.Text(c, "重试").FontSize(11.5).TextColor(pal.text).SingleLine()
 							})
 							if retryBtn.Clicked() {
-								slot, kind, dir, idx := t.slot, t.kind, t.dir, t.photoIdx
+								job, slot, kind, dir, idx := t.job, t.slot, t.kind, t.dir, t.photoIdx
 								a.removeDownloadTask(t)
-								slot.saved = ""
-								a.startDownload(slot, kind, dir, idx)
+								if slot != nil {
+									slot.saved = ""
+								}
+								if job != nil {
+									job.s = slot
+									a.runDownload(job)
+								} else if slot != nil {
+									a.startDownload(slot, kind, dir, idx)
+								}
 							}
 						}
 						if iconButton(c.Key(fmt.Sprintf("dl-close-%d", t.id)), iconClose, 13, pal.muted, "关闭下载提示").Clicked() {

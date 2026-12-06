@@ -111,7 +111,7 @@ func (a *app) view(c *ui.Context) {
 	case modeNetease:
 		a.mainVideo.off = true
 	default:
-		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.modalOpen() || a.closePromptOpen || a.loginOpen && a.login.verify && a.web.v != nil
+		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.modalOpen() || a.closePromptOpen || a.dl.open || a.dlConfirm != nil || a.loginOpen && a.login.verify && a.web.v != nil
 	}
 	a.syncClip() // as the slideshow moved on, or the mode changed
 	a.syncAwake()
@@ -141,7 +141,7 @@ func (a *app) view(c *ui.Context) {
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
 	neteaseSearchFocused := a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open
+	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open || a.dlConfirm != nil || (a.dl.open && a.isShortVideo())
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput
 	if a.isShortVideo() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.step(1) })
@@ -289,6 +289,7 @@ func (a *app) view(c *ui.Context) {
 	if a.isShortVideo() {
 		a.commentGroupDialog(c)
 		a.relationsDialog(c)
+		a.downloadsDialog(c)
 		if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
 			a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
 		}
@@ -2967,6 +2968,9 @@ func (a *app) saveButton(c *ui.Context, s *slot) {
 	ic, color := iconDownload, white
 	label := onOff(s.v.IsAlbum(), "保存全部图片", "下载")
 	tip := a.downloadMenuLabel(s.v.IsAlbum())
+	if k := a.bound(actDownload).name; k != "" && k != "未设置" {
+		tip += " (" + k + ")"
+	}
 	switch {
 	case s.saved == "保存中…":
 		label, tip = "保存中…", "保存中…"

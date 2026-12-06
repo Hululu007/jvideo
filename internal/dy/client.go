@@ -2766,6 +2766,16 @@ func (c *Client) Download(u, dst string) error {
 	return c.DownloadWithProgress(context.Background(), u, dst, nil)
 }
 
+// DownloadContext is Download, stopped and its .part removed once ctx is done,
+// reporting byte progress via progress when non-nil.
+func (c *Client) DownloadContext(ctx context.Context, u, dst string, progress func(done, total int64)) error {
+	var onProgress func(DownloadProgress)
+	if progress != nil {
+		onProgress = func(p DownloadProgress) { progress(p.Downloaded, p.Total) }
+	}
+	return c.DownloadWithProgress(ctx, u, dst, onProgress)
+}
+
 func (c *Client) downloadIdle() time.Duration {
 	if c != nil && c.downloadIdleTimeout > 0 {
 		return c.downloadIdleTimeout

@@ -598,6 +598,7 @@ type app struct {
 	downloadConfirmOff bool   // false (default): ask for confirmation before starting a download
 	pickingDownloadDir bool
 	dlConfirm          *downloadConfirm // confirmation modal before starting a Douyin download
+	dl                 dyDownloads      // 抖音 下载列表 (dy_download.go)
 	downloads          []*downloadTask  // active and recently finished Douyin download tasks
 	nextDownloadID     int
 	pickDownloadDirFn  func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
@@ -2429,6 +2430,14 @@ func (a *app) escape() {
 		a.relations.open = false
 		return
 	}
+	if a.dlConfirm != nil {
+		a.dlConfirm = nil
+		return
+	}
+	if a.dl.open {
+		a.dl.open = false
+		return
+	}
 	if a.sheet != nil && a.sheet.draft.emojiOpen {
 		a.sheet.draft.emojiOpen = false
 		return
@@ -3153,13 +3162,6 @@ func (a *app) prepare(s *slot) {
 			a.fill()
 		})
 	}()
-}
-
-// save downloads the video at the chosen quality to the configured download
-// directory, through the platform's own client: streaming does not retain a
-// full file.
-func (a *app) save(s *slot) {
-	a.startDownload(s, downloadVideo, "", 0)
 }
 
 // fileName is a video's name in Downloads: its platform, author and id,
@@ -4055,6 +4057,7 @@ func Run() error {
 	a.openLivePhoto = a.openLiveClip
 	a.web.a = a
 	a.loadSettings(settingsFile())
+	a.loadDyDownloads()
 	a.settingsDebounce = settingsSaveDebounce
 	if a.mode == modeDouyin {
 		if err := a.ensureDouyin(); err != nil {
@@ -4162,6 +4165,7 @@ func Run() error {
 			a.hgClose()
 			a.biliClose()
 			a.neteaseClose()
+			a.cancelAllDownloads()
 			a.keepWatched()
 			if a.hub != nil {
 				_ = a.hub.Flush()
