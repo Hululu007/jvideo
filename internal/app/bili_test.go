@@ -2623,3 +2623,73 @@ func TestBiliLogsStreamAddressThatFailed(t *testing.T) {
 		t.Fatalf("canceled open should not be logged:\n%s", logged.String()[len(beforeCancel):])
 	}
 }
+
+// A failed hot search waits for a root re-click instead of restarting every
+// frame.
+func TestBiliHotSearchFailureWaitsForRetry(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	fail := true
+	svc := &stubBiliService{
+		hotSearchFn: func(context.Context) ([]bili.HotWord, error) {
+			mu.Lock()
+			calls++
+			shouldFail := fail
+			mu.Unlock()
+			if shouldFail {
+				return nil, errors.New("network down")
+			}
+			return []bili.HotWord{{Keyword: "热搜恢复", ShowName: "热搜恢复"}}, nil
+		},
+	}
+	hotCalls := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	a.switchMode(modeBili)
+	pump := func() {
+		for range 20 {
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(10 * time.Millisecond):
+			}
+			tt.Frame()
+		}
+	}
+
+	pump()
+	if got := hotCalls(); got != 1 {
+		t.Fatalf("hot search calls after a failure = %d, want 1", got)
+	}
+	if !a.bili.hotFailed || a.bili.hotLoaded {
+		t.Fatalf("hot state after failure = (failed=%v, loaded=%v), want (true, false)", a.bili.hotFailed, a.bili.hotLoaded)
+	}
+
+	a.biliSelectRoot(a.bili.root)
+	pump()
+	if got := hotCalls(); got != 2 {
+		t.Fatalf("hot search calls after a root re-click = %d, want 2", got)
+	}
+
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	a.biliSelectRoot(a.bili.root)
+	pump()
+	if got := hotCalls(); got != 3 {
+		t.Fatalf("hot search calls after recovery retry = %d, want 3", got)
+	}
+	if a.bili.hotFailed || !a.bili.hotLoaded || len(a.bili.hot) != 1 {
+		t.Fatalf("hot state after recovery = (failed=%v, loaded=%v, len=%d), want (false, true, 1)", a.bili.hotFailed, a.bili.hotLoaded, len(a.bili.hot))
+	}
+
+	// Once loaded, subsequent frames and root re-clicks do not re-fetch hot search.
+	a.biliSelectRoot(a.bili.root)
+	pump()
+	if got := hotCalls(); got != 3 {
+		t.Fatalf("hot search calls after already loaded = %d, want 3", got)
+	}
+}
