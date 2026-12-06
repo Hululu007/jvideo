@@ -817,7 +817,7 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 				a.reverseNext = !a.reverseNext
 			}
 			if fits(75) && toggleChip(c.Key("clear"), "清屏", a.clear).Clicked() {
-				a.clear = !a.clear
+				a.setClear(!a.clear)
 			}
 			if fits(39) && iconButton(c.Key("photo-full"), iconZoomIn, 17, white, "查看原图").Clicked() {
 				a.openPhotoViewer(s)

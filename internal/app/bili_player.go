@@ -1827,7 +1827,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		overOverlay := over && !a.clear && bp.hud.overlayHovered
 		pinned := bp.paused || bp.dragging || bp.loading || bp.errMsg != "" || a.pipOn ||
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay
-		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned)
+		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned, a.clear)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -2120,7 +2120,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			ui.Box(c).Grow(1)
 
 			if show[biliBarClear] && toggleChip(c.Key("bili-clear"), "清屏", a.clear).Clicked() {
-				a.clear = !a.clear
+				a.setClear(!a.clear)
 			}
 			if show[biliBarSubtitle] {
 				a.biliSubtitleMenu(c, bp)

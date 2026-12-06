@@ -1,6 +1,7 @@
 package app
 
 import (
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -252,4 +253,105 @@ func TestControlsAutoHideAndHoverReveal(t *testing.T) {
 	}
 	settle(controlsHideAfter + 300*time.Millisecond)
 	assertHidden("清屏 idle", "第二条测试视频", true)
+}
+
+// #247: 清屏模式 can be toggled in 设置 → 播放 or with J, persists across
+// restarts, immediately hides overlays and the bottom controls bar even when
+// 自动隐藏界面 is off, and keeps the bar hidden across video switches until the
+// pointer moves or hovers the bottom edge.
+func TestClearScreenPurePictureAndSetting(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	p := stub("推荐", 2)
+	p.list[0].v.Duration = 60 * time.Second
+	p.list[0].v.Desc = "纯画面第一条"
+	p.list[1].v.Duration = 60 * time.Second
+	p.list[1].v.Desc = "纯画面第二条"
+	a := withRoots(&app{pages: []*page{p}})
+	a.loadSettings(file)
+	a.autoHideHUD = false // even with 自动隐藏界面 off, 清屏模式 must hide overlays
+	tt := newTester(a)
+
+	// Open settings and toggle 清屏模式 on.
+	a.openSettings(settingsPlay)
+	tt.Frame()
+	anchor, _ := tt.Find("调速步进")
+	for i := 0; ; i++ {
+		err := tt.Click("清屏模式开关")
+		if err == nil {
+			break
+		}
+		if i == 10 {
+			t.Fatalf("清屏模式开关 not found: %v", err)
+		}
+		tt.Wheel(anchor.X, anchor.Y, 0, 120)
+		tt.Advance(300 * time.Millisecond)
+		tt.Frame()
+	}
+	tt.Frame()
+	if !a.clear {
+		t.Fatal("清屏模式开关 did not enable clear screen")
+	}
+	a.settingsOpen = false
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	for _, name := range []string{"进度", "@作者", "纯画面第一条", "听抖音"} {
+		if _, ok := tt.Find(name); ok {
+			t.Fatalf("clear screen enabled: %s should be hidden", name)
+		}
+	}
+
+	// Switching to the next video keeps pure picture without flashing the controls bar.
+	a.step(1)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	for _, name := range []string{"进度", "@作者", "纯画面第二条", "听抖音"} {
+		if _, ok := tt.Find(name); ok {
+			t.Fatalf("after video switch in clear screen: %s should stay hidden", name)
+		}
+	}
+
+	// Moving pointer over the stage still reveals the controls bar on demand.
+	tt.Move(650, 400)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Find("进度"); !ok {
+		t.Fatal("clear screen: moving pointer should reveal controls bar")
+	}
+
+	// Persists across restart and starts cleanly with no controls bar shown.
+	a.saveSettings()
+	p2 := stub("推荐", 2)
+	p2.list[0].v.Duration = 60 * time.Second
+	p2.list[0].v.Desc = "重启后第一条"
+	reloaded := withRoots(&app{pages: []*page{p2}})
+	reloaded.loadSettings(file)
+	if !reloaded.clear {
+		t.Fatal("reloaded settings lost clearScreen")
+	}
+	tt2 := newTester(reloaded)
+	tt2.Frame()
+	for _, name := range []string{"进度", "@作者", "重启后第一条", "听抖音"} {
+		if _, ok := tt2.Find(name); ok {
+			t.Fatalf("reloaded in clear screen: %s should stay hidden on startup", name)
+		}
+	}
+
+	// Pressing J toggles clear screen off and restores overlays immediately.
+	tt2.Key(0, ui.KeyJ)
+	tt2.Frame()
+	if reloaded.clear {
+		t.Fatal("pressing J did not turn off clear screen")
+	}
+	tt2.Key(0, ui.KeyJ)
+	tt2.Frame()
+	tt2.Advance(250 * time.Millisecond)
+	tt2.Frame()
+	if !reloaded.clear {
+		t.Fatal("pressing J again did not turn on clear screen")
+	}
+	if _, ok := tt2.Find("进度"); ok {
+		t.Fatal("pressing J on: controls bar should hide immediately")
+	}
 }

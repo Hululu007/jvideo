@@ -80,6 +80,7 @@ type settings struct {
 	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
 	CommentsWidth float32 `json:"commentsWidth,omitempty"` // 抖音右侧评论区宽度，拖动左边缘后记住；0 为跟随窗口默认 (#226)
 	BlurAction    string  `json:"blurAction,omitempty"`   // 切走窗口时: "", "pause" or "pip" (#220)
+	ClearScreen   bool    `json:"clearScreen,omitempty"`  // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
 	DockLabels    bool    `json:"dockLabels,omitempty"`   // 侧栏显示文字: each dock entry's name under its icon (#151)
 	UIScale       float32 `json:"uiScale,omitempty"`      // 界面大小, one of uiScales; 0 for 100%
 
@@ -179,6 +180,7 @@ func (s settings) equal(other settings) bool {
 		s.CloseToTray == other.CloseToTray &&
 		s.CommentsWidth == other.CommentsWidth &&
 		s.BlurAction == other.BlurAction &&
+		s.ClearScreen == other.ClearScreen &&
 		s.DockLabels == other.DockLabels &&
 		s.UIScale == other.UIScale &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
@@ -299,6 +301,7 @@ func (a *app) loadSettings(file string) {
 	if slices.ContainsFunc(blurActions, func(b struct{ value, label string }) bool { return b.value == s.BlurAction }) {
 		a.blurAction = s.BlurAction
 	}
+	a.setClear(s.ClearScreen)
 	a.dockLabels = s.DockLabels
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
@@ -386,6 +389,7 @@ func (a *app) current() settings {
 		CloseToTray:      a.closeAction == closeActionTray,
 		CommentsWidth:    a.commentsW,
 		BlurAction:       a.blurAction,
+		ClearScreen:      a.clear,
 		DockLabels:       a.dockLabels,
 		UIScale:          onOff(a.uiScale == 1, 0, a.uiScale),
 		KeyBindings:      a.keyOverrides,
@@ -1082,6 +1086,12 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 				if ui.Select(c.Key("subtitleSize"), &label, labels).Width(120).Label("字幕大小选择").Changed() {
 					a.subSize = subSizes[slices.Index(labels, label)].scale
+				}
+			})
+			row("清屏模式", "只显示视频画面，隐藏标题、右侧按钮和弹幕，切视频时不弹出播放条；也可按 J 切换", func() {
+				on := a.clear
+				if ui.Switch(c.Key("clearScreen"), &on).Label("清屏模式开关").Changed() {
+					a.setClear(on)
 				}
 			})
 		})

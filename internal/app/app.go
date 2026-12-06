@@ -216,11 +216,15 @@ type stageHUD struct {
 }
 
 // want updates stage pointer activity for s and reports whether the HUD should
-// be visible and how long until it should auto-hide.
-func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned bool) (show bool, hideIn time.Duration) {
+// be visible and how long until it should auto-hide. In clear screen mode (#247),
+// switching videos does not wake the bottom controls bar so browsing stays
+// picture-only until the user moves the pointer or hovers the bar.
+func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
 	if h.slot != s {
 		h.slot = s
-		h.activeAt = now
+		if !clear {
+			h.activeAt = now
+		}
 	}
 	switch {
 	case over && (!h.wasOver || px != h.pointerX || py != h.pointerY):
@@ -241,6 +245,28 @@ func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned boo
 		return true, controlsHideAfter - elapsed
 	}
 	return false, 0
+}
+
+// setClear switches 清屏 (#247): hides captions, rail, and danmaku, and drops
+// the idle controls timer so enabling it via J, context menu, or settings
+// immediately leaves only the video (while hovering the bottom bar or pausing
+// still shows it).
+func (a *app) setClear(on bool) {
+	a.clear = on
+	if on {
+		a.stageHUD.activeAt = time.Time{}
+		if a.hg != nil && a.hg.player != nil {
+			a.hg.player.hud.activeAt = time.Time{}
+		}
+		if a.bili != nil {
+			if a.bili.player != nil {
+				a.bili.player.hud.activeAt = time.Time{}
+			}
+			if a.bili.live != nil {
+				a.bili.live.hud.activeAt = time.Time{}
+			}
+		}
+	}
 }
 
 // app is read and changed on the main thread: by the view, and by goroutines through post.
