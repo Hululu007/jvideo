@@ -76,6 +76,7 @@ type settings struct {
 	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
 	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
 	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
+	CommentsWidth float32 `json:"commentsWidth,omitempty"` // 抖音右侧评论区宽度，拖动左边缘后记住；0 为跟随窗口默认 (#226)
 	DockLabels    bool    `json:"dockLabels,omitempty"`   // 侧栏显示文字: each dock entry's name under its icon (#151)
 	UIScale       float32 `json:"uiScale,omitempty"`      // 界面大小, one of uiScales; 0 for 100%
 
@@ -171,6 +172,7 @@ func (s settings) equal(other settings) bool {
 		s.SeeThrough == other.SeeThrough &&
 		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
+		s.CommentsWidth == other.CommentsWidth &&
 		s.DockLabels == other.DockLabels &&
 		s.UIScale == other.UIScale &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
@@ -283,6 +285,7 @@ func (a *app) loadSettings(file string) {
 	default:
 		a.setCloseAction(closeActionAsk)
 	}
+	a.commentsW = max(0, s.CommentsWidth)
 	a.dockLabels = s.DockLabels
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
@@ -366,6 +369,7 @@ func (a *app) current() settings {
 		SeeThrough:       a.seeThrough,
 		CloseAction:      onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
 		CloseToTray:      a.closeAction == closeActionTray,
+		CommentsWidth:    a.commentsW,
 		DockLabels:       a.dockLabels,
 		UIScale:          onOff(a.uiScale == 1, 0, a.uiScale),
 		KeyBindings:      a.keyOverrides,

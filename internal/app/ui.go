@@ -216,8 +216,9 @@ func (a *app) view(c *ui.Context) {
 				a.stage(c, p)
 				if a.sheet != nil {
 					w, _ := c.Size()
-					panel := a.theaterSide(c, "theater-comments", sideW(w), func() { a.commentPanel(c, a.sheet) })
-					if a.mode == modeDouyin {
+					side, resizing := a.commentsSideW(w, w-16), false
+					panel := a.theaterSide(c, "theater-comments", side, func() { resizing = a.commentPanel(c, a.sheet, side) })
+					if a.mode == modeDouyin && !resizing {
 						panel.Transition(videoSheetMotion)
 					}
 				}
@@ -255,7 +256,8 @@ func (a *app) view(c *ui.Context) {
 						case a.dms != nil:
 							a.dmPanel(c, a.dms)
 						case a.sheet != nil && p.plays():
-							a.commentPanel(c, a.sheet)
+							winW, _ := c.Size()
+							a.commentPanel(c, a.sheet, a.commentsSideW(winW, winW-contentLeft-16))
 						case a.liveChat != nil && !a.liveChat.hidden && !a.clear:
 							a.liveMessagePanel(c, a.liveChat)
 						}
@@ -1799,7 +1801,7 @@ func (a *app) commentsPanel(c *ui.Context) theaterPanel {
 		return theaterPanel{}
 	}
 	w, _ := c.Size()
-	return theaterPanel{w: sideW(w), close: func() { a.sheet = nil }}
+	return theaterPanel{w: a.commentsSideW(w, w-16), close: func() { a.sheet = nil }}
 }
 
 // danmakuField is where a bullet comment is written, Douyin's and 红果's:
@@ -3115,6 +3117,38 @@ func sideW(winW float32) float32 {
 	return 380
 }
 
+// commentsMinW and commentsMaxW bound how wide 抖音's comments are beside
+// the video as their edge is dragged (#226): their tabs on one line, and
+// the video still the most of the page.
+const commentsMinW, commentsMaxW = 300, 720
+
+// commentsSideW is how wide 抖音's comments are beside the video in a
+// window winW wide, room being what the video, the gap and they share: as
+// their edge was dragged, short of taking the video's theaterVideoW, else
+// sideW's, which follows the window.
+func (a *app) commentsSideW(winW, room float32) float32 {
+	if a.commentsW <= 0 || (winW > 0 && winW < commentsMinW+16) {
+		return sideW(winW)
+	}
+	return max(commentsMinW, min(a.commentsW, commentsMaxW, room-16-theaterVideoW))
+}
+
+// commentsResizer is the strip along the left edge of 抖音's comments
+// beside the video, panelW wide, that the pointer drags to size them
+// (#226), their width kept in a.commentsW; a double click puts back
+// sideW's. It reports whether it is pressed, as the panel then follows the
+// pointer rather than slides.
+func (a *app) commentsResizer(c *ui.Context, panelW float32) bool {
+	strip := ui.Box(c.Key("comments-resizer")).Absolute().Left(0).Top(0).Bottom(0).Width(8).ZIndex(10).
+		Cursor(ui.CursorResizeEW).Label("评论区宽度分隔条")
+	if strip.DoubleClicked() {
+		a.commentsW = 0
+	} else if dx, _, ok := strip.Dragged(); ok && dx != 0 {
+		a.commentsW = min(max(panelW-dx, commentsMinW), commentsMaxW)
+	}
+	return strip.Pressed()
+}
+
 var videoSheetMotion = ui.ElementTransition{
 	Duration: 180 * time.Millisecond,
 	Ease:     smoothstep,
@@ -3125,13 +3159,11 @@ var videoSheetMotion = ui.ElementTransition{
 
 // commentPanel is the panel beside the video: its tabs, and under them the
 // tab on screen, which dissolves into the one pressed next rather than cuts.
-func (a *app) commentPanel(c *ui.Context, sh *sheet) {
-	winW, _ := c.Size()
-	panelW := sideW(winW)
+// panelW is its width beside the video, and the width its lists lay out in.
+// Its left edge sizes it (commentsResizer): it reports whether that edge is
+// being dragged.
+func (a *app) commentPanel(c *ui.Context, sh *sheet, panelW float32) (resizing bool) {
 	panel := ui.Column(c.Key("comments")).Width(panelW).Radius(12).Clip().Background(pal.raised)
-	if a.mode == modeDouyin && !a.theater {
-		panel.Transition(videoSheetMotion)
-	}
 	panel.Children(func() {
 		a.sheetTabsRow(c, sh)
 		dissolve := ui.Animation{Duration: 150 * time.Millisecond, Ease: smoothstep, NonMotion: true}
@@ -3160,7 +3192,12 @@ func (a *app) commentPanel(c *ui.Context, sh *sheet) {
 				})
 			}
 		})
+		resizing = a.commentsResizer(c, panelW)
 	})
+	if a.mode == modeDouyin && !a.theater && !resizing {
+		panel.Transition(videoSheetMotion)
+	}
+	return resizing
 }
 
 // smoothstep eases a motion in and out.

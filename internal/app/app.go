@@ -267,7 +267,8 @@ type app struct {
 	likeBurst           likeHeartBurst
 	likeHearts          []likeHeart
 	likeHeartSeq        int
-	sheet               *sheet // the comments open beside the video, or nil
+	sheet               *sheet  // the comments open beside the video, or nil
+	commentsW           float32 // 抖音右侧评论区拖左边缘调后的宽度；0 表示跟随窗口默认宽度 (#226)
 	group               groupPreview
 	picViewer           picViewer
 	liveChat            *liveRoomView
