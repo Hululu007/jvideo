@@ -322,3 +322,85 @@ func TestMinimizedFeedMovesOnAsVideoLoops(t *testing.T) {
 		t.Fatalf("playing video %d, want the next one", p.idx)
 	}
 }
+
+// #229: 倒序连播 goes up an author's works or a 合集 as each video ends, stops
+// at the first, and leaves a feed going down; its chip shows by 连播 in an
+// ordered page alone and is kept.
+func TestReverseAutoNextInAuthorWorks(t *testing.T) {
+	works := stub("@作者", 3)
+	works.authorID, works.idx = "au", 1
+	a := withRoots(&app{pages: []*page{works}, autoNext: true, reverseNext: true, posted: make(chan func(), 8), settingsFile: t.TempDir() + "/settings.json"})
+	ends := func(p *page) {
+		t.Helper()
+		s := p.list[p.idx]
+		if s.vp == nil {
+			ready(t, s)
+			vp := s.vp
+			t.Cleanup(func() { vp.Close() })
+		}
+		s.resume = 9 * time.Second
+		a.followVideo()
+		s.resume = 200 * time.Millisecond
+		a.followVideo()
+		select {
+		case advance := <-a.posted:
+			advance()
+		default:
+			t.Fatal("the video looped and 连播 did not move")
+		}
+	}
+	ends(works)
+	if works.idx != 0 {
+		t.Fatalf("倒序连播 from work 1 went to %d, want 0", works.idx)
+	}
+	ends(works)
+	if works.idx != 0 || a.toast == "" {
+		t.Fatalf("at the first work: playing %d, toast %q", works.idx, a.toast)
+	}
+	a.toast = ""
+
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("倒序"); err != nil {
+		t.Fatalf("no 倒序 chip in the author's works: %v; %q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.reverseNext {
+		t.Fatal("the 倒序 chip did not turn it off")
+	}
+	if err := tt.Click("倒序"); err != nil {
+		t.Fatalf("re-enabling 倒序 chip failed: %v", err)
+	}
+	tt.Frame()
+	a.saveSettings()
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if !next.reverseNext {
+		t.Fatal("倒序连播 not kept")
+	}
+
+	// A 合集 page is also ordered and reverses auto-next, showing the 倒序 chip.
+	mix := stub(mixTitle+"精选合集", 3)
+	mix.idx = 2
+	a.pages = []*page{mix}
+	tt.Frame()
+	if _, ok := tt.Access("倒序"); !ok {
+		t.Fatal("a 合集 page did not show the 倒序 chip")
+	}
+	ends(mix)
+	if mix.idx != 1 {
+		t.Fatalf("倒序连播 in 合集 from 2 went to %d, want 1", mix.idx)
+	}
+
+	// A feed is not ordered: no 倒序 chip, and auto-next still goes down.
+	feed := stub("推荐", 2)
+	a.pages = []*page{feed}
+	tt.Frame()
+	if _, ok := tt.Access("倒序"); ok {
+		t.Fatal("a feed shows the 倒序 chip")
+	}
+	ends(feed)
+	if feed.idx != 1 {
+		t.Fatalf("倒序连播 turned a feed around: playing %d, want 1", feed.idx)
+	}
+}

@@ -1583,7 +1583,8 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 		}
 	}
 	fit := a.fitFor(c, s.vp, w, base, a.commentsPanel(c))
-	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait)
+	ordered := len(a.pages) > 0 && a.cur().ordered()
+	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait, ordered)
 	var of time.Duration
 	if s.ap != nil {
 		of = s.ap.Duration()
@@ -1662,6 +1663,9 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					a.autoNext = !a.autoNext
 				}
 			}
+			if show[barReverse] && toggleChip(c.Key("reverse"), "倒序", a.reverseNext).Clicked() {
+				a.reverseNext = !a.reverseNext
+			}
 			if canSkipLive && show[barSkipLive] && chip(c.Key("skip-live"), "跳过直播", false).Clicked() {
 				a.setSkipLive(true)
 				a.toast = "已开启跳过直播，可在「设置 → 播放」关闭"
@@ -1724,6 +1728,7 @@ const (
 	barDanmaku
 	barClear
 	barNext
+	barReverse // 倒序连播, in an ordered page alone (#229)
 	barSave
 	barPip
 	barPortrait
@@ -1742,6 +1747,7 @@ var barWidth = [barItems]float32{
 	barDanmaku:    51,
 	barClear:      75,
 	barNext:       75,
+	barReverse:    75,
 	barSave:       39,
 	barPip:        39,
 	barPortrait:   39,
@@ -1754,14 +1760,17 @@ var barWidth = [barItems]float32{
 // order, so that a narrower video, as with the comments open beside it,
 // drops the least needed first rather than pushing 全屏 out of sight. A
 // live stream's bar has its own few, and none of the rest; before the bar
-// is laid out (w 0) all show.
-func barFit(w float32, live, canSkipLive bool) (show [barItems]bool) {
-	return barFitWithBase(w, barBase(live), live, canSkipLive, false)
+// is laid out (w 0) all show. 倒序 shows in an ordered page alone.
+func barFit(w float32, live, canSkipLive, ordered bool) (show [barItems]bool) {
+	return barFitWithBase(w, barBase(live), live, canSkipLive, false, ordered)
 }
 
-func barFitWithBase(w, base float32, live, canSkipLive, portrait bool) (show [barItems]bool) {
+func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered bool) (show [barItems]bool) {
 	room := w - base
 	for it := range barItems {
+		if it == barReverse && (live || !ordered) {
+			continue
+		}
 		if portrait && (it == barPip || it == barPortrait || it == barInput) {
 			continue
 		}

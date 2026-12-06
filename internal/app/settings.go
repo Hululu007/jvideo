@@ -25,6 +25,7 @@ import (
 // the login's cookies, and are saved as soon as one changes.
 type settings struct {
 	AutoNext       bool     `json:"autoNext"`
+	ReverseNext    bool     `json:"reverseNext,omitempty"`  // 倒序连播 in an author's works or a 合集 (#229)
 	FollowLatest   bool     `json:"followLatest,omitempty"` // 关注 sorted 最新, the newest videos first (#227)
 	SkipLive       bool     `json:"skipLive,omitempty"`
 	SkipAds        bool     `json:"skipAds,omitempty"`     // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
@@ -121,6 +122,7 @@ func (s settings) equal(other settings) bool {
 		return va == vb
 	}
 	return s.AutoNext == other.AutoNext &&
+		s.ReverseNext == other.ReverseNext &&
 		s.FollowLatest == other.FollowLatest &&
 		s.SkipLive == other.SkipLive &&
 		s.SkipAds == other.SkipAds &&
@@ -215,7 +217,7 @@ func (a *app) loadSettings(file string) {
 		autoCheckUpdate = *s.AutoCheckUpdate
 	}
 	a.autoNext, a.autoHideHUD, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
-	a.followLatest = s.FollowLatest
+	a.reverseNext, a.followLatest = s.ReverseNext, s.FollowLatest
 	if a.follow != nil && a.follow.restart != nil && len(a.follow.list) == 0 && !a.follow.fetching {
 		a.follow.next = a.follow.restart()
 	}
@@ -323,6 +325,7 @@ func (a *app) current() settings {
 	}
 	return settings{
 		AutoNext:         a.autoNext,
+		ReverseNext:      a.reverseNext,
 		FollowLatest:     a.followLatest,
 		SkipLive:         a.skipLive,
 		SkipAds:          a.skipAds,

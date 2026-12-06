@@ -343,6 +343,7 @@ type app struct {
 	speedDue            time.Time     // when the speed the keys set reaches the players; zero once it has
 	fwd                 forward       // → held down (shortcuts.go)
 	autoNext            bool          // 连播: the next video once one ends, rather than again
+	reverseNext         bool          // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
 	followLatest        bool          // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
 	skipLive            bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
 	skipAds             bool          // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
@@ -2163,7 +2164,7 @@ func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 	}
 	switch t {
 	case sheetTabMix:
-		p.title = "合集：" + sh.v.Mix.Name
+		p.title = mixTitle + sh.v.Mix.Name
 	case sheetTabAuthor:
 		p.title, p.authorID = "@"+sh.v.Author, sh.v.AuthorID
 	}
@@ -2177,7 +2178,7 @@ func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 
 // openMix opens v's series, unless p is it already.
 func (a *app) openMix(p *page, v dy.Video) {
-	if title := "合集：" + v.Mix.Name; p.title != title {
+	if title := mixTitle + v.Mix.Name; p.title != title {
 		a.open(&page{title: title, next: a.c.MixVideos(v.Mix.ID), grid: true})
 	}
 }
@@ -2423,6 +2424,24 @@ func (a *app) initialPage() *page {
 
 // plays reports whether p shows a video rather than its covers.
 func (p *page) plays() bool { return !p.grid || p.playing }
+
+// mixTitle starts the title of a 合集's page.
+const mixTitle = "合集："
+
+// ordered reports whether p lists videos in an order of their own, an
+// author's works by date or a 合集's episodes, which 倒序连播 plays up
+// (#229); a feed has none to turn around.
+func (p *page) ordered() bool { return p.authorID != "" || strings.HasPrefix(p.title, mixTitle) }
+
+// autoStep is where 连播 goes from p's video: up the list with 倒序连播
+// in an ordered page, else down it.
+func (a *app) autoStep(p *page) int { return onOff(a.reverseNext && p.ordered(), -1, 1) }
+
+// hasAutoNext reports whether p has a video for 连播 to go to next.
+func (a *app) hasAutoNext(p *page) bool {
+	i := p.idx + a.autoStep(p)
+	return i >= 0 && i < len(p.list)
+}
 
 // isLiveOnly reports whether p is a dedicated live tab.
 func (p *page) isLiveOnly() bool {
@@ -3660,8 +3679,13 @@ func (a *app) advanceAfterFrame(p *page, s *slot) {
 		if !a.autoNext || a.paused || !a.isShortVideo() || a.cur() != p || !p.plays() || p.idx >= len(p.list) || p.list[p.idx] != s {
 			return
 		}
+		d := a.autoStep(p)
+		if p.idx+d < 0 { // 倒序连播 at the top: the video plays again
+			a.toast = "倒序连播已到第一个视频"
+			return
+		}
 		a.lastNav = time.Time{}
-		a.step(1)
+		a.step(d)
 	})
 }
 
