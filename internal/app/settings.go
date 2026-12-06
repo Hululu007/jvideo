@@ -1041,11 +1041,6 @@ func (a *app) settingsBody(c *ui.Context) {
 		})
 		group("窗口", func() {
 			row("外观主题", "浅色、深色或跟随系统外观", func() {
-				themeChoices := []struct{ key, label string }{
-					{"", "跟随系统"},
-					{"light", "浅色"},
-					{"dark", "深色"},
-				}
 				labels := make([]string, len(themeChoices))
 				label := themeChoices[0].label
 				for i, tc := range themeChoices {

@@ -125,3 +125,83 @@ func TestThemeToggleRespectsReducedMotion(t *testing.T) {
 		t.Fatalf("ReducedMotion should skip animation: %+v", a.themeFx)
 	}
 }
+
+func TestTopRightThemeToggleAndContextMenu(t *testing.T) {
+	grid := stub("精选", 2)
+	grid.grid = true
+	a := withRoots(&app{pages: []*page{grid}, theme: "dark"})
+	tt := newTester(a)
+	tt.SetSize(1000, 700)
+	tt.Frame()
+	tt.Frame()
+
+	btn, ok := tt.Access("切换浅色主题")
+	if !ok {
+		t.Fatalf("top-right theme button not found; texts=%q", tt.Texts())
+	}
+	if btn.Bounds.Y >= topBarHeight {
+		t.Fatalf("theme button not in top bar: %+v", btn.Bounds)
+	}
+
+	nearX := max(0, min(999, int(btn.Bounds.X+btn.Bounds.W/2)))
+	nearY := min(699, int(btn.Bounds.Y+btn.Bounds.H)+12)
+	farX, farY := 12, 688
+
+	// Left click toggles dark -> light with radial reveal from the button.
+	if err := tt.Click("切换浅色主题"); err != nil {
+		t.Fatalf("click top-right theme button: %v", err)
+	}
+	if a.themeFx.capturePending {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if a.theme != "light" || a.isDark() {
+		t.Fatalf("after click: theme=%q isDark=%v, want light/false", a.theme, a.isDark())
+	}
+	if !a.themeFx.revealing || a.themeFx.snap == nil {
+		t.Fatalf("expected active reveal from top-right button: revealing=%v snap=%v", a.themeFx.revealing, a.themeFx.snap != nil)
+	}
+
+	tt.Advance(45 * time.Millisecond)
+	mid := tt.Image()
+	if l := colorLuma(mid.RGBAAt(nearX, nearY)); l < 170 {
+		t.Fatalf("mid-transition near top-right button (%d,%d) luma = %d, want light (>=170)", nearX, nearY, l)
+	}
+	if l := colorLuma(mid.RGBAAt(farX, farY)); l > 60 {
+		t.Fatalf("mid-transition far corner (%d,%d) luma = %d, want still dark (<=60)", farX, farY, l)
+	}
+
+	tt.Advance(themeRevealDuration + 50*time.Millisecond)
+	if _, ok := tt.Find("切换深色主题"); !ok {
+		t.Fatal("label did not update to 切换深色主题 after switching to light")
+	}
+
+	// Right-click menu offers 跟随系统 / 浅色 / 深色.
+	if err := tt.RightClick("切换深色主题"); err != nil {
+		t.Fatalf("right-click theme button: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("深色"); err != nil {
+		t.Fatalf("choose 深色 from context menu: %v", err)
+	}
+	if a.themeFx.capturePending {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if a.theme != "dark" || !a.isDark() {
+		t.Fatalf("after context menu 深色: theme=%q isDark=%v", a.theme, a.isDark())
+	}
+	tt.Advance(themeRevealDuration + 50*time.Millisecond)
+
+	if err := tt.RightClick("切换浅色主题"); err != nil {
+		t.Fatalf("right-click theme button for system: %v", err)
+	}
+	tt.Frame()
+	if err := tt.ChooseMenuItem("跟随系统"); err != nil {
+		t.Fatalf("choose 跟随系统 from context menu: %v", err)
+	}
+	if a.themeFx.capturePending {
+		tt.Advance(16 * time.Millisecond)
+	}
+	if a.theme != "" {
+		t.Fatalf("after context menu 跟随系统: theme=%q, want empty", a.theme)
+	}
+}

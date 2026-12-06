@@ -13,6 +13,8 @@ import (
 var (
 	iconRefresh = strokeIcon(`<path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/>`)
 	iconTrend   = strokeIcon(`<path d="m21 7-7.5 7.5-4.5-4.5L3 16"/><path d="M16 7h5v5"/>`)
+	iconSun     = strokeIcon(`<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/>`)
+	iconMoon    = strokeIcon(`<path d="M20.985 12.486a9 9 0 1 1-9.473-9.472c.405-.022.617.46.402.803a6 6 0 0 0 8.268 8.268c.344-.215.825-.004.803.401"/>`)
 )
 
 const (
@@ -35,6 +37,29 @@ func (a *app) chrome(c *ui.Context, p *page) {
 	_, h := c.Size()
 	a.dock(c, h)
 	a.topRight(c)
+}
+
+func (a *app) themeButton(c *ui.Context) {
+	icon := onOff(pal.dark, iconSun, iconMoon)
+	label := onOff(pal.dark, "切换浅色主题", "切换深色主题")
+	b := iconButton(c.Key("theme"), icon, 16, pal.muted, label)
+	origin := func() ui.Point {
+		if r := b.Bounds(); r.W > 0 && r.H > 0 {
+			return ui.Point{X: r.X + r.W/2, Y: r.Y + r.H/2}
+		}
+		return ui.Point{}
+	}
+	a.contextMenu(b, func(m *ui.Menu) {
+		for _, tc := range themeChoices {
+			if m.Item(tc.label).Radio(a.theme == tc.key).Chosen() {
+				a.setThemeAt(c, tc.key, origin())
+			}
+		}
+	})
+	b.Tooltip(label + "，右键可选跟随系统")
+	if b.Clicked() {
+		a.toggleThemeAt(c, origin())
+	}
 }
 
 func (a *app) pinButton(c *ui.Context) ui.Element {
@@ -432,6 +457,7 @@ func (a *app) topRight(c *ui.Context) {
 	nameW := onOff(w < 1100, float32(56), 100) // the search field's, in a narrow window
 	row.Children(func() {
 		a.updatePill(c)
+		a.themeButton(c)
 		if a.pinButton(c).Clicked() {
 			a.toggleAlwaysOnTop()
 		}

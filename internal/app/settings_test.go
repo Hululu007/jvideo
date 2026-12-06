@@ -792,11 +792,9 @@ func TestThemeSettingInWindowGroup(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
-	// Theme toggle is no longer in the top bar.
-	for _, removed := range []string{"切换浅色主题", "切换深色主题"} {
-		if _, ok := tt.Find(removed); ok {
-			t.Fatalf("top bar should not contain removed theme button %q", removed)
-		}
+	// Top bar exposes the quick theme toggle button.
+	if _, ok := tt.Find("切换深色主题"); !ok {
+		t.Fatalf("top bar missing theme toggle button")
 	}
 
 	// Open 设置 → 播放 (where the 窗口 group lives) and switch 外观主题.

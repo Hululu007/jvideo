@@ -3091,26 +3091,26 @@ func TestTopBarNoOverlap(t *testing.T) {
 	}
 }
 
-// Streamlined top bar keeps only pin / account / settings on the right across
-// wide player views, while Douyin 私信 and 通知 live in the left dock and fit
-// cleanly within minWinH.
+// Streamlined top bar keeps theme / pin / account / settings on the right
+// across wide player views, while Douyin 私信 and 通知 live in the left dock
+// and fit cleanly within minWinH.
 func TestTopBarStreamlinedAndDockMessages(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, unread: 7, signedIn: true, me: dy.User{Name: "测试用户"}})
 	tt := ui.NewTester(a.view, 1280, minWinH)
 	tt.Frame()
 	tt.Frame()
 
-	// Top bar no longer contains theme, portrait, DM, or notification buttons.
+	// Top bar no longer contains portrait, DM, or notification buttons.
 	for _, ai := range tt.AccessAll() {
 		if ai.Bounds.Y >= topBarHeight || ai.Bounds.W <= 0 {
 			continue
 		}
 		switch ai.Name {
-		case "切换浅色主题", "切换深色主题", "小竖屏", "私信", "通知":
+		case "小竖屏", "私信", "通知":
 			t.Fatalf("unexpected control %q in top bar: %+v", ai.Name, ai.Bounds)
 		}
 	}
-	for _, wantTop := range []string{"窗口置顶", "设置"} {
+	for _, wantTop := range []string{"切换深色主题", "窗口置顶", "设置"} {
 		box, ok := tt.Find(wantTop)
 		if !ok || box.Y >= topBarHeight {
 			t.Fatalf("expected %q in top bar, got ok=%v box=%+v", wantTop, ok, box)
