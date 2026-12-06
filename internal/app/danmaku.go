@@ -147,11 +147,17 @@ func (a *app) setDanmakuStyle(s danmakuStyle) {
 	a.dmStyle = next
 }
 
+// playSpeed is the speed chosen for the mode showing.
 func (a *app) playSpeed() float64 {
-	if a.speed <= 0 {
+	return a.speedOf(a.mode)
+}
+
+// speedOf is the speed chosen for m's videos, each mode its own (#217).
+func (a *app) speedOf(m appMode) float64 {
+	if int(m) >= modeCount || a.speeds[m] <= 0 {
 		return 1
 	}
-	return a.speed
+	return a.speeds[m]
 }
 
 // dmRealFlight is how long a bullet comment takes to cross the video in wall-clock time.

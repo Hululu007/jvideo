@@ -389,6 +389,7 @@ func (a *app) biliLoadLiveStream(lp *biliLivePlayer) {
 	lp.loading = true
 	lp.errMsg = ""
 	gen, roomID, qn, svc := lp.loadGen, lp.room.RoomID, lp.wantQN, b.svc
+	pauseOnOpen := a.pauseOnOpen()
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.openBiliStream
 	if openFn == nil {
@@ -453,7 +454,7 @@ func (a *app) biliLoadLiveStream(lp *biliLivePlayer) {
 			lp.errMsg = ""
 			volumeNow.Store(a.loudness())
 			lp.applyVolume(a.loudness(), a.muted)
-			if lp.resumePaused {
+			if lp.resumePaused || pauseOnOpen() {
 				lp.resumePaused = false
 				lp.paused = true
 				lp.pl.vp.Pause()

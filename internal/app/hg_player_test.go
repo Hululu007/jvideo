@@ -198,7 +198,6 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 		settingsFile: filepath.Join(dir, "settings.json"),
 		hgDirect:     true,
 		volume:       0.8,
-		speed:        1,
 		newHGService: func(hg.Config) (hg.Service, error) {
 			return svc, nil
 		},
@@ -216,6 +215,57 @@ func newHGPlayerTestEnv(t *testing.T, svc *playerStubHGService, dur time.Duratio
 		}
 	})
 	return a, newTester(a), &opened, &mu
+}
+
+// Locking the screen pauses Hongguo and keeps an episode that opens during
+// the lock paused after unlocking (#212, upstream 24d67d5 without the split pane).
+func TestScreenLockPausesHongguoAndPendingEpisode(t *testing.T) {
+	const duration = 2 * time.Minute
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{
+				EpisodeID: epID, Duration: duration,
+				Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4"}},
+			}, nil
+		},
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, duration)
+	a.switchMode(modeHongguo)
+	a.hgOpenPlayer(hg.Series{ID: "lock-series", Title: "锁屏短剧", EpisodeCount: 2}, []hg.Episode{
+		{ID: "lock-1", Index: 1, Duration: duration},
+		{ID: "lock-2", Index: 2, Duration: duration},
+	}, 0)
+	hp := a.hg.player
+	opened := func() bool { return hp.pl.vp != nil && !hp.loading }
+	waitUntil(t, a, tt, "episode playing", opened)
+	if !hp.pl.vp.Playing() {
+		t.Fatal("episode did not start before locking")
+	}
+	a.pauseOnScreenLock()
+	if !hp.paused || hp.pl.vp.Playing() {
+		t.Fatal("lock did not pause the player")
+	}
+	a.pauseOnScreenLock()
+	a.screenLocked = false // The unlock event clears the lock flag only.
+	tt.Frame()
+	if !hp.paused || hp.pl.vp.Playing() {
+		t.Fatal("a second lock or unlocking resumed the player")
+	}
+	a.hgTogglePlay()
+	if !hp.pl.vp.Playing() {
+		t.Fatal("explicit play did not resume the player")
+	}
+
+	a.hgPlayEpisode(1)
+	if !hp.loading {
+		t.Fatal("the second episode did not start loading")
+	}
+	a.pauseOnScreenLock()
+	a.screenLocked = false
+	waitUntil(t, a, tt, "pending episode opened", opened)
+	if !hp.paused || hp.pl.vp.Playing() {
+		t.Fatal("the episode opened during the lock started playing after unlock")
+	}
 }
 
 func TestHGPlayerEncryptedStreamDecryptKeyAndStart(t *testing.T) {
@@ -1059,7 +1109,7 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	mu.Unlock()
 
 	a.setVolume(0.35, false)
-	a.setSpeed(1.5)
+	a.setSpeed(a.mode, 1.5)
 	vp.mu.Lock()
 	gotVol, gotMuted, gotSpeed := vp.volume, vp.muted, vp.speed
 	vp.mu.Unlock()

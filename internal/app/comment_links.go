@@ -132,7 +132,7 @@ func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size floa
 		return spans
 	}
 	first := cm.Links[0].Start
-	ui.RichText(c, textSpans(cm.Text[:first])...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).DrawObjects(draw).Children(func() {
+	ui.RichText(c, textSpans(cm.Text[:first])...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).DrawObjects(draw).Selectable().Children(func() {
 		last := first
 		for _, link := range cm.Links {
 			if last < link.Start {

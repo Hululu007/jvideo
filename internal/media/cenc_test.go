@@ -1336,3 +1336,53 @@ func BenchmarkCENCDecryptRange(b *testing.B) {
 		plan.transformChunk(buf, 0)
 	}
 }
+
+func TestCENCSeekScanWindowReducesRequests(t *testing.T) {
+	key := []byte("fedcba9876543210")
+	enc, plain := buildSyntheticFragmentedMP4(t, key, false, false)
+	boxes, err := parseBoxes(enc, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initEnd := boxes[1].end()
+	fragEnd := boxes[3].end()
+	pad := makeBox("free", make([]byte, 12<<10))
+	encFrag := append(bytes.Clone(enc[initEnd:fragEnd]), pad...)
+	plainFrag := append(bytes.Clone(plain[initEnd:fragEnd]), pad...)
+	data := append(bytes.Clone(enc[:initEnd]), bytes.Repeat(encFrag, 40)...)
+	want := append(bytes.Clone(plain[:initEnd]), bytes.Repeat(plainFrag, 40)...)
+
+	var requests atomic.Int64
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.ServeContent(w, r, "movie.mp4", time.Time{}, bytes.NewReader(data))
+	}))
+	defer upstream.Close()
+
+	u, release, err := localProxy.registerOptions(t.Context(), upstream.URL+"/movie.mp4", StreamOptions{DecryptKey: key, Client: upstream.Client()}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+
+	start := int(initEnd) + 25*len(encFrag) + int(boxes[2].size) + 9
+	before := requests.Load()
+	req, _ := http.NewRequest(http.MethodGet, u, nil)
+	req.Header.Set("Range", fmt.Sprintf("bytes=%d-", start))
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(got, want[start:]) {
+		t.Fatalf("decrypted range mismatch (got %d bytes, want %d)", len(got), len(want[start:]))
+	}
+	// Without a 32 KiB scan window, scanning 25 fragments (moof+mdat+free) issues >40 HTTP Range requests.
+	if n := requests.Load() - before; n > 12 {
+		t.Fatalf("seek issued %d upstream HTTP requests, want <= 12 with 32 KiB scan window", n)
+	}
+}

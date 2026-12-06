@@ -72,11 +72,11 @@ const (
 // AVPlayerTimeControlStatusWaitingToPlayAtSpecifiedRate
 const waitingToPlay = 1
 
-// maxRateUnready is the fastest rate an item not ready yet is played at.
-// Past 2× AVPlayer needs canPlayFastForward, which stays false until the item
-// is ready. Handed 2.5× or 3× before then, as the next episode of an
-// autoplay was, the sound played on at that rate while the picture kept its
-// first frame until a seek set the rate again (#195).
+// maxRateUnready is the fastest rate played before AVPlayer can show it.
+// Past 2× AVPlayer must wait until the item is ready and a video layer or
+// pixel output is attached. Handed 2.5× or 3× before then, as the next
+// episode of an autoplay was, the sound played on at that rate while the
+// picture kept its first frame until a seek set the rate again (#195).
 const maxRateUnready = 2
 
 // Live plays HLS or an on-demand video with AVPlayer, which plays its
@@ -94,7 +94,8 @@ type Live struct {
 	tuned    bool // the buffer suits the length and size, known once the item is ready
 	paused   bool
 	speed    float32
-	capped   bool // playing at maxRateUnready until the item is ready
+	capped   bool // playing at maxRateUnready until the item is ready and shown
+	layered  bool // an AVPlayerLayer shows the video
 	seekDone *atomic.Bool
 	frame    *image.RGBA
 
@@ -283,15 +284,27 @@ func (l *Live) Play() {
 	}
 }
 
+func (l *Live) canPlayFastLocked() bool {
+	return objc.Send[int](l.item, sel("status")) == 1 &&
+		objc.Send[bool](l.item, sel("canPlayFastForward")) &&
+		(l.out != 0 || l.layered)
+}
+
 // setRateLocked plays at l.speed, or at maxRateUnready while the item is
-// not ready, which poll raises once it is.
+// not ready or nothing shows its video, which poll, NewLayer and UsePixels
+// raise once both hold.
 func (l *Live) setRateLocked() {
 	rate := l.speed
-	l.capped = rate > maxRateUnready && objc.Send[int](l.item, sel("status")) != 1
+	l.capped = rate > maxRateUnready && !l.canPlayFastLocked()
 	if l.capped {
 		rate = maxRateUnready
 	}
 	l.player.Send(sel("setRate:"), rate)
+	if rate > maxRateUnready && objc.Send[float32](l.player, sel("rate")) <= maxRateUnready {
+		// AVPlayer can briefly keep rate capped at 2× right after a layer attaches
+		// or before fast-forward readiness settles; stay capped so poll retries.
+		l.capped = true
+	}
 }
 
 func (l *Live) Pause() {
@@ -531,7 +544,7 @@ func (l *Live) poll(deadline *time.Time) (ui.VideoFrame, error, bool) {
 			l.setRateLocked()
 		}
 	}
-	if l.capped && status == 1 && !l.paused && l.seekDone == nil {
+	if l.capped && !l.paused && l.seekDone == nil && l.canPlayFastLocked() {
 		l.setRateLocked()
 	}
 	at := objc.Send[cmTime](l.player, sel("currentTime"))

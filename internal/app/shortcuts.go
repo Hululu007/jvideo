@@ -730,13 +730,18 @@ type forward struct {
 
 const backEvery = 200 * time.Millisecond
 
-// rate is what the videos play at: the speed chosen, or boostRate while →
-// is held.
+// rate is what the mode showing plays at.
 func (a *app) rate() float64 {
-	if a.fwd.boosted {
+	return a.rateOf(a.mode)
+}
+
+// rateOf is what m's videos play at: its speed, or boostRate while → is held
+// over the mode showing, which the keys go to.
+func (a *app) rateOf(m appMode) float64 {
+	if a.fwd.boosted && m == a.mode {
 		return boostRate
 	}
-	return a.playSpeed()
+	return a.speedOf(m)
 }
 
 // shownVideo is the short video the player shows, nil over covers.

@@ -36,8 +36,8 @@ func TestPlayerKeys(t *testing.T) {
 		tt.Frame()
 		tt.KeyRepeat(0, key)
 		tt.Frame()
-		if a.rate() != 2 || math.Float64frombits(a.speedBits.Load()) != 2 || a.speed != 1.5 {
-			t.Fatalf("%v held: playing at %gx (decoders %g), speed chosen %g; want 2x over 1.5", key, a.rate(), math.Float64frombits(a.speedBits.Load()), a.speed)
+		if a.rate() != 2 || math.Float64frombits(a.speedBits.Load()) != 2 || a.playSpeed() != 1.5 {
+			t.Fatalf("%v held: playing at %gx (decoders %g), speed chosen %g; want 2x over 1.5", key, a.rate(), math.Float64frombits(a.speedBits.Load()), a.playSpeed())
 		}
 		tt.KeyUp(key)
 		tt.Frame()
@@ -70,7 +70,7 @@ func newPlayingShortVideo(t *testing.T) (*app, *ui.Tester, *slot) {
 	t.Cleanup(func() { s.dec.Close() })
 	ready(t, s)
 	p := &page{title: "推荐", done: true, list: []*slot{s}}
-	a := withRoots(&app{pages: []*page{p}, speed: 1.5})
+	a := withRoots(&app{pages: []*page{p}, speeds: speedsAll(1.5)})
 	tt := newTester(a)
 	tt.Frame()
 	return a, tt, s
@@ -151,7 +151,7 @@ func TestReboundSeekBili(t *testing.T) {
 // ] and [ change the speed by 调速步进 within 0.25x to 4x and \ goes back to
 // 1x, each saying so; a live room keeps to 1x; ⌘⇧[ stays 透明度's.
 func TestSpeedKeys(t *testing.T) {
-	a := withRoots(&app{pages: []*page{stub("推荐", 2)}, speed: 1})
+	a := withRoots(&app{pages: []*page{stub("推荐", 2)}, speeds: speedsAll(1)})
 	a.speedStep = 0.1
 	tt := newTester(a)
 	a.now = tt.Now
@@ -165,8 +165,8 @@ func TestSpeedKeys(t *testing.T) {
 		tt.Frame()
 	}
 	// The indicator says each press at once; the players wait for the last.
-	if a.speed != 1.3 || a.speedBits.Load() != before || !says("1.3x") {
-		t.Fatalf("] ×3 by 0.1, pressing: %gx, players at %gx", a.speed, math.Float64frombits(a.speedBits.Load()))
+	if a.playSpeed() != 1.3 || a.speedBits.Load() != before || !says("1.3x") {
+		t.Fatalf("] ×3 by 0.1, pressing: %gx, players at %gx", a.playSpeed(), math.Float64frombits(a.speedBits.Load()))
 	}
 	tt.Advance(speedSettle - time.Millisecond)
 	tt.Frame()
@@ -175,33 +175,33 @@ func TestSpeedKeys(t *testing.T) {
 	}
 	tt.Advance(time.Millisecond)
 	tt.Frame()
-	if a.speed != 1.3 || math.Float64frombits(a.speedBits.Load()) != 1.3 || !says("1.3x") {
-		t.Fatalf("] ×3 by 0.1: %gx, texts %q", a.speed, tt.Texts())
+	if a.playSpeed() != 1.3 || math.Float64frombits(a.speedBits.Load()) != 1.3 || !says("1.3x") {
+		t.Fatalf("] ×3 by 0.1: %gx, texts %q", a.playSpeed(), tt.Texts())
 	}
 	tt.Key(0, ui.KeyBackslash)
 	tt.Frame()
-	if a.speed != 1 || !says("1x") {
-		t.Fatalf("\\: %gx, texts %q", a.speed, tt.Texts())
+	if a.playSpeed() != 1 || !says("1x") {
+		t.Fatalf("\\: %gx, texts %q", a.playSpeed(), tt.Texts())
 	}
 	a.speedStep = 0.5
 	for range 10 {
 		tt.Key(0, ui.KeyBracketLeft)
 		tt.Frame()
 	}
-	if a.speed != minSpeed {
-		t.Fatalf("[ ×10 by 0.5: %gx, want %g", a.speed, minSpeed)
+	if a.playSpeed() != minSpeed {
+		t.Fatalf("[ ×10 by 0.5: %gx, want %g", a.playSpeed(), minSpeed)
 	}
 	tt.Key(ui.Cmd|ui.Shift, ui.KeyBracketRight)
 	tt.Frame()
-	if a.speed != minSpeed || a.seeThrough == 0 {
-		t.Fatalf("⌘⇧]: speed %g, 透明度 %g", a.speed, a.seeThrough)
+	if a.playSpeed() != minSpeed || a.seeThrough == 0 {
+		t.Fatalf("⌘⇧]: speed %g, 透明度 %g", a.playSpeed(), a.seeThrough)
 	}
 
 	a.cur().list[0].v.Live = &dy.Live{}
 	tt.Key(0, ui.KeyBracketRight)
 	tt.Frame()
-	if a.speed != minSpeed || !tt.HasText("直播不能调倍速") {
-		t.Fatalf("] on a live room: %gx, texts %q", a.speed, tt.Texts())
+	if a.playSpeed() != minSpeed || !tt.HasText("直播不能调倍速") {
+		t.Fatalf("] on a live room: %gx, texts %q", a.playSpeed(), tt.Texts())
 	}
 }
 

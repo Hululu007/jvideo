@@ -11,6 +11,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
@@ -326,7 +327,7 @@ type app struct {
 	sugSeq int  // the search box's changes, the last of which a suggestion waits for
 	dms    *dms // the direct messages open beside the page, or nil
 
-	speed               float64     // 1 as recorded
+	speeds              [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
 	speedStep           float64     // 调速步进, one of speedSteps; 0 for the default
 	keys                keyBindings // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides        map[string]string
@@ -410,6 +411,11 @@ type app struct {
 	quitFn              func()
 	uiScale             float32 // 界面大小, one of uiScales; 0 for 100% (#37)
 	tray                *mygo.Tray
+	// screenLocked is set while Windows shows the lock screen; screenLocks
+	// counts the locks so a stream that opens after an unlock still stays
+	// paused if the screen locked while it was opening (#212).
+	screenLocked bool
+	screenLocks  uint64
 	dmText              string // the bullet comment being written
 	dmBox               ui.Handle
 	later               map[string]bool // the videos in 稍后再看, by ID, as far as known
@@ -1453,10 +1459,11 @@ func (a *app) toggleAlwaysOnTop() {
 // minSpeed and maxSpeed bound the speed; the menus' speeds are presets in it.
 const minSpeed, maxSpeed = 0.25, 4.0
 
-// setSpeed plays every video at s, kept within the bounds to the hundredth,
-// and the ones to come. What is not a speed plays at 1x.
-func (a *app) setSpeed(s float64) {
-	a.speed = clampSpeed(s)
+// setSpeed plays m's videos at s, kept within the bounds to the hundredth,
+// and the ones to come; the other modes keep their own (#217). What is not a
+// speed plays at 1x.
+func (a *app) setSpeed(m appMode, s float64) {
+	a.speeds[m] = clampSpeed(s)
 	a.speedDue = time.Time{}
 	a.applyRate()
 }
@@ -1475,7 +1482,7 @@ const speedSettle = 120 * time.Millisecond
 // keySpeed records the speed a key chose; settleSpeed plays it once the
 // presses stop.
 func (a *app) keySpeed(s float64) {
-	a.speed = clampSpeed(s)
+	a.speeds[a.mode] = clampSpeed(s)
 	a.speedDue = a.clockNow().Add(speedSettle)
 }
 
@@ -1493,10 +1500,10 @@ func (a *app) settleSpeed(c *ui.Context) {
 	a.applyRate()
 }
 
-// applyRate plays every video at rate(), and the ones to come.
+// applyRate plays every mode's videos at its rateOf, and the ones to come.
 func (a *app) applyRate() {
-	r := a.rate()
-	a.speedBits.Store(math.Float64bits(r))
+	a.speedBits.Store(math.Float64bits(a.rate()))
+	r := a.rateOf(modeDouyin)
 	for _, p := range a.pages {
 		for _, sl := range p.list {
 			if sl.ap != nil {
@@ -1507,8 +1514,8 @@ func (a *app) applyRate() {
 			}
 		}
 	}
-	a.hgApplySpeed(r)
-	a.biliApplySpeed(r)
+	a.hgApplySpeed(a.rateOf(modeHongguo))
+	a.biliApplySpeed(a.rateOf(modeBili))
 }
 
 func (s *slot) pruneDanmaku(at, flightDur time.Duration) {
@@ -2867,7 +2874,7 @@ func (a *app) prepare(s *slot) {
 				s.seekTarget, s.seeking = resume, resume > 0 && s.live != nil
 			}
 			if s.live != nil && s.v.Live == nil {
-				s.live.SetSpeed(a.rate())
+				s.live.SetSpeed(a.rateOf(modeDouyin))
 			}
 			a.fill()
 		})
@@ -3830,6 +3837,14 @@ func Run() error {
 			}
 			a.unregisterBossKey()
 		})
+		if runtime.GOOS == "windows" {
+			offLock := mygo.Power.OnLockScreen(a.pauseOnScreenLock)
+			offUnlock := mygo.Power.OnUnlockScreen(func() { a.screenLocked = false })
+			a.win.OnClosed(func() {
+				offLock()
+				offUnlock()
+			})
+		}
 		a.win.OnClose(func(e *mygo.CloseEvent) {
 			if a.onWindowCloseRequest() {
 				e.PreventDefault()

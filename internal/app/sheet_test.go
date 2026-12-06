@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -514,6 +515,47 @@ func TestSubLineKeepsLikes(t *testing.T) {
 	likes, ok2 := tt.Find("♥ " + count(123456))
 	if !ok1 || !ok2 || likes.X+likes.W > 340 || likes.X < name.X+name.W || likes.Y > name.Y+name.H/2 || name.H > likes.H*1.5 {
 		t.Fatalf("name %+v, likes %+v; texts %q", name, likes, tt.Texts())
+	}
+}
+
+func TestCommentListLoadsMoreOnScroll(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+	sh := &sheet{
+		next: func() ([]dy.Comment, error) {
+			return []dy.Comment{{ID: "next", Text: "第二页评论"}}, nil
+		},
+	}
+	for i := range 24 {
+		sh.items = append(sh.items, dy.Comment{ID: fmt.Sprint(i), Text: fmt.Sprintf("评论第 %d 条", i)})
+	}
+	a.sheet = sh
+	tt := ui.NewTester(func(c *ui.Context) { a.commentPanel(c, sh) }, 1100, 760)
+	idle(t, tt)
+	if sh.fetching {
+		t.Fatal("opening the list loaded another page without scrolling")
+	}
+
+	tt.Scroll(150, 300, 0, 3000)
+	if !sh.fetching {
+		t.Fatalf("scroll to bottom did not load the next page: %q", tt.Texts())
+	}
+	before, ok := tt.Find("评论第 23 条")
+	if !ok {
+		t.Fatal("last comment on the first page is not visible")
+	}
+	tt.Scroll(150, 300, 0, 3000)
+	drain(t, a, func() bool { return !sh.fetching })
+	tt.Frame()
+	if len(sh.items) != 25 || sh.items[24].ID != "next" {
+		t.Fatalf("next page was not appended: %v", sh.items)
+	}
+	if after, ok := tt.Find("评论第 23 条"); !ok || math.Abs(float64(before.Y-after.Y)) > 0.5 {
+		t.Fatalf("last comment moved when the next page arrived: before %+v, after %+v", before, after)
+	}
+	select {
+	case <-a.posted:
+		t.Fatal("scrolling while the page was in flight started another request")
+	default:
 	}
 }
 

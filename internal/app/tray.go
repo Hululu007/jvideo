@@ -247,6 +247,23 @@ func (a *app) pausePlayback() {
 	}
 }
 
+// pauseOnScreenLock pauses what plays when Windows locks the screen (#212).
+// Unlocking does not resume it.
+func (a *app) pauseOnScreenLock() {
+	a.screenLocked = true
+	a.screenLocks++
+	a.pausePlayback()
+	a.syncAwake()
+	a.redraw()
+}
+
+// pauseOnOpen captures whether playback should start paused when a stream
+// finishes opening, even if the screen has unlocked by then.
+func (a *app) pauseOnOpen() func() bool {
+	locked, locks := a.screenLocked, a.screenLocks
+	return func() bool { return locked || locks != a.screenLocks }
+}
+
 // releaseAllDouyinSlots releases every open Douyin video/album/live slot while
 // preserving each slot's resume timestamp so reopening restores where it left off.
 func (a *app) releaseAllDouyinSlots() {

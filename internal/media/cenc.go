@@ -1557,6 +1557,11 @@ func (p *cencPlan) sortIndexLocked() {
 	})
 }
 
+// cencScanWindowBytes is the read-ahead window used when scanning uncached
+// fragment headers/moofs during ensureRange so one HTTP Range request covers
+// a moof header, its payload, and the immediately following mdat header.
+const cencScanWindowBytes = 32 << 10
+
 // ensureRange indexes any moofs covering [start, end). Headers and moofs wholly
 // contained in chunk need no separate upstream request.
 func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64, chunk []byte) error {
@@ -1570,11 +1575,39 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64, chunk []b
 		return chunk[offset-start : offset-start+size]
 	}
 	total := uint64(p.totalSize)
-	header := func(pos uint64) (mp4Box, error) {
-		if data := inline(pos, min(uint64(32), total-pos)); data != nil {
-			return parseBoxHeader(data, pos, total)
+	var winOff uint64
+	var winBuf []byte
+	readWindow := func(offset, size uint64) ([]byte, error) {
+		if data := inline(offset, size); data != nil {
+			return data, nil
 		}
-		return p.readBoxHeaderAt(ctx, pos, total)
+		if b, ok := p.lookupCached(offset, size); ok {
+			return b, nil
+		}
+		if len(winBuf) > 0 && offset >= winOff && offset+size <= winOff+uint64(len(winBuf)) {
+			rel := offset - winOff
+			return winBuf[rel : rel+size], nil
+		}
+		if offset+size > total {
+			return nil, io.ErrUnexpectedEOF
+		}
+		fetchLen := min(max(size, cencScanWindowBytes), total-offset)
+		data, err := p.readBytes(ctx, offset, fetchLen)
+		if err != nil {
+			return nil, err
+		}
+		winOff, winBuf = offset, data
+		return data[:size], nil
+	}
+	header := func(pos uint64) (mp4Box, error) {
+		if pos+8 > total {
+			return mp4Box{}, io.ErrUnexpectedEOF
+		}
+		data, err := readWindow(pos, min(uint64(32), total-pos))
+		if err != nil {
+			return mp4Box{}, err
+		}
+		return parseBoxHeader(data, pos, total)
 	}
 	first := sort.Search(len(p.sidx), func(i int) bool {
 		return p.sidx[i].offset+p.sidx[i].size > start
@@ -1621,7 +1654,14 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64, chunk []b
 				return err
 			}
 			if box.typ == fourCC("moof") {
-				if err := p.loadAndParseMoofLocked(ctx, box, inline(box.offset, box.size)); err != nil {
+				if box.size > cencMaxMoofBytes {
+					return fmt.Errorf("media: moof too large (%d bytes)", box.size)
+				}
+				moofBuf, err := readWindow(box.offset, box.size)
+				if err != nil {
+					return err
+				}
+				if err := p.loadAndParseMoofLocked(ctx, box, moofBuf); err != nil {
 					return err
 				}
 				p.parsedMoofs[se.offset] = true
@@ -1638,7 +1678,14 @@ func (p *cencPlan) ensureRange(ctx context.Context, start, end uint64, chunk []b
 				return fmt.Errorf("media: invalid fragment box %q at %d", string(box.typ[:]), p.fragScanPos)
 			}
 			if box.typ == fourCC("moof") && !p.parsedMoofs[box.offset] {
-				if err := p.loadAndParseMoofLocked(ctx, box, inline(box.offset, box.size)); err != nil {
+				if box.size > cencMaxMoofBytes {
+					return fmt.Errorf("media: moof too large (%d bytes)", box.size)
+				}
+				moofBuf, err := readWindow(box.offset, box.size)
+				if err != nil {
+					return err
+				}
+				if err := p.loadAndParseMoofLocked(ctx, box, moofBuf); err != nil {
 					return err
 				}
 				p.parsedMoofs[box.offset] = true

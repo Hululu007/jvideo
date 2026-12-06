@@ -148,3 +148,43 @@ func TestDouyinLinksOpenInApp(t *testing.T) {
 		}
 	}
 }
+
+// #215: a comment's text selects by dragging and copies with ⌘C, and its
+// menu copies a comment with a link in it whole; the link still opens.
+func TestCommentTextCopies(t *testing.T) {
+	t.Parallel()
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	const linked = "看看这个链接，后面还有正文"
+	start := strings.Index(linked, "链接")
+	a.sheet = &sheet{done: true, items: []dy.Comment{
+		{ID: "1", Author: "甲", Text: "这条评论可以复制"},
+		{ID: "2", Author: "乙", Text: linked, Links: []dy.CommentLink{{Start: start, End: start + len("链接"), Kind: dy.CommentURL, Target: "https://example.org/c"}}},
+	}}
+	tt := newTester(a)
+	r, ok := tt.Find("这条评论可以复制")
+	if !ok {
+		t.Fatalf("no comment: %q", tt.Texts())
+	}
+	tt.Press(r.X+1, r.Y+r.H/2)
+	tt.Move(r.X+r.W-1, r.Y+r.H/2)
+	tt.Release(r.X+r.W-1, r.Y+r.H/2)
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != "这条评论可以复制" {
+		t.Fatalf("dragged over the comment and pressed ⌘C: copied %q", got)
+	}
+
+	for _, item := range []string{"全选", "复制"} {
+		if err := tt.RightClick(linked); err != nil {
+			t.Fatal(err)
+		}
+		if err := tt.ChooseMenuItem(item); err != nil {
+			t.Fatalf("%s: %v; menu %q", item, err, tt.Menu())
+		}
+	}
+	if got := tt.Clipboard(); got != linked {
+		t.Fatalf("全选、复制 on the linked comment: copied %q", got)
+	}
+	if err := tt.Click("链接"); err != nil || len(tt.OpenedURLs()) != 1 {
+		t.Fatalf("the link in a selectable comment: %v, opened %q", err, tt.OpenedURLs())
+	}
+}

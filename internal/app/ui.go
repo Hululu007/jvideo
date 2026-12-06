@@ -1517,7 +1517,7 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, alpha float32, active boo
 			}
 			ui.Text(c, "· "+when).FontSize(onOff(a.portrait, float32(11.5), 12.5)).TextColor(ui.RGBA(255, 255, 255, 0.6)).SingleLine()
 		})
-		ui.Text(c, s.v.Desc).FontSize(descFont).TextColor(ui.RGBA(255, 255, 255, 0.88)).MaxLines(2).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
+		ui.Text(c, s.v.Desc).FontSize(descFont).TextColor(ui.RGBA(255, 255, 255, 0.88)).MaxLines(2).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).Selectable()
 		if m := s.v.Mix; m.ID != "" {
 			text := "合集 · " + m.Name
 			if m.Episode > 0 {
@@ -2601,10 +2601,10 @@ func (a *app) qualityMenu(c *ui.Context, s *slot) {
 // speedMenu chooses the speed, as Douyin's: 2x down to 0.75x.
 func (a *app) speedMenu(c *ui.Context) {
 	label := "倍速"
-	if a.speed != 0 && a.speed != 1 {
-		label = strconv.FormatFloat(a.speed, 'f', -1, 64) + "x"
+	if a.playSpeed() != 1 {
+		label = strconv.FormatFloat(a.playSpeed(), 'f', -1, 64) + "x"
 	}
-	b := chip(c.Key("speed"), label, a.speed != 0 && a.speed != 1)
+	b := chip(c.Key("speed"), label, a.playSpeed() != 1)
 	b.Label("倍速：" + label)
 	if b.Clicked() {
 		a.speedOpen = !a.speedOpen
@@ -2612,9 +2612,9 @@ func (a *app) speedMenu(c *ui.Context) {
 	barMenu(c, "speed-menu", b, &a.speedOpen, 84, func() {
 		for _, sp := range speeds {
 			name := strconv.FormatFloat(sp, 'f', -1, 64) + "x"
-			if choice(c, name, sp == a.speed || a.speed == 0 && sp == 1).Clicked() {
+			if choice(c, name, sp == a.playSpeed()).Clicked() {
 				a.speedOpen = false
-				a.setSpeed(sp)
+				a.setSpeed(a.mode, sp)
 			}
 		}
 	})
@@ -3238,6 +3238,12 @@ func (a *app) commentList(c *ui.Context, sh *sheet) {
 	}
 	sh.rows = append(sh.rows, commentRow{kind: rowFooter})
 	sh.list.KeepOffset = true
+	sh.list.NearEnd = 2
+	sh.list.EndReached = func(_ int) {
+		if len(sh.items) > 0 && sh.msg == "" {
+			a.moreComments(sh)
+		}
+	}
 	if sh.list.Key == nil {
 		sh.list.Key = func(i int) any {
 			r := sh.rows[i]
@@ -3501,9 +3507,9 @@ func (a *app) commentBody(c *ui.Context, sh *sheet, cm dy.Comment, size float32)
 	} else if cm.Text != "" {
 		spans, pics := a.emojiSpans(cm.Text, size, 0)
 		if len(pics) == 0 {
-			ui.Text(c, cm.Text).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text)
+			ui.Text(c, cm.Text).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Selectable()
 		} else {
-			ui.RichText(c, spans...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Label(cm.Text).DrawObjects(pics.draw)
+			ui.RichText(c, spans...).FontSize(size).LineHeight(cmLineHeight).TextColor(pal.text).Label(cm.Text).DrawObjects(pics.draw).Selectable()
 		}
 	}
 	for i, pic := range cm.Pics {

@@ -885,6 +885,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 	bp.errMsg = ""
 
 	gen := bp.loadGen
+	pauseOnOpen := a.pauseOnOpen()
 	bvid := bp.video.BVID
 	qn := bp.wantQN
 	svc := b.svc
@@ -1043,7 +1044,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 			if dur := bp.duration(); dur > 2*time.Second && startPos >= dur-time.Second {
 				startPos = 0
 			}
-			speed := a.speed
+			speed := a.speedOf(modeBili)
 			if speed <= 0 {
 				speed = 1
 			}
@@ -1055,7 +1056,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 				bp.resume = 0
 			}
 			volumeNow.Store(a.loudness())
-			if bp.resumePaused {
+			if bp.resumePaused || pauseOnOpen() {
 				bp.resumePaused = false
 				bp.paused = true
 				bp.pauseMedia()
@@ -1435,6 +1436,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 	}
 
 	resume := bp.resume
+	pauseOnOpen := a.pauseOnOpen()
 	bp.releasePlayer()
 	ctx, cancel := context.WithCancel(context.Background())
 	bp.cancel = cancel
@@ -1484,7 +1486,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 			bp.pl = pl
 			bp.errMsg = ""
 			bp.finished = false
-			speed := a.speed
+			speed := a.speedOf(modeBili)
 			if speed <= 0 {
 				speed = 1
 			}
@@ -1493,7 +1495,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 				bp.seekMedia(resume)
 			}
 			volumeNow.Store(a.loudness())
-			if bp.resumePaused {
+			if bp.resumePaused || pauseOnOpen() {
 				bp.resumePaused = false
 				bp.paused = true
 				bp.pauseMedia()
@@ -1693,6 +1695,35 @@ func watchFootMaxHeight(winH float32, descOpen bool) float32 {
 	return min(float32(260), max(float32(170), avail*0.34))
 }
 
+// watchDesc is the description under a watch page's stage: two lines until
+// 展开 opens the rest, its text selectable to copy (#215). text draws it at
+// lines, 0 for all, and returns its paragraph; more, if not nil, draws what
+// only the opened description shows. 展开 shows only while there is more.
+func watchDesc(c *ui.Context, key string, open *bool, scroll *ui.ScrollState, text func(lines int) ui.Element, more func()) {
+	ui.Column(c.Key(key)).FillWidth().AlignItems(ui.Stretch).Gap(2).Label("简介").Children(func() {
+		cut := false
+		if text != nil {
+			cut = text(onOff(*open, 0, 2)).Truncated()
+		}
+		if *open && more != nil {
+			more()
+		}
+		if (*open || cut || more != nil) && biliTextButton(c, key+":toggle", onOff(*open, "收起", "展开")) {
+			*open = !*open
+			scroll.Y = 0
+		}
+	})
+}
+
+// descRuns is a B 站 description at lines: its links open where they
+// point, as a comment's.
+func (a *app) descRuns(c *ui.Context, desc string, lines int) ui.Element {
+	if biliLinkPattern.MatchString(desc) {
+		return a.biliCommentRuns(c, nil, bili.Comment{Content: desc}, 13, lines)
+	}
+	return ui.Text(c, desc).FontSize(13).TextColor(pal.muted).MaxLines(lines).Selectable()
+}
+
 // biliWatchToolbarAndDesc reads under the danmaku bar: what the video is
 // about first, then what to do with it. A long description, opened, scrolls
 // in the room watchFootMaxHeight leaves.
@@ -1700,19 +1731,7 @@ func (a *app) biliWatchToolbarAndDesc(c *ui.Context, bp *biliPlayer, winH float3
 	ui.Scroll(c.Key("bili-watch-foot:"+bp.video.BVID)).MaxHeight(watchFootMaxHeight(winH, bp.descOpen)).Shrink(0).FillWidth().
 		AlignItems(ui.Stretch).Padding(16, 2, 0, 2).Gap(14).TrackScroll(&bp.footScroll).Children(func() {
 		if desc := strings.TrimSpace(bp.video.Desc); desc != "" {
-			btn := ui.ButtonBase(c.Key("bili-desc-toggle")).Column().FillWidth().AlignItems(ui.Stretch).FocusRing(false).Label("简介")
-			btn.Children(func() {
-				lines := onOff(bp.descOpen, 0, 2)
-				if biliLinkPattern.MatchString(desc) { // its links open where they point, as a comment's
-					a.biliCommentRuns(c, nil, bili.Comment{Content: desc}, 13, lines)
-					return
-				}
-				ui.Text(c, desc).FontSize(13).TextColor(onOff(btn.Hovered(), pal.text, pal.muted)).MaxLines(lines)
-			})
-			if btn.Clicked() {
-				bp.descOpen = !bp.descOpen
-				bp.footScroll.Y = 0
-			}
+			watchDesc(c, "bili-desc", &bp.descOpen, &bp.footScroll, func(lines int) ui.Element { return a.descRuns(c, desc, lines) }, nil)
 		}
 		ui.Row(c.Key("bili-watch-actions")).Gap(10).AlignItems(ui.Center).Children(func() {
 			if bp.pgc == nil || (bp.video.AID > 0 && strings.HasPrefix(bp.video.BVID, "BV")) {
@@ -1852,12 +1871,12 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 					if overBar || bp.hud.overlayHovered {
 						pt = dmPointer{}
 					}
-					t := bp.at() - time.Duration(float64(late)*a.playSpeed())
+					t := bp.at() - time.Duration(float64(late)*a.speedOf(modeBili))
 					flying, next := flyDanmakuArea(a, &bp.dm, bp.danmaku, func(d bili.Danmaku) dy.Danmaku {
 						return dy.Danmaku{At: d.At, Text: d.Text}
 					}, t, w, h, pt)
 					if next > 0 {
-						next = time.Duration(float64(next) / a.playSpeed())
+						next = time.Duration(float64(next) / a.speedOf(modeBili))
 					}
 					return flying, next
 				})
@@ -2279,10 +2298,10 @@ func (a *app) biliQualityMenu(c *ui.Context, bp *biliPlayer) {
 
 func (a *app) biliSpeedMenu(c *ui.Context, bp *biliPlayer) {
 	label := "倍速"
-	if a.speed != 0 && a.speed != 1 {
-		label = strconv.FormatFloat(a.speed, 'f', -1, 64) + "x"
+	if a.speedOf(modeBili) != 1 {
+		label = strconv.FormatFloat(a.speedOf(modeBili), 'f', -1, 64) + "x"
 	}
-	btn := chip(c.Key("bili-speed"), label, a.speed != 0 && a.speed != 1)
+	btn := chip(c.Key("bili-speed"), label, a.speedOf(modeBili) != 1)
 	btn.Label("倍速：" + label)
 	if btn.Clicked() {
 		bp.speedOpen = !bp.speedOpen
@@ -2293,9 +2312,9 @@ func (a *app) biliSpeedMenu(c *ui.Context, bp *biliPlayer) {
 	barMenu(c, "bili-speed-menu", btn, &bp.speedOpen, 84, func() {
 		for _, sp := range speeds {
 			name := strconv.FormatFloat(sp, 'f', -1, 64) + "x"
-			if choice(c, name, sp == a.speed || a.speed == 0 && sp == 1).Clicked() {
+			if choice(c, name, sp == a.speedOf(modeBili)).Clicked() {
 				bp.speedOpen = false
-				a.setSpeed(sp)
+				a.setSpeed(modeBili, sp)
 			}
 		}
 	})
