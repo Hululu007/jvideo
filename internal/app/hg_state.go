@@ -253,7 +253,7 @@ type hgApp struct {
 	hot          hg.HotSearch
 	hotLoaded    bool
 	hotLoading   bool
-	hotErr       string
+	hotFailed    bool // waits for hgRetryIfErrored, not the next frame
 	sugs         []string
 	sugFor       string
 	sugSeq       int
@@ -527,6 +527,10 @@ func (a *app) hgRetryIfErrored() {
 		return
 	}
 	h := a.hg
+	if h.hotFailed {
+		h.hotFailed = false
+		a.hgLoadHotSearch()
+	}
 	if p := h.top(); p != nil {
 		switch p.kind {
 		case hgPageSearch:
@@ -657,11 +661,10 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 
 func (a *app) hgLoadHotSearch() {
 	h := a.hg
-	if h == nil || h.svc == nil || h.hotLoaded || h.hotLoading || h.hotErr != "" {
+	if h == nil || h.svc == nil || h.hotLoaded || h.hotLoading || h.hotFailed {
 		return
 	}
 	h.hotLoading = true
-	h.hotErr = ""
 	svc := h.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
@@ -672,12 +675,11 @@ func (a *app) hgLoadHotSearch() {
 				return
 			}
 			h.hotLoading = false
-			if err != nil {
-				h.hotErr = err.Error()
-				return
+			h.hotFailed = err != nil
+			if err == nil {
+				h.hot = hot
+				h.hotLoaded = true
 			}
-			h.hot = hot
-			h.hotLoaded = true
 		})
 	}()
 }
