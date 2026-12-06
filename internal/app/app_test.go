@@ -1914,7 +1914,7 @@ func TestBarTimeTabularWidth(t *testing.T) {
 
 	var baseW, baseDanmakuX float32
 	a.dragging = true
-	for i, sec := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 44, 671, 2328, 3539} {
+	for i, sec := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 44, 427, 671, 2328, 3539} {
 		a.dragAt = float32(sec) / float32(dur/time.Second)
 		tt.Frame()
 		want := clock(time.Duration(sec)*time.Second) + " / " + clock(dur)

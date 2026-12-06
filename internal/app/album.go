@@ -807,7 +807,7 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 			if iconButton(c.Key("toggle"), onOff(a.paused, iconPlay, iconPause), 16, white, onOff(a.paused, "播放", "暂停")).Clicked() {
 				a.toggle()
 			}
-			ui.Text(c, albumCount(s)).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 2).
+			ui.Text(c, albumCount(s)).FontSize(12).FontWeight(500).FontFeatures("tnum", "kern=0").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 6, 0, 2).
 				SingleLine().Shrink(1).MinWidth(0)
 			ui.Box(c).Grow(1)
 			if fits(75) && toggleChip(c.Key("next"), "连播", a.autoNext).Clicked() {

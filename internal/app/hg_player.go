@@ -2016,7 +2016,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 			if compactTime {
 				timeLabel = clock(shown)
 			}
-			ui.Text(c, timeLabel).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
+			ui.Text(c, timeLabel).FontSize(12).FontWeight(500).FontFeatures("tnum", "kern=0").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
 
 			if show[hgBarDanmaku] && chip(c.Key("hg-danmaku"), "弹", !a.dmOff).Label(onOff(a.dmOff, "开启弹幕", "关闭弹幕")).Clicked() {
 				a.dmOff = !a.dmOff
@@ -2208,7 +2208,7 @@ func (a *app) hgProgress(c *ui.Context, hp *hgPlayer, at, dur time.Duration) {
 			x := max(0, min(w-tipW, w*pointer-tipW/2))
 			ui.Box(c.Key("hg-tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(22).Radius(6).Center().
 				Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-				ui.Text(c, clock(time.Duration(float64(dur)*float64(pointer)))).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white)
+				ui.Text(c, clock(time.Duration(float64(dur)*float64(pointer)))).FontSize(11.5).FontWeight(600).FontFeatures("tnum", "kern=0").TextColor(white)
 			})
 		})
 	}

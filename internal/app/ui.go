@@ -1635,7 +1635,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 				if compactTime {
 					timeLabel = clock(shown)
 				}
-				ui.Text(c, timeLabel).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
+				ui.Text(c, timeLabel).FontSize(12).FontWeight(500).FontFeatures("tnum", "kern=0").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
 				if show[barDanmaku] && chip(c.Key("danmaku"), "弹幕", !a.dmOff).Clicked() {
 					a.dmOff = !a.dmOff
 				}
@@ -2486,7 +2486,7 @@ func (a *app) progress(c *ui.Context, s *slot, at, of time.Duration) {
 			x := max(0, min(w-tipW, w*pointer-tipW/2))
 			ui.Box(c.Key("tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(22).Radius(6).Center().
 				Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-				ui.Text(c, clock(time.Duration(float64(of)*float64(pointer)))).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white)
+				ui.Text(c, clock(time.Duration(float64(of)*float64(pointer)))).FontSize(11.5).FontWeight(600).FontFeatures("tnum", "kern=0").TextColor(white)
 			})
 		})
 	}

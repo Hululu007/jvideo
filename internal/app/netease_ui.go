@@ -1087,9 +1087,9 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 				if p.dragging && dur > 0 {
 					showPos = time.Duration(float64(dur) * float64(p.dragAt))
 				}
-				ui.Text(c, neteaseFormatDuration(showPos)).FontSize(11).FontFeatures("tnum").TextColor(pal.faint).Width(38)
+				ui.Text(c, neteaseFormatDuration(showPos)).FontSize(11).FontFeatures("tnum", "kern=0").TextColor(pal.faint).Width(38)
 				a.neteaseProgressBar(c, p, pos, dur, playing)
-				ui.Text(c, neteaseFormatDuration(dur)).FontSize(11).FontFeatures("tnum").TextColor(pal.faint).Width(38)
+				ui.Text(c, neteaseFormatDuration(dur)).FontSize(11).FontFeatures("tnum", "kern=0").TextColor(pal.faint).Width(38)
 			})
 		})
 
