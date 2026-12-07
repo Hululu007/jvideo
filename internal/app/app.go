@@ -3806,6 +3806,9 @@ func Run() error {
 		}
 	})
 	mygo.App.WhenReady(func() {
+		// mygo.App.Run points SetCrashOutput at PathLogs/crash.log;
+		// restore Jvideo/logs/crash.log so crashes and diagnostics stay together.
+		setCrashLog(logDir())
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     a.windowTitle(),
 			Hidden:    os.Getenv("DY_LIVE_WRITE") != "",
