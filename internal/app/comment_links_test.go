@@ -152,7 +152,6 @@ func TestDouyinLinksOpenInApp(t *testing.T) {
 // #215: a comment's text selects by dragging and copies with ⌘C, and its
 // menu copies a comment with a link in it whole; the link still opens.
 func TestCommentTextCopies(t *testing.T) {
-	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
 	const linked = "看看这个链接，后面还有正文"
 	start := strings.Index(linked, "链接")

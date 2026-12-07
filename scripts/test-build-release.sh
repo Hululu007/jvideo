@@ -93,4 +93,8 @@ remaining=("$repo"/build.noindex/release-*)
 # 5. --prune-only succeeds cleanly on an empty build.noindex (Bash 3.2 set -u safe).
 JVIDEO_REPO="$repo" "$build_script" --prune-only
 
+# 6. Repo mygo.json declares macOS 13.0 minimumSystemVersion to match Go 1.27 darwin minos (#248).
+min_macos=$(plutil -extract macos.minimumSystemVersion raw -o - "$script_dir/../mygo.json" 2>/dev/null || true)
+[[ $min_macos == "13.0" ]] || { echo "expected repo mygo.json macos.minimumSystemVersion == 13.0, got '$min_macos'" >&2; exit 1; }
+
 echo "PASS: test-build-release.sh"

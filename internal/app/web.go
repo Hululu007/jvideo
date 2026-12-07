@@ -34,8 +34,9 @@ var installWebView2Fn = wv2.InstallRuntime
 type web struct {
 	a              *app
 	v              *mygo.WebView
-	openFn         func(url string) error          // test hook overriding NewWebView/LoadURL
-	cookiesFn      func() ([]dy.Cookie, error)     // test hook overriding WebKit cookie reads
+	openFn         func(url string) error                           // test hook overriding NewWebView/LoadURL
+	evalFn         func(ctx context.Context, js string) ([]byte, error) // test hook overriding WebKit JS evaluation
+	cookiesFn      func() ([]dy.Cookie, error)                      // test hook overriding WebKit cookie reads
 	httpCheckFn    func([]dy.Cookie) (bool, error) // test hook overriding CheckLogin in startLogin
 	clearCookiesFn func()                          // test hook overriding siteCookies deletion in logout
 	authGen        atomic.Uint64                   // bumped on logout and explicit login to fence startLogin
@@ -280,6 +281,9 @@ func (w *web) page(ctx context.Context) (*mygo.Page, error) {
 }
 
 func (w *web) Eval(ctx context.Context, js string) ([]byte, error) {
+	if w.evalFn != nil {
+		return w.evalFn(ctx, js)
+	}
 	defer w.use()()
 	p, err := w.page(ctx)
 	if err != nil {
@@ -1201,20 +1205,26 @@ func (a *app) loginPanel(c *ui.Context) {
 		})
 	})
 	if wasOpen && !a.loginOpen {
-		verifying := a.login.verify && a.login.stop != nil
-		if a.login.stop != nil {
-			a.login.stop()
-		}
-		a.loginGen++
-		a.web.layout = false
-		a.login = login{}
-		if verifying { // a verification let go unpassed: its challenge goes with the page
+		if a.cancelLogin() { // a verification let go unpassed: its challenge goes with the page
 			a.web.destroy()
 		} else {
 			a.web.touch()
 		}
 	}
 	a.settleAccountLogin()
+}
+
+// cancelLogin stops any active Douyin login or verification flow, invalidates
+// pending goroutine callbacks via loginGen, and resets the login modal state.
+// It reports whether an unpassed verification challenge was cancelled.
+func (a *app) cancelLogin() bool {
+	verifying := a.login.verify && a.login.stop != nil
+	if a.login.stop != nil {
+		a.login.stop()
+	}
+	a.loginGen++
+	a.loginOpen, a.web.layout, a.login = false, false, login{}
+	return verifying
 }
 
 // verify shows Douyin's verification (dy.ErrVerify) over the window for the

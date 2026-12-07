@@ -923,7 +923,7 @@ func TestDockLabelsSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	body, _ := tt.Find("声音标准化")
+	body, _ := tt.Find("音量均衡")
 	for i := 0; tt.Click("侧栏显示文字开关") != nil; i++ { // in 窗口, below the fold
 		if i == 10 {
 			t.Fatalf("settings missing 侧栏显示文字: %q", tt.Texts())

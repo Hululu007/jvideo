@@ -216,11 +216,15 @@ type stageHUD struct {
 }
 
 // want updates stage pointer activity for s and reports whether the HUD should
-// be visible and how long until it should auto-hide.
-func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned bool) (show bool, hideIn time.Duration) {
+// be visible and how long until it should auto-hide. In clear screen mode (#247),
+// switching videos does not wake the bottom controls bar so browsing stays
+// picture-only until the user moves the pointer or hovers the bar.
+func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
 	if h.slot != s {
 		h.slot = s
-		h.activeAt = now
+		if !clear {
+			h.activeAt = now
+		}
 	}
 	switch {
 	case over && (!h.wasOver || px != h.pointerX || py != h.pointerY):
@@ -241,6 +245,28 @@ func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned boo
 		return true, controlsHideAfter - elapsed
 	}
 	return false, 0
+}
+
+// setClear switches 清屏 (#247): hides captions, rail, and danmaku, and drops
+// the idle controls timer so enabling it via J, context menu, or settings
+// immediately leaves only the video (while hovering the bottom bar or pausing
+// still shows it).
+func (a *app) setClear(on bool) {
+	a.clear = on
+	if on {
+		a.stageHUD.activeAt = time.Time{}
+		if a.hg != nil && a.hg.player != nil {
+			a.hg.player.hud.activeAt = time.Time{}
+		}
+		if a.bili != nil {
+			if a.bili.player != nil {
+				a.bili.player.hud.activeAt = time.Time{}
+			}
+			if a.bili.live != nil {
+				a.bili.live.hud.activeAt = time.Time{}
+			}
+		}
+	}
 }
 
 // app is read and changed on the main thread: by the view, and by goroutines through post.
@@ -267,7 +293,8 @@ type app struct {
 	likeBurst           likeHeartBurst
 	likeHearts          []likeHeart
 	likeHeartSeq        int
-	sheet               *sheet // the comments open beside the video, or nil
+	sheet               *sheet  // the comments open beside the video, or nil
+	commentsW           float32 // 抖音右侧评论区拖左边缘调后的宽度；0 表示跟随窗口默认宽度 (#226)
 	group               groupPreview
 	picViewer           picViewer
 	liveChat            *liveRoomView
@@ -342,6 +369,11 @@ type app struct {
 	speedDue            time.Time     // when the speed the keys set reaches the players; zero once it has
 	fwd                 forward       // → held down (shortcuts.go)
 	autoNext            bool          // 连播: the next video once one ends, rather than again
+	reverseNext         bool          // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
+	followLatest        bool          // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
+	blurAction          string        // 切走窗口时, one of blurActions (#220)
+	blurResume          func()        // plays on what leaving the app paused, as it comes back
+	blurPip             bool          // 小窗 opened as the app was left, closed as it comes back
 	skipLive            bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
 	skipAds             bool          // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
 	autoHideHUD         bool          // 自动隐藏界面: auto-hide Douyin stage controls/caption/rail when pointer is idle
@@ -392,6 +424,7 @@ type app struct {
 	volumeHeld          bool           // the volume slider pressed: it stays open while the drag strays
 	pip                 *mygo.Window   // 小窗, which shows the current video over other windows
 	pipOn               bool
+	pipRatio            float64 // the width/height of the picture 小窗 was last shaped to (fitPip), 0 for none yet
 	biliAutoPipActive   bool    // true when the active 小窗 was opened automatically by Bilibili navigation
 	alwaysOnTop         bool    // 窗口置顶: session-only, resets to false on restart
 	seeThrough          float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
@@ -565,6 +598,7 @@ type app struct {
 	downloadConfirmOff bool   // false (default): ask for confirmation before starting a download
 	pickingDownloadDir bool
 	dlConfirm          *downloadConfirm // confirmation modal before starting a Douyin download
+	dl                 dyDownloads      // 抖音 下载列表 (dy_download.go)
 	downloads          []*downloadTask  // active and recently finished Douyin download tasks
 	nextDownloadID     int
 	pickDownloadDirFn  func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
@@ -917,32 +951,55 @@ func (a *app) toggleFollow(secUID, uid, name string, fallback int) {
 				}
 				a.adjustProfileFollowers(secUID, -step)
 				a.toast = onOff(want, "关注", "取消关注") + "没成功：" + err.Error()
-				if errors.Is(err, dy.ErrNeedLogin) {
+				switch {
+				case errors.Is(err, dy.ErrNeedLogin):
 					a.recheckLogin(onOff(want, "关注", "取消关注"))
+				case a.verifyPassport(err, func(b []byte) {
+					st, err := dy.FollowStatus(b, want)
+					if err != nil {
+						a.toast = onOff(want, "关注", "取消关注") + "没成功：" + err.Error()
+						return
+					}
+					a.adjustProfileFollowers(secUID, step)
+					a.followed(secUID, name, st, want, nil, time.Time{})
+				}):
 				}
 				return
 			}
-			a.followState[secUID] = st
-			if a.me.Following+step >= 0 {
-				a.me.Following += step
-			}
-			if want {
-				if video != nil && video.v.AuthorID == secUID && a.mode == modeDouyin && a.shownVideo() == video && a.lastNav == nav {
-					a.followConfirmation = followConfirmation{video, a.clockNow().Add(followConfirmationTime)}
-				}
-				if name != "" {
-					a.toast = "已关注 " + name
-				} else {
-					a.toast = "已关注"
-				}
-			} else {
-				a.toast = "已取消关注"
-			}
-			// 关注's list has changed: fetched now, or as 关注 is next entered.
-			a.accountSync().follows.at = time.Time{}
-			a.refreshFollows()
+			a.followed(secUID, name, st, want, video, nav)
 		})
 	}()
+}
+
+// followed shows secUID's follow, st, as Douyin took it, and on a follow
+// from video's slot, still shown as nav left it, the follow's confirmation.
+func (a *app) followed(secUID, name string, st int, want bool, video *slot, nav time.Time) {
+	if a.followState == nil {
+		a.followState = map[string]int{}
+	}
+	a.followState[secUID] = st
+	step := -1
+	if want {
+		step = 1
+	}
+	if a.me.Following+step >= 0 {
+		a.me.Following += step
+	}
+	if want {
+		if video != nil && video.v.AuthorID == secUID && a.mode == modeDouyin && a.shownVideo() == video && a.lastNav == nav {
+			a.followConfirmation = followConfirmation{video, a.clockNow().Add(followConfirmationTime)}
+		}
+		if name != "" {
+			a.toast = "已关注 " + name
+		} else {
+			a.toast = "已关注"
+		}
+	} else {
+		a.toast = "已取消关注"
+	}
+	// 关注's list has changed: fetched now, or as 关注 is next entered.
+	a.accountSync().follows.at = time.Time{}
+	a.refreshFollows()
 }
 
 func (a *app) adjustProfileFollowers(secUID string, delta int) {
@@ -977,8 +1034,15 @@ func (a *app) write(s *slot, busy, on *bool, n *int, send func(string, bool) err
 			if err != nil {
 				*on, *n = !want, *n-step
 				a.toast = onOff(want, "", "取消") + what + "没成功：" + err.Error()
-				if errors.Is(err, dy.ErrNeedLogin) {
+				switch {
+				case errors.Is(err, dy.ErrNeedLogin):
 					a.recheckLogin(onOff(want, "", "取消") + what)
+				case a.verifyPassport(err, func([]byte) {
+					if *on != want {
+						*on, *n = want, *n+step
+					}
+					a.toast = "验证通过，已" + onOff(want, "", "取消") + what
+				}):
 				}
 			}
 		})
@@ -1031,8 +1095,15 @@ func (a *app) toggleCommentLike(sh *sheet, id string, reply bool) {
 				cm.Liked, cm.Likes = !want, cm.Likes-step
 			}
 			a.toast = onOff(want, "", "取消") + "赞评论没成功：" + err.Error()
-			if errors.Is(err, dy.ErrNeedLogin) {
+			switch {
+			case errors.Is(err, dy.ErrNeedLogin):
 				a.recheckLogin(onOff(want, "", "取消") + "赞评论")
+			case a.verifyPassport(err, func([]byte) {
+				if cm := sh.find(id); cm != nil && cm.Liked != want {
+					cm.Liked, cm.Likes = want, cm.Likes+step
+				}
+				a.toast = "验证通过，已" + onOff(want, "", "取消") + "赞评论"
+			}):
 			}
 		})
 	}()
@@ -1057,6 +1128,116 @@ func (a *app) applyLoginRecheck(what string, st loginCheck) {
 	a.signedIn = false
 	a.accountGen++
 	a.openLogin()
+}
+
+var (
+	passportWaitTimeout = 15 * time.Second
+	captchaPollInterval = 500 * time.Millisecond
+)
+
+// verifyPassport, for a write Douyin held for the account's identity
+// verification (dy.ErrVerifyPassport, #260), shows douyinHome over the
+// window and has it send the held write again: on that answer Douyin's SDK
+// brings its 短信 / 扫码 verification up over the page, and once the user is
+// through the write goes once more. landed runs with Douyin's answer when
+// it took the write; nothing else sends it again, so it lands at most once.
+// It tells whether err was such a write.
+func (a *app) verifyPassport(err error, landed func([]byte)) bool {
+	var pe *dy.PassportError
+	if !errors.As(err, &pe) {
+		return false
+	}
+	if a.loginOpen { // the panel holds the page for something else: this write stays refused
+		return true
+	}
+	wasFull := a.web.v != nil && !a.web.signOnly
+	if err := a.web.open(douyinHome); err != nil {
+		a.toast = "验证页打不开：" + err.Error()
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	a.loginOpen, a.web.layout = true, true
+	a.login = login{verify: true, stop: cancel}
+	a.loginGen++
+	gen := a.loginGen
+	go func() {
+		defer cancel()
+		if wasFull { // past the old document, as verify waits
+			select {
+			case <-ctx.Done():
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		b, err := a.passPassport(ctx, pe)
+		if err == nil && a.c != nil {
+			_ = a.c.RefreshGuard()
+		}
+		a.post(func() {
+			if a.loginGen != gen { // closed already
+				return
+			}
+			a.loginOpen, a.web.layout, a.login = false, false, login{}
+			a.loginGen++
+			if err != nil {
+				a.web.destroy() // not its failed verification for the next try
+				a.toast = "身份验证没有完成：" + err.Error()
+				return
+			}
+			a.web.touch()
+			landed(b)
+		})
+	}()
+	return true
+}
+
+// passPassport sends pe's write from the laid-out page until Douyin takes
+// it: held again, it waits for Douyin's verification to come up over the
+// page and go, then sends it once more, three times at most.
+func (a *app) passPassport(ctx context.Context, pe *dy.PassportError) ([]byte, error) {
+	if _, err := a.web.Eval(ctx, `while (!(innerWidth > 0 && innerHeight > 0)) await new Promise(r => setTimeout(r, 100));
+while (document.readyState !== "complete") await new Promise(r => setTimeout(r, 100));
+return true;`); err != nil {
+		return nil, err
+	}
+	for round := 1; ; round++ {
+		b, err := pe.Resend(ctx)
+		if !errors.Is(err, dy.ErrVerifyPassport) || round == 3 {
+			return b, err
+		}
+		if !a.web.waitCaptcha(ctx, true, passportWaitTimeout) {
+			return nil, errors.New("抖音的身份验证没有出现，可在抖音 App 里完成验证后再试")
+		}
+		if !a.web.waitCaptcha(ctx, false, 0) {
+			return nil, ctx.Err()
+		}
+	}
+}
+
+// waitCaptcha waits, up to within (none: as long as ctx), until the page
+// shows Douyin's verification, or with shown false until it no longer does.
+func (w *web) waitCaptcha(ctx context.Context, shown bool, within time.Duration) bool {
+	if within > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, within)
+		defer cancel()
+	}
+	for {
+		switch w.captchaState(ctx) {
+		case captchaShown, captchaHidden:
+			if shown {
+				return true
+			}
+		case captchaNone:
+			if !shown {
+				return true
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(captchaPollInterval):
+		}
+	}
 }
 
 // loadShareFriends asks again whom Douyin's share panel offers, as the
@@ -1279,6 +1460,13 @@ func (a *app) toggleLater(v dy.Video) {
 			if err != nil {
 				a.later[v.ID] = !on
 				a.toast = onOff(on, "加入", "移出") + "稍后再看没成功：" + err.Error()
+				a.verifyPassport(err, func([]byte) {
+					if a.later == nil {
+						a.later = map[string]bool{}
+					}
+					a.later[v.ID] = on
+					a.toast = onOff(on, "已加入稍后再看", "已移出稍后再看")
+				})
 				return
 			}
 			a.toast = onOff(on, "已加入稍后再看", "已移出稍后再看")
@@ -1312,6 +1500,7 @@ func (a *app) sendBullet(s *slot) {
 					s.danmaku = slices.Delete(s.danmaku, j, j+1)
 				}
 				a.toast = "弹幕没发出去：" + err.Error()
+				a.verifyPassport(err, func([]byte) { a.toast = "弹幕已发送" })
 				return
 			}
 			a.toast = "弹幕已发送"
@@ -1336,6 +1525,7 @@ func (a *app) setPipMode(on, inactive bool) {
 	a.pipOn = on
 	if !on {
 		a.biliAutoPipActive = false
+		a.blurPip = false
 		a.pipVideo.hide()
 		if a.pip != nil {
 			w := a.pip
@@ -1346,6 +1536,7 @@ func (a *app) setPipMode(on, inactive bool) {
 		a.redraw()
 		return
 	}
+	a.pipRatio = 0    // shaped to the picture as it first shows
 	if a.win == nil { // a test's view
 		return
 	}
@@ -1376,7 +1567,7 @@ func (a *app) setPipMode(on, inactive bool) {
 	w.OnClosed(func() {
 		if a.pip == w { // closed from its own window
 			a.pipVideo.hide()
-			a.pip, a.pipOn, a.biliAutoPipActive = nil, false, false
+			a.pip, a.pipOn, a.biliAutoPipActive, a.blurPip = nil, false, false, false
 			a.stopDetachedBiliPip()
 			if a.mode != modeBili {
 				a.showMain()
@@ -1387,6 +1578,43 @@ func (a *app) setPipMode(on, inactive bool) {
 	if !inactive && a.mode != modeBili {
 		a.win.Minimize()
 	}
+}
+
+// pipMinSide is the least 小窗's shorter side can be.
+const pipMinSide = 135
+
+// fitPip shapes 小窗 to a picture w×h as it shows, and again as another of
+// another shape plays or a live stream's size comes (#252): a portrait
+// picture gets a portrait window, not a landscape one with bars beside it,
+// and resizing keeps that shape.
+func (a *app) fitPip(w, h int) {
+	if w <= 0 || h <= 0 {
+		return
+	}
+	r := float64(w) / float64(h)
+	if math.Abs(r-a.pipRatio) < 0.01 {
+		return
+	}
+	a.pipRatio = r
+	if a.pip == nil {
+		return
+	}
+	cw, ch := a.pip.ContentSize()
+	nw, nh := pipFit(cw, ch, w, h)
+	a.pip.SetMinimumSize(onOff(w >= h, pipMinSide*16/9, pipMinSide), onOff(w >= h, pipMinSide, pipMinSide*16/9))
+	a.pip.SetAspectRatio(r)
+	a.pip.SetContentSize(nw, nh)
+}
+
+// pipFit is the size 小窗 of cw×ch takes for a picture w×h: its longer side
+// kept, so a 小窗 made bigger stays so, the other one to the picture's
+// shape, never under pipMinSide.
+func pipFit(cw, ch, w, h int) (int, int) {
+	long := max(cw, ch, pipMinSide*16/9)
+	if w >= h {
+		return long, max(pipMinSide, long*h/w)
+	}
+	return max(pipMinSide, long*w/h), long
 }
 
 // leavePip, from 小窗's 回到主窗口 and Escape, plays the video in the main
@@ -2006,7 +2234,7 @@ func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 	}
 	switch t {
 	case sheetTabMix:
-		p.title = "合集：" + sh.v.Mix.Name
+		p.title = mixTitle + sh.v.Mix.Name
 	case sheetTabAuthor:
 		p.title, p.authorID = "@"+sh.v.Author, sh.v.AuthorID
 	}
@@ -2020,7 +2248,7 @@ func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 
 // openMix opens v's series, unless p is it already.
 func (a *app) openMix(p *page, v dy.Video) {
-	if title := "合集：" + v.Mix.Name; p.title != title {
+	if title := mixTitle + v.Mix.Name; p.title != title {
 		a.open(&page{title: title, next: a.c.MixVideos(v.Mix.ID), grid: true})
 	}
 }
@@ -2202,6 +2430,14 @@ func (a *app) escape() {
 		a.relations.open = false
 		return
 	}
+	if a.dlConfirm != nil {
+		a.dlConfirm = nil
+		return
+	}
+	if a.dl.open {
+		a.dl.open = false
+		return
+	}
 	if a.sheet != nil && a.sheet.draft.emojiOpen {
 		a.sheet.draft.emojiOpen = false
 		return
@@ -2266,6 +2502,24 @@ func (a *app) initialPage() *page {
 
 // plays reports whether p shows a video rather than its covers.
 func (p *page) plays() bool { return !p.grid || p.playing }
+
+// mixTitle starts the title of a 合集's page.
+const mixTitle = "合集："
+
+// ordered reports whether p lists videos in an order of their own, an
+// author's works by date or a 合集's episodes, which 倒序连播 plays up
+// (#229); a feed has none to turn around.
+func (p *page) ordered() bool { return p.authorID != "" || strings.HasPrefix(p.title, mixTitle) }
+
+// autoStep is where 连播 goes from p's video: up the list with 倒序连播
+// in an ordered page, else down it.
+func (a *app) autoStep(p *page) int { return onOff(a.reverseNext && p.ordered(), -1, 1) }
+
+// hasAutoNext reports whether p has a video for 连播 to go to next.
+func (a *app) hasAutoNext(p *page) bool {
+	i := p.idx + a.autoStep(p)
+	return i >= 0 && i < len(p.list)
+}
 
 // isLiveOnly reports whether p is a dedicated live tab.
 func (p *page) isLiveOnly() bool {
@@ -2583,6 +2837,35 @@ func (a *app) open(p *page) {
 	a.fill()
 }
 
+// followHold is how many videos 关注 sorted 最新 reads ahead of those it
+// shows, two or three of Douyin's pages, for those it gives out of order.
+const followHold = 12
+
+// followPage is 关注, its videos from feed: in Douyin's order, or the newest
+// first while it is sorted 最新 (#227).
+func (a *app) followPage(feed func() dy.Pager[dy.Video]) *page {
+	p := &page{title: "关注", grid: true}
+	p.restart = func() dy.Pager[dy.Video] {
+		if a.followLatest {
+			return dy.NewestFirst(feed(), followHold)
+		}
+		return feed()
+	}
+	p.next = p.restart()
+	return p
+}
+
+// setFollowLatest sorts 关注 最新 or as Douyin does, loading it anew.
+func (a *app) setFollowLatest(on bool) {
+	if a.followLatest == on {
+		return
+	}
+	a.followLatest = on
+	if a.follow != nil && a.follow.restart != nil {
+		a.refresh(a.follow)
+	}
+}
+
 // picksPage is 精选's tab id, which refresh takes from the top again.
 func picksPage(c *dy.Client, title string, id int) *page {
 	return &page{title: title, next: c.Picks(id), grid: true, restart: func() dy.Pager[dy.Video] { return c.Picks(id) }}
@@ -2879,13 +3162,6 @@ func (a *app) prepare(s *slot) {
 			a.fill()
 		})
 	}()
-}
-
-// save downloads the video at the chosen quality to the configured download
-// directory, through the platform's own client: streaming does not retain a
-// full file.
-func (a *app) save(s *slot) {
-	a.startDownload(s, downloadVideo, "", 0)
 }
 
 // fileName is a video's name in Downloads: its platform, author and id,
@@ -3474,8 +3750,13 @@ func (a *app) advanceAfterFrame(p *page, s *slot) {
 		if !a.autoNext || a.paused || !a.isShortVideo() || a.cur() != p || !p.plays() || p.idx >= len(p.list) || p.list[p.idx] != s {
 			return
 		}
+		d := a.autoStep(p)
+		if p.idx+d < 0 { // 倒序连播 at the top: the video plays again
+			a.toast = "倒序连播已到第一个视频"
+			return
+		}
 		a.lastNav = time.Time{}
-		a.step(1)
+		a.step(d)
 	})
 }
 
@@ -3693,7 +3974,7 @@ func (a *app) attachDouyinClient(c *dy.Client) {
 	a.feed = &page{title: "推荐", next: c.Feed}
 	a.picks = picksPage(c, "精选", 0)
 	a.tabPages[0] = a.picks
-	a.follow = &page{title: "关注", next: c.FollowFeed(), grid: true, restart: c.FollowFeed}
+	a.follow = a.followPage(c.FollowFeed)
 	a.friends = &page{title: "朋友", next: c.FriendFeed(), grid: true, restart: c.FriendFeed}
 	a.live = &page{title: "直播", next: c.LiveRooms(), grid: true, liveOnly: true, restart: c.LiveRooms, covers: liveCovers}
 	a.drama = picksPage(c, "短剧", 300214) // 精选's 小剧场: Douyin's own 短剧 page comes rendered, with no list to read
@@ -3776,6 +4057,7 @@ func Run() error {
 	a.openLivePhoto = a.openLiveClip
 	a.web.a = a
 	a.loadSettings(settingsFile())
+	a.loadDyDownloads()
 	a.settingsDebounce = settingsSaveDebounce
 	if a.mode == modeDouyin {
 		if err := a.ensureDouyin(); err != nil {
@@ -3856,8 +4138,24 @@ func Run() error {
 				a.sendWatchedNow()
 			}
 		})
+		// 切走窗口时 (#220): Windows reports no app going inactive, so the
+		// window's blur, and the app no longer active once things settle.
+		a.win.OnBlur(func() {
+			if a.blurAction != blurKeep && !a.inTray {
+				time.AfterFunc(blurSettle, func() {
+					a.post(func() {
+						if !mygo.App.IsActive() {
+							a.leftApp()
+						}
+					})
+				})
+			}
+		})
+		a.win.OnFocus(a.cameBack)
 		a.followWhileMinimized(a.win)
 		a.win.OnClosed(func() {
+			a.quitting = true
+			a.blurResume, a.blurPip = nil, false
 			a.unregisterBossKey()
 			stopReleases()
 			a.stopMainWatch()
@@ -3869,6 +4167,7 @@ func Run() error {
 			a.hgClose()
 			a.biliClose()
 			a.neteaseClose()
+			a.cancelAllActiveTransfers()
 			a.keepWatched()
 			if a.hub != nil {
 				_ = a.hub.Flush()
@@ -3880,6 +4179,7 @@ func Run() error {
 				a.watchTimer.Stop()
 				a.watchTimer = nil
 			}
+			a.cancelLogin()
 			a.web.closed = true
 			a.web.destroy()
 			for _, p := range a.pages {

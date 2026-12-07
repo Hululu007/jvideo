@@ -113,7 +113,7 @@ func writeSourceReaderDASH(ctx context.Context, dst io.Writer, p *dashPlan) erro
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		videoSamples, audioSamples, err := p.loadSegmentSamples(ctx, i)
+		videoSamples, audioSamples, err := p.loadSegmentSamples(ctx, i, true)
 		if err != nil {
 			return err
 		}

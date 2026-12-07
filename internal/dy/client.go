@@ -1959,8 +1959,9 @@ func (c *Client) Comments(videoID string) Pager[Comment] {
 // wants the ticket guard's headers (guard.go): without the material, or
 // with it gone stale (an empty answer), the app's page gives it again and
 // the endpoint is asked once more; if it still answers empty, it falls back
-// to pageGet in the WebView. Held back for verification, it is ErrVerify
-// (onPage).
+// to pageGet in the WebView. Held back for verification, it asks the page
+// first (which may have passed verification in an earlier run) and returns
+// ErrVerify if the page is held back too.
 func (c *Client) Replies(videoID, commentID string) Pager[Comment] {
 	const path = "/aweme/v1/web/comment/list/reply/"
 	cursor := 0
@@ -1978,7 +1979,21 @@ func (c *Client) Replies(videoID, commentID string) Pager[Comment] {
 			h, err := guardHeaders(path, c.now())
 			if err == nil {
 				if b, err = c.call("GET", path, q, "", h); err != nil {
-					return nil, false, err
+					if !errors.Is(err, ErrVerify) || c.web == nil {
+						return nil, false, err
+					}
+					// Douyin holds back every reply the client asks once it wants
+					// its verification (2026-12-06: 6 of 6, verifyFp or not), and
+					// gives them to the page that passed it, in this run or one
+					// before: the page is asked, and only held back there too is
+					// it ErrVerify, the verification shown (#256). A captcha
+					// that comes up in the hidden page is no harm: pageGet tells
+					// it, and verify shows a page of its own.
+					if b, err = c.pageGet(path, q); err != nil {
+						return nil, false, err
+					}
+					c.KeepReplyPage()
+					break
 				}
 			} else if !errors.Is(err, errNoGuard) {
 				return nil, false, err
@@ -2352,6 +2367,35 @@ func (c *Client) FollowFeed() Pager[Video] {
 		"level=1&count=20&pull_type=0&aweme_ids=&room_ids=&webcast_sdk_version=170400&webcast_version_code=170400")
 }
 
+// NewestFirst pages through next's videos the newest first, as 关注 sorted
+// by when each came out (#227): Douyin gives its follow feed in an order of
+// its own, so it reads ahead till it holds hold videos past those it gives,
+// and gives the newest. What it gave stays given, so a list only grows; a
+// video that comes more than hold behind its place goes at the top of the
+// page it comes in.
+func NewestFirst(next Pager[Video], hold int) Pager[Video] {
+	var held []Video
+	done := false
+	return func() ([]Video, error) {
+		for !done && len(held) <= hold {
+			vs, err := next()
+			if err != nil {
+				return nil, err
+			}
+			done = len(vs) == 0
+			held = append(held, vs...)
+		}
+		slices.SortStableFunc(held, func(x, y Video) int { return y.Created.Compare(x.Created) })
+		n := len(held)
+		if !done {
+			n -= hold
+		}
+		out := slices.Clone(held[:n])
+		held = slices.Delete(held, 0, n)
+		return out, nil
+	}
+}
+
 // FriendFeed pages through the videos of the user's friends, those who
 // follow back, as 朋友 shows them.
 // shortcut: its entries are read as 关注's are (data[].aweme); the account it was mapped on had no friends' videos to show the shape.
@@ -2720,6 +2764,16 @@ type DownloadProgress struct {
 // Download saves a video to dst. The CDN refuses a request without the Referer.
 func (c *Client) Download(u, dst string) error {
 	return c.DownloadWithProgress(context.Background(), u, dst, nil)
+}
+
+// DownloadContext is Download, stopped and its .part removed once ctx is done,
+// reporting byte progress via progress when non-nil.
+func (c *Client) DownloadContext(ctx context.Context, u, dst string, progress func(done, total int64)) error {
+	var onProgress func(DownloadProgress)
+	if progress != nil {
+		onProgress = func(p DownloadProgress) { progress(p.Downloaded, p.Total) }
+	}
+	return c.DownloadWithProgress(ctx, u, dst, onProgress)
 }
 
 func (c *Client) downloadIdle() time.Duration {

@@ -66,6 +66,7 @@ const (
 	actRecommend
 	actRotateVideo
 	actResetRotation
+	actDownload
 	actCount
 	actNone keyActionID = -1
 )
@@ -87,7 +88,7 @@ var keyActions = [actCount]keyAction{
 	actPlayPause:   {"playPause", scopePlayer, "播放/暂停", key1(ui.KeySpace), nil},
 	actSeekBack:    {"seekBack", scopePlayer, "后退 5 秒，按住连续后退", []keyCombo{{0, ui.KeyLeft}, {0, ui.KeyA}}, nil},
 	actSeekForward: {"seekForward", scopePlayer, "前进 5 秒，按住 2 倍速播放", []keyCombo{{0, ui.KeyRight}, {0, ui.KeyD}}, nil},
-	actClear:       {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) { a.clear = !a.clear }},
+	actClear:       {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) { a.setClear(!a.clear) }},
 	actFullscreen:  {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
 	actTheater:     {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
 	actPortrait:    {"portrait", scopePlayer, "小竖屏", key1(ui.KeyV), func(a *app, _ *slot) { a.togglePortrait() }},
@@ -126,7 +127,8 @@ var keyActions = [actCount]keyAction{
 	actFollow: {"follow", scopeDouyin, "关注/取消关注", key1(ui.KeyG), func(a *app, s *slot) {
 		a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
 	}},
-	actLater: {"later", scopeDouyin, "稍后再看", key1(ui.KeyL), func(a *app, s *slot) { a.toggleLater(s.v) }},
+	actLater:    {"later", scopeDouyin, "稍后再看", key1(ui.KeyL), func(a *app, s *slot) { a.toggleLater(s.v) }},
+	actDownload: {"download", scopeDouyin, "下载当前视频/图文", []keyCombo{{ui.Shift, ui.KeyD}}, func(a *app, s *slot) { a.downloadKey(s) }},
 	actAutoNext: {"autoNext", scopeDouyin, "自动连播", key1(ui.KeyK), func(a *app, _ *slot) {
 		a.autoNext = !a.autoNext
 		a.toast = onOff(a.autoNext, "已开启连播", "已关闭连播")
@@ -184,7 +186,7 @@ var keyGroups = []struct {
 		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集）"},
 		{"?", "快捷键列表"},
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
-	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
+	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"红果短剧", nil, []keyActionID{actHGComments}},
 	{"窗口", []fixedKey{
 		{pinKeyName, "窗口置顶"},
@@ -336,7 +338,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		b[id] = bind(combos)
 	}
 	// Existing custom bindings take precedence over defaults added later.
-	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation} {
+	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})

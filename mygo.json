@@ -8,7 +8,8 @@
     "icon-macos.svg"
   ],
   "macos": {
-    "icon": "resources/icon-macos.icns"
+    "icon": "resources/icon-macos.icns",
+    "minimumSystemVersion": "13.0"
   },
   "i18n": {
     "dir": "locales",

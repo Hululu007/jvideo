@@ -111,7 +111,7 @@ func (a *app) view(c *ui.Context) {
 	case modeNetease:
 		a.mainVideo.off = true
 	default:
-		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.modalOpen() || a.closePromptOpen || a.loginOpen && a.login.verify && a.web.v != nil
+		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.modalOpen() || a.closePromptOpen || a.dl.open || a.dlConfirm != nil || a.loginOpen && a.login.verify && a.web.v != nil
 	}
 	a.syncClip() // as the slideshow moved on, or the mode changed
 	a.syncAwake()
@@ -141,7 +141,7 @@ func (a *app) view(c *ui.Context) {
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
 	neteaseSearchFocused := a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.loginOpen || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open
+	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open || ((a.loginOpen || a.dlConfirm != nil || a.dl.open) && a.isShortVideo())
 	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput
 	if a.isShortVideo() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.step(1) })
@@ -216,8 +216,9 @@ func (a *app) view(c *ui.Context) {
 				a.stage(c, p)
 				if a.sheet != nil {
 					w, _ := c.Size()
-					panel := a.theaterSide(c, "theater-comments", sideW(w), func() { a.commentPanel(c, a.sheet) })
-					if a.mode == modeDouyin {
+					side, resizing := a.commentsSideW(w, w-16), false
+					panel := a.theaterSide(c, "theater-comments", side, func() { resizing = a.commentPanel(c, a.sheet, side) })
+					if a.mode == modeDouyin && !resizing {
 						panel.Transition(videoSheetMotion)
 					}
 				}
@@ -255,7 +256,8 @@ func (a *app) view(c *ui.Context) {
 						case a.dms != nil:
 							a.dmPanel(c, a.dms)
 						case a.sheet != nil && p.plays():
-							a.commentPanel(c, a.sheet)
+							winW, _ := c.Size()
+							a.commentPanel(c, a.sheet, a.commentsSideW(winW, winW-contentLeft-16))
 						case a.liveChat != nil && !a.liveChat.hidden && !a.clear:
 							a.liveMessagePanel(c, a.liveChat)
 						}
@@ -279,7 +281,6 @@ func (a *app) view(c *ui.Context) {
 	a.downloadProgressOverlay(c)
 	a.brandMenu(c, a.brandMenuLeft())
 	a.settingsDialog(c)
-	a.downloadConfirmDialog(c)
 	a.closePromptDialog(c)
 	a.updateDialog(c)
 	a.whatsNewDialog(c)
@@ -287,6 +288,8 @@ func (a *app) view(c *ui.Context) {
 	if a.isShortVideo() {
 		a.commentGroupDialog(c)
 		a.relationsDialog(c)
+		a.downloadConfirmDialog(c)
+		a.downloadsDialog(c)
 		if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
 			a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
 		}
@@ -590,6 +593,12 @@ func (a *app) mineHeader(c *ui.Context) {
 			ui.Box(c).Grow(1)
 			a.historyFindField(c)
 		}
+		if p := a.mine[a.mineTab]; (a.mineTab == "喜欢" || a.mineTab == "收藏") && p != nil && len(p.list) > 0 {
+			ui.Box(c).Grow(1)
+			if ui.Button(c.Key("mine-download-all"), onOff(a.dl.batch != nil, "批量下载中…", "下载全部")).Clicked() {
+				a.downloadAll(a.mineTab)
+			}
+		}
 	})
 }
 
@@ -755,6 +764,12 @@ func (a *app) topBar(c *ui.Context, p *page) {
 				if p == a.feed {
 					if refreshIconButton(c.Key("feed-refresh"), 16, pal.muted, "刷新推荐").Tooltip("刷新推荐").Clicked() {
 						a.refresh(p)
+					}
+				}
+				if p == a.follow { // 综合排序 as Douyin orders it, or 最新发布 first (#227)
+					order := onOff(a.followLatest, "最新发布", "综合排序")
+					if ui.Select(c.Key("follow-order"), &order, []string{"综合排序", "最新发布"}).Width(112).Label("关注排序").Changed() {
+						a.setFollowLatest(order == "最新发布")
 					}
 				}
 			}
@@ -1192,7 +1207,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.subtitleOpen || a.dmSettingsOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open ||
 			c.Focused(a.dmBox) || overBar || overOverlay
-		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned)
+		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned, a.clear)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -1575,7 +1590,8 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 		}
 	}
 	fit := a.fitFor(c, s.vp, w, base, a.commentsPanel(c))
-	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait)
+	ordered := len(a.pages) > 0 && a.cur().ordered()
+	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait, ordered)
 	var of time.Duration
 	if s.ap != nil {
 		of = s.ap.Duration()
@@ -1621,7 +1637,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					if !a.theater && chip(c.Key("live-chat"), "互动", !chat.hidden && !a.clear).Clicked() {
 						chat.hidden = !chat.hidden && !a.clear
 						if !chat.hidden {
-							a.clear = false
+							a.setClear(false)
 							a.notes, a.dms, a.sheet = nil, nil, nil
 						}
 					}
@@ -1654,12 +1670,15 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					a.autoNext = !a.autoNext
 				}
 			}
+			if show[barReverse] && toggleChip(c.Key("reverse"), "倒序", a.reverseNext).Clicked() {
+				a.reverseNext = !a.reverseNext
+			}
 			if canSkipLive && show[barSkipLive] && chip(c.Key("skip-live"), "跳过直播", false).Clicked() {
 				a.setSkipLive(true)
 				a.toast = "已开启跳过直播，可在「设置 → 播放」关闭"
 			}
 			if show[barClear] && toggleChip(c.Key("clear"), "清屏", a.clear).Clicked() {
-				a.clear = !a.clear
+				a.setClear(!a.clear)
 			}
 			if show[barQuality] && (!live || len(s.v.Qualities) > 0) {
 				a.qualityMenu(c, s)
@@ -1716,6 +1735,7 @@ const (
 	barDanmaku
 	barClear
 	barNext
+	barReverse // 倒序连播, in an ordered page alone (#229)
 	barSave
 	barPip
 	barPortrait
@@ -1734,6 +1754,7 @@ var barWidth = [barItems]float32{
 	barDanmaku:    51,
 	barClear:      75,
 	barNext:       75,
+	barReverse:    75,
 	barSave:       39,
 	barPip:        39,
 	barPortrait:   39,
@@ -1746,14 +1767,17 @@ var barWidth = [barItems]float32{
 // order, so that a narrower video, as with the comments open beside it,
 // drops the least needed first rather than pushing 全屏 out of sight. A
 // live stream's bar has its own few, and none of the rest; before the bar
-// is laid out (w 0) all show.
-func barFit(w float32, live, canSkipLive bool) (show [barItems]bool) {
-	return barFitWithBase(w, barBase(live), live, canSkipLive, false)
+// is laid out (w 0) all show. 倒序 shows in an ordered page alone.
+func barFit(w float32, live, canSkipLive, ordered bool) (show [barItems]bool) {
+	return barFitWithBase(w, barBase(live), live, canSkipLive, false, ordered)
 }
 
-func barFitWithBase(w, base float32, live, canSkipLive, portrait bool) (show [barItems]bool) {
+func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered bool) (show [barItems]bool) {
 	room := w - base
 	for it := range barItems {
+		if it == barReverse && (live || !ordered) {
+			continue
+		}
 		if portrait && (it == barPip || it == barPortrait || it == barInput) {
 			continue
 		}
@@ -1799,7 +1823,7 @@ func (a *app) commentsPanel(c *ui.Context) theaterPanel {
 		return theaterPanel{}
 	}
 	w, _ := c.Size()
-	return theaterPanel{w: sideW(w), close: func() { a.sheet = nil }}
+	return theaterPanel{w: a.commentsSideW(w, w-16), close: func() { a.sheet = nil }}
 }
 
 // danmakuField is where a bullet comment is written, Douyin's and 红果's:
@@ -1924,6 +1948,7 @@ func (a *app) pipView(c *ui.Context) {
 		switch {
 		case hp != nil:
 			a.pipVideo.video(c, hp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			a.fitPip(hp.pl.vp.Size())
 			paused, title = hp.paused, hp.series.Title
 			if _, ok := hp.currentEpisode(); ok {
 				title += fmt.Sprintf(" · 第%d集", hp.episodeNumber(hp.epIdx))
@@ -1957,6 +1982,9 @@ func (a *app) pipView(c *ui.Context) {
 		default:
 			a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
 			a.switchStream(s)
+			if s.vp != nil {
+				a.fitPip(s.vp.Size())
+			}
 			title = "@" + s.v.Author
 			if s.v.Live == nil {
 				at, of := s.at(), s.v.Duration
@@ -2939,6 +2967,9 @@ func (a *app) saveButton(c *ui.Context, s *slot) {
 	ic, color := iconDownload, white
 	label := onOff(s.v.IsAlbum(), "保存全部图片", "下载")
 	tip := a.downloadMenuLabel(s.v.IsAlbum())
+	if k := a.bound(actDownload).name; k != "" && k != "未设置" {
+		tip += " (" + k + ")"
+	}
 	switch {
 	case s.saved == "保存中…":
 		label, tip = "保存中…", "保存中…"
@@ -3108,6 +3139,38 @@ func sideW(winW float32) float32 {
 	return 380
 }
 
+// commentsMinW and commentsMaxW bound how wide 抖音's comments are beside
+// the video as their edge is dragged (#226): their tabs on one line, and
+// the video still the most of the page.
+const commentsMinW, commentsMaxW = 300, 720
+
+// commentsSideW is how wide 抖音's comments are beside the video in a
+// window winW wide, room being what the video, the gap and they share: as
+// their edge was dragged, short of taking the video's theaterVideoW, else
+// sideW's, which follows the window.
+func (a *app) commentsSideW(winW, room float32) float32 {
+	if a.commentsW <= 0 || (winW > 0 && winW < commentsMinW+16) {
+		return sideW(winW)
+	}
+	return max(commentsMinW, min(a.commentsW, commentsMaxW, room-16-theaterVideoW))
+}
+
+// commentsResizer is the strip along the left edge of 抖音's comments
+// beside the video, panelW wide, that the pointer drags to size them
+// (#226), their width kept in a.commentsW; a double click puts back
+// sideW's. It reports whether it is pressed, as the panel then follows the
+// pointer rather than slides.
+func (a *app) commentsResizer(c *ui.Context, panelW float32) bool {
+	strip := ui.Box(c.Key("comments-resizer")).Absolute().Left(0).Top(0).Bottom(0).Width(8).ZIndex(10).
+		Cursor(ui.CursorResizeEW).Label("评论区宽度分隔条")
+	if strip.DoubleClicked() {
+		a.commentsW = 0
+	} else if dx, _, ok := strip.Dragged(); ok && dx != 0 {
+		a.commentsW = min(max(panelW-dx, commentsMinW), commentsMaxW)
+	}
+	return strip.Pressed()
+}
+
 var videoSheetMotion = ui.ElementTransition{
 	Duration: 180 * time.Millisecond,
 	Ease:     smoothstep,
@@ -3118,13 +3181,11 @@ var videoSheetMotion = ui.ElementTransition{
 
 // commentPanel is the panel beside the video: its tabs, and under them the
 // tab on screen, which dissolves into the one pressed next rather than cuts.
-func (a *app) commentPanel(c *ui.Context, sh *sheet) {
-	winW, _ := c.Size()
-	panelW := sideW(winW)
+// panelW is its width beside the video, and the width its lists lay out in.
+// Its left edge sizes it (commentsResizer): it reports whether that edge is
+// being dragged.
+func (a *app) commentPanel(c *ui.Context, sh *sheet, panelW float32) (resizing bool) {
 	panel := ui.Column(c.Key("comments")).Width(panelW).Radius(12).Clip().Background(pal.raised)
-	if a.mode == modeDouyin && !a.theater {
-		panel.Transition(videoSheetMotion)
-	}
 	panel.Children(func() {
 		a.sheetTabsRow(c, sh)
 		dissolve := ui.Animation{Duration: 150 * time.Millisecond, Ease: smoothstep, NonMotion: true}
@@ -3153,7 +3214,12 @@ func (a *app) commentPanel(c *ui.Context, sh *sheet) {
 				})
 			}
 		})
+		resizing = a.commentsResizer(c, panelW)
 	})
+	if a.mode == modeDouyin && !a.theater && !resizing {
+		panel.Transition(videoSheetMotion)
+	}
+	return resizing
 }
 
 // smoothstep eases a motion in and out.
@@ -3507,7 +3573,7 @@ func (a *app) commentBody(c *ui.Context, sh *sheet, cm dy.Comment, size float32)
 	}
 	for i, pic := range cm.Pics {
 		const edge = 120
-		bmp := a.img.getSized(pic.Thumb, commentPicEdge)
+		bmp, player := a.img.getMotion(pic.Thumb, pic.Thumb, commentPicEdge) // a GIF or an animated WebP plays (#230)
 		w, h := float32(edge), float32(edge)
 		if bmp != nil {
 			bw, bh := bmp.Size()
@@ -3516,7 +3582,10 @@ func (a *app) commentBody(c *ui.Context, sh *sheet, cm dy.Comment, size float32)
 		}
 		b := ui.ButtonBase(c.Key(fmt.Sprint("pic", i))).Size(w, h).Radius(8).Clip().Background(pal.hover).Margin(2, 0, 0, 0).FocusRing(false).Label("查看评论图片")
 		b.Children(func() {
-			if bmp != nil {
+			switch {
+			case player != nil:
+				ui.Video(c, player).Size(w, h)
+			case bmp != nil:
 				ui.Image(c, bmp).Size(w, h)
 			}
 		})

@@ -216,7 +216,7 @@ type biliApp struct {
 	hot           []bili.HotWord
 	hotLoaded     bool
 	hotLoading    bool
-	hotErr        string
+	hotFailed     bool // waits for a root re-click, not the next frame
 
 	// Active 16:9 video / PGC player controller
 	player *biliPlayer
@@ -310,9 +310,7 @@ func (a *app) biliEnsureActiveLoaded() {
 	if !b.authChecked {
 		a.biliCheckAuth()
 	}
-	if !b.hotLoaded && !b.hotLoading && b.hotErr == "" {
-		a.biliLoadHotSearch()
-	}
+	a.biliLoadHotSearch()
 	if top := b.top(); top != nil {
 		switch top.kind {
 		case biliPagePlayer:
@@ -369,6 +367,10 @@ func (a *app) biliSelectRoot(root biliRootKind) {
 	}
 	if b.root == root {
 		// Re-clicking active root triggers a fresh batch.
+		if b.hotFailed {
+			b.hotFailed = false
+			a.biliLoadHotSearch()
+		}
 		switch root {
 		case biliRootHome:
 			a.biliRefreshHome(b.partitionID)
@@ -616,11 +618,10 @@ func (a *app) biliLoadRank(rid int) {
 
 func (a *app) biliLoadHotSearch() {
 	b := a.bili
-	if b == nil || b.svc == nil || b.hotLoading {
+	if b == nil || b.svc == nil || b.hotLoaded || b.hotLoading || b.hotFailed {
 		return
 	}
 	b.hotLoading = true
-	b.hotErr = ""
 	svc := b.svc
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
@@ -631,12 +632,11 @@ func (a *app) biliLoadHotSearch() {
 				return
 			}
 			b.hotLoading = false
-			if err != nil {
-				b.hotErr = err.Error()
-				return
+			b.hotFailed = err != nil
+			if err == nil {
+				b.hot = words
+				b.hotLoaded = true
 			}
-			b.hot = words
-			b.hotLoaded = true
 		})
 	}()
 }

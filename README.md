@@ -19,7 +19,7 @@
   <a href="https://github.com/deepfry666/jvideo/releases/latest"><img src="https://img.shields.io/github/v/release/deepfry666/jvideo?style=flat-square&label=%E6%9C%80%E6%96%B0%E7%89%88%E6%9C%AC&color=cf3325" alt="最新正式版"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/deepfry666/jvideo?style=flat-square&label=%E5%BC%80%E6%BA%90%E5%8D%8F%E8%AE%AE&color=191613" alt="Apache-2.0"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-191613?style=flat-square" alt="Windows x64">
-  <img src="https://img.shields.io/badge/macOS-Apple%20Silicon%20%26%20Intel-191613?style=flat-square" alt="macOS">
+  <img src="https://img.shields.io/badge/macOS%2013%2B-Apple%20Silicon%20%26%20Intel-191613?style=flat-square" alt="macOS 13+">
 </p>
 
 # Jvideo
@@ -66,7 +66,7 @@
 | **macOS (Intel)** | [jvideo-0.4.0-amd64.dmg](https://download.imfourj.cn/jvideo/releases/v0.4.0/jvideo-0.4.0-amd64.dmg) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.4.0/jvideo-0.4.0-amd64.dmg) |
 | **校验文件 / 版本清单** | [SHA256SUMS.txt](https://download.imfourj.cn/jvideo/releases/v0.4.0/SHA256SUMS.txt) · [latest.json](https://download.imfourj.cn/jvideo/latest.json) | [全部版本](https://github.com/deepfry666/jvideo/releases/latest) |
 
-- **macOS 首次打开提示「无法验证开发者」或「已损坏」**：安装包目前为 ad-hoc 签名，打开 DMG 拖入「应用程序」后，如遇系统拦截可在终端执行 `xattr -dr com.apple.quarantine /Applications/Jvideo.app` 或在「系统设置 → 隐私与安全性」中点击「仍要打开」。
+- **macOS 系统要求与首次打开**：需要 macOS 13 Ventura 及以上（macOS 12 Monterey 及更早版本暂不支持）。安装包目前为 ad-hoc 签名，打开 DMG 拖入「应用程序」后，如遇系统提示「无法验证开发者」或「已损坏」，可在终端执行 `xattr -dr com.apple.quarantine /Applications/Jvideo.app` 或在「系统设置 → 隐私与安全性」中点击「仍要打开」。
 - **Windows SmartScreen 提示**：安装包暂无商业代码签名，若提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。
 - **从 0.2.0 升级**：退出 Jvideo 后运行新版安装器，保留原安装目录即可覆盖安装。从 0.2.1 起可在「设置 → 更新」检查后续版本。
 - **SHA-256 校验**：

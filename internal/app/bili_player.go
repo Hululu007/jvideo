@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -983,10 +984,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 	qn := bp.wantQN
 	svc := b.svc
 	native := a.win != nil && media.NativeAvailable
-	openFn := a.openBiliStream
-	if openFn == nil {
-		openFn = a.openHGStreamDefault
-	}
+	openFn := a.biliStreamOpener(bvid)
 
 	go func() {
 		rctx, rcancel := context.WithTimeout(ctx, biliRequestTimeout)
@@ -1170,6 +1168,28 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 			}
 		})
 	}()
+}
+
+// biliStreamOpener opens bvid's streams and logs each address that fails,
+// with its host and how long it took, for 复制诊断信息 to show which CDN
+// host held the video back (#271).
+func (a *app) biliStreamOpener(bvid string) func(context.Context, string, media.StreamOptions, bool) (players, error) {
+	open := a.openBiliStream
+	if open == nil {
+		open = a.openHGStreamDefault
+	}
+	return func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error) {
+		start := time.Now()
+		pl, err := open(ctx, rawURL, opts, native)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			host := rawURL
+			if u, perr := url.Parse(rawURL); perr == nil && u.Host != "" {
+				host = u.Host
+			}
+			log.Printf("bilibili: open %s at %s failed after %.1fs: %v", bvid, host, time.Since(start).Seconds(), err)
+		}
+		return pl, err
+	}
 }
 
 func (a *app) biliEnsurePlayerResumed() {
@@ -1554,10 +1574,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 	gen := bp.loadGen
 	svc := b.svc
 	native := a.win != nil && media.NativeAvailable
-	openFn := a.openBiliStream
-	if openFn == nil {
-		openFn = a.openHGStreamDefault
-	}
+	openFn := a.biliStreamOpener(bp.video.BVID)
 
 	go func() {
 		opts := media.StreamOptions{
@@ -1917,7 +1934,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		overOverlay := over && !a.clear && bp.hud.overlayHovered
 		pinned := bp.paused || bp.dragging || bp.loading || bp.errMsg != "" || a.pipOn ||
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay
-		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned)
+		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned, a.clear)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -2206,7 +2223,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			ui.Box(c).Grow(1)
 
 			if show[biliBarClear] && toggleChip(c.Key("bili-clear"), "清屏", a.clear).Clicked() {
-				a.clear = !a.clear
+				a.setClear(!a.clear)
 			}
 			if show[biliBarSubtitle] {
 				a.biliSubtitleMenu(c, bp)
@@ -2985,6 +3002,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) {
 		bp := b.player
 		if bp.pl.vp != nil {
 			a.pipVideo.video(c, bp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			a.fitPip(bp.pl.vp.Size())
 		}
 		if !videoPictureReady(bp.pl.vp) && b.img != nil && bp.video.Cover != "" {
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {
@@ -3058,6 +3076,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) {
 		lp := b.live
 		if lp.pl.vp != nil {
 			a.pipVideo.video(c, lp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+			a.fitPip(lp.pl.vp.Size())
 		}
 		if !videoPictureReady(lp.pl.vp) && b.img != nil && lp.room.Cover != "" {
 			ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {

@@ -55,9 +55,9 @@ type StreamOptions struct {
 	DASH       *DASHSource // optional split-track DASH stream bridged to HLS
 	SABR       *SABRSource // optional YouTube SABR stream bridged to HLS
 	FilterAds  bool        // strip short inserted HLS ad bursts on VOD playlists
-	// SplitAudio plays a VOD HLS stream's sound apart from its picture,
-	// where splitAudioSupported, so that a change of speed does not stall
-	// the picture (#26).
+	// SplitAudio plays a VOD HLS or DASH stream's sound apart from its
+	// picture, where splitAudioSupported, so that a change of speed does not
+	// stall the picture (#26) and keeps the sound's pitch (#223).
 	SplitAudio bool
 	// SplitMP4Audio opts a Windows VOD into separate audio playback for
 	// recognized progressive AAC MP4s (#33), encrypted (CENC) ones too (#223).
@@ -581,7 +581,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		segmentAudio:     opts.onSegmentAudio,
 		wantSegmentAudio: opts.wantSegmentAudio,
 	}
-	if opts.SplitAudio && vod && splitAudioSupported && !opts.passthrough && len(opts.DecryptKey) == 0 {
+	if opts.SplitAudio && vod && splitAudioSupported && !opts.passthrough && len(opts.DecryptKey) == 0 && opts.DASH == nil && opts.SABR == nil {
 		route.split = &hlsSplit{ctx: routeCtx}
 	}
 

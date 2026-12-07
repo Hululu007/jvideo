@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -2183,6 +2184,9 @@ func TestBiliVideoPipBrowseAndRestore(t *testing.T) {
 	pt := ui.NewTester(a.pipView, 480, 270)
 	pt.Move(240, 135)
 	pt.Frame()
+	if want := 720.0 / 1280; a.pipRatio != want {
+		t.Fatalf("bili video 小窗 shaped to %v; want %v", a.pipRatio, want)
+	}
 	if !pt.HasText("小窗测试视频") {
 		t.Fatalf("pip view missing video title: %q", pt.Texts())
 	}
@@ -2356,6 +2360,9 @@ func TestBiliLivePipBrowseAndRestore(t *testing.T) {
 	pt := ui.NewTester(a.pipView, 480, 270)
 	pt.Move(240, 135)
 	pt.Frame()
+	if want := 720.0 / 1280; a.pipRatio != want {
+		t.Fatalf("bili live 小窗 shaped to %v; want %v", a.pipRatio, want)
+	}
 	if !pt.HasText("小窗测试直播间") {
 		t.Fatalf("live PiP missing title: %q", pt.Texts())
 	}
@@ -2505,7 +2512,6 @@ func TestBiliAutoPipOnNavigationAndSettingToggle(t *testing.T) {
 
 // #215: the 简介 under a B 站 video copies, and 展开 opens the rest.
 func TestBiliDescCopies(t *testing.T) {
-	t.Parallel()
 	a, tt := newBiliPlayingApp(t, &stubBiliService{})
 	var b strings.Builder
 	for i := range 8 {
@@ -2528,6 +2534,168 @@ func TestBiliDescCopies(t *testing.T) {
 	tt.Key(ui.Cmd, ui.KeyC)
 	if got := tt.Clipboard(); got != desc {
 		t.Fatalf("Select All, ⌘C on the 简介: copied %q", got)
+	}
+}
+
+type lockedLog struct {
+	mu sync.Mutex
+	b  strings.Builder
+}
+
+func (l *lockedLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *lockedLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// A stream address that fails goes into app.log with its host and how long
+// it held the player, so 复制诊断信息 names the CDN host behind a video that
+// would not start (#271); the next candidate still plays.
+func TestBiliLogsStreamAddressThatFailed(t *testing.T) {
+	var logged lockedLog
+	prev := log.Writer()
+	log.SetOutput(&logged)
+	defer log.SetOutput(prev)
+	svc := &stubBiliService{
+		playURLFn: func(_ context.Context, bvid string, cid int64, _ int) (bili.Playback, error) {
+			return bili.Playback{
+				BVID: bvid, CID: cid, Quality: 80, Duration: 3 * time.Minute,
+				DASH: &bili.DASHStream{Video: bili.DASHMedia{ID: 80, URLs: []string{"https://dead.mcdn.example:4483/v80.m4s?token=secret"}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.640032"}},
+				FallbackDASH: []*bili.DASHStream{
+					{Video: bili.DASHMedia{ID: 64, URLs: []string{"https://upos-sz-mirrorcos.bilivideo.com/v64.m4s"}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.64001F"}},
+					{Video: bili.DASHMedia{ID: 32, URLs: []string{"https://dead-fallback.mcdn.example:4483/v32.m4s"}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.64001E"}},
+					{Video: bili.DASHMedia{ID: 16, URLs: []string{"https://upos-hz-mirrorakam.akamaized.net/v16.m4s"}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.640015"}},
+				},
+			}, nil
+		},
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	open := a.openBiliStream
+	a.openBiliStream = func(ctx context.Context, u string, o media.StreamOptions, native bool) (players, error) {
+		if strings.Contains(u, "dead.mcdn.example") {
+			return players{}, fmt.Errorf("media: load DASH video index: %w", context.DeadlineExceeded)
+		}
+		if strings.Contains(u, "dead-fallback.mcdn.example") {
+			return players{}, fmt.Errorf("media: fallback host timeout: %w", context.DeadlineExceeded)
+		}
+		return open(ctx, u, o, native)
+	}
+	a.switchMode(modeBili)
+	a.biliOpenVideo(bili.Video{AID: 1, BVID: "BV1dead00001", CID: 11, Title: "起不来的视频"})
+	waitUntil(t, a, tt, "the second candidate plays", func() bool { return a.bili.player.pl.vp != nil })
+	if q := a.bili.player.pb.Quality; q != 64 {
+		t.Fatalf("playing quality %d, want the fallback's 64", q)
+	}
+	got := logged.String()
+	if !strings.Contains(got, "bilibili: open BV1dead00001 at dead.mcdn.example:4483 failed after ") || !strings.Contains(got, "load DASH video index") {
+		t.Fatalf("app.log does not name the failed host:\n%s", got)
+	}
+	if strings.Contains(got, "token=secret") {
+		t.Fatalf("app.log leaked query string:\n%s", got)
+	}
+	if strings.Contains(got, "upos-sz-mirrorcos") {
+		t.Fatalf("app.log names the address that played:\n%s", got)
+	}
+
+	// Mid-stream fallback (biliTryFallbackDASH) also logs failed hosts via biliStreamOpener.
+	a.biliTryFallbackDASH(a.bili.player)
+	waitUntil(t, a, tt, "fallback DASH plays quality 16", func() bool {
+		return a.bili.player.pl.vp != nil && a.bili.player.pb.Quality == 16
+	})
+	got = logged.String()
+	if !strings.Contains(got, "bilibili: open BV1dead00001 at dead-fallback.mcdn.example:4483 failed after ") || !strings.Contains(got, "fallback host timeout") {
+		t.Fatalf("app.log missing mid-stream fallback host failure:\n%s", got)
+	}
+	if strings.Contains(got, "upos-hz-mirrorakam") {
+		t.Fatalf("app.log names the fallback address that played:\n%s", got)
+	}
+
+	// Canceled opens (e.g. user switched video) are not logged as CDN failures.
+	beforeCancel := logged.String()
+	a.openBiliStream = func(context.Context, string, media.StreamOptions, bool) (players, error) {
+		return players{}, context.Canceled
+	}
+	if _, err := a.biliStreamOpener("BV1cancel001")(context.Background(), "https://canceled.example/v.m4s", media.StreamOptions{}, false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if logged.String() != beforeCancel {
+		t.Fatalf("canceled open should not be logged:\n%s", logged.String()[len(beforeCancel):])
+	}
+}
+
+// A failed hot search waits for a root re-click instead of restarting every
+// frame.
+func TestBiliHotSearchFailureWaitsForRetry(t *testing.T) {
+	var mu sync.Mutex
+	calls := 0
+	fail := true
+	svc := &stubBiliService{
+		hotSearchFn: func(context.Context) ([]bili.HotWord, error) {
+			mu.Lock()
+			calls++
+			shouldFail := fail
+			mu.Unlock()
+			if shouldFail {
+				return nil, errors.New("network down")
+			}
+			return []bili.HotWord{{Keyword: "热搜恢复", ShowName: "热搜恢复"}}, nil
+		},
+	}
+	hotCalls := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return calls
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	a.switchMode(modeBili)
+	pump := func() {
+		for range 20 {
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(10 * time.Millisecond):
+			}
+			tt.Frame()
+		}
+	}
+
+	pump()
+	if got := hotCalls(); got != 1 {
+		t.Fatalf("hot search calls after a failure = %d, want 1", got)
+	}
+	if !a.bili.hotFailed || a.bili.hotLoaded {
+		t.Fatalf("hot state after failure = (failed=%v, loaded=%v), want (true, false)", a.bili.hotFailed, a.bili.hotLoaded)
+	}
+
+	a.biliSelectRoot(a.bili.root)
+	pump()
+	if got := hotCalls(); got != 2 {
+		t.Fatalf("hot search calls after a root re-click = %d, want 2", got)
+	}
+
+	mu.Lock()
+	fail = false
+	mu.Unlock()
+	a.biliSelectRoot(a.bili.root)
+	pump()
+	if got := hotCalls(); got != 3 {
+		t.Fatalf("hot search calls after recovery retry = %d, want 3", got)
+	}
+	if a.bili.hotFailed || !a.bili.hotLoaded || len(a.bili.hot) != 1 {
+		t.Fatalf("hot state after recovery = (failed=%v, loaded=%v, len=%d), want (false, true, 1)", a.bili.hotFailed, a.bili.hotLoaded, len(a.bili.hot))
+	}
+
+	// Once loaded, subsequent frames and root re-clicks do not re-fetch hot search.
+	a.biliSelectRoot(a.bili.root)
+	pump()
+	if got := hotCalls(); got != 3 {
+		t.Fatalf("hot search calls after already loaded = %d, want 3", got)
 	}
 }
 

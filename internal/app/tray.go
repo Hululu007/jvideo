@@ -223,27 +223,112 @@ func (a *app) setInTray(on bool) {
 	a.inTrayAtom.Store(on)
 }
 
-// pausePlayback pauses the player showing, if it plays.
-func (a *app) pausePlayback() {
+// pausePlayback pauses the player showing, if it plays, and returns what
+// plays it on again; nil when nothing played.
+func (a *app) pausePlayback() func() {
+	toggle := a.playToggle()
+	if toggle != nil {
+		toggle()
+	}
+	return toggle
+}
+
+// playToggle is what pauses the player showing, nil while none plays.
+func (a *app) playToggle() func() {
 	switch {
 	case a.isShortVideo():
-		if !a.paused {
-			a.toggle()
+		if !a.paused && len(a.pages) > 0 {
+			return a.toggle
 		}
 	case a.hgPlaying():
-		if hp := a.hg.player; hp != nil && !hp.paused && !hp.finished {
-			a.hgTogglePlay()
+		if hp := a.hg.player; hp != nil && hp.pl.vp != nil && !hp.paused && !hp.finished {
+			return a.hgTogglePlay
 		}
 	case a.mode == modeBili && a.bili != nil && a.bili.player != nil:
-		if bp := a.bili.player; !bp.paused && !bp.finished {
-			a.biliTogglePlay()
+		if bp := a.bili.player; bp.pl.vp != nil && !bp.paused && !bp.finished {
+			return a.biliTogglePlay
 		}
 	case a.mode == modeBili && a.bili != nil && a.bili.live != nil:
-		if lp := a.bili.live; !lp.paused {
-			a.biliToggleLivePlay()
+		if lp := a.bili.live; lp.pl.vp != nil && !lp.paused {
+			return a.biliToggleLivePlay
 		}
 	case a.neteasePlaying():
-		a.neteaseTogglePlay()
+		return a.neteaseTogglePlay
+	}
+	return nil
+}
+
+// What leaving the app for another's window does to what plays, as
+// 切走窗口时 chooses (#220): nothing, a pause, or 小窗.
+const (
+	blurKeep  = ""
+	blurPause = "pause"
+	blurPip   = "pip"
+)
+
+var blurActions = []struct{ value, label string }{{blurKeep, "不处理"}, {blurPause, "自动暂停"}, {blurPip, "自动小窗播放"}}
+
+// blurSettle is how long after the main window loses the keyboard the app
+// looks whether it is still the active one: a window or a menu of its own
+// that took the keyboard is not leaving it.
+const blurSettle = 150 * time.Millisecond
+
+func (a *app) blurPipBlocked() bool {
+	if a.portrait || a.pickingDownloadDir || a.settingsOpen || a.closePromptOpen ||
+		a.upd.modalOpen() || a.picViewer.open || a.hubUI.open ||
+		a.hgModalOpen() || a.biliModalOpen() {
+		return true
+	}
+	if a.isShortVideo() && (a.loginOpen || a.dlConfirm != nil || a.dl.open || a.group.open || a.relations.open || (a.liveChat != nil && a.liveChat.gifts.open)) {
+		return true
+	}
+	return false
+}
+
+// leftApp runs as the user goes to another app (#220): with 自动暂停 it
+// pauses what plays, with 自动小窗播放 it plays it on in 小窗, where
+// there is one (抖音、红果和 B 站；网易云音乐为纯音频模式，不弹小窗).
+// 小窗 open already, 后台托盘/老板键隐藏, 锁屏 and a quit are left alone.
+func (a *app) leftApp() {
+	if a.pipOn || a.inTray || a.quitting || a.screenLocked {
+		return
+	}
+	switch a.blurAction {
+	case blurPause:
+		if a.blurResume == nil && (!a.isShortVideo() || (len(a.pages) > 0 && a.cur().plays())) {
+			a.blurResume = a.pausePlayback()
+		}
+	case blurPip:
+		if a.blurPipBlocked() {
+			return
+		}
+		pip := (a.isShortVideo() && len(a.pages) > 0 && a.cur().plays()) ||
+			a.hgPlaying() ||
+			a.biliPlaying() || a.biliLivePlaying()
+		if pip && a.playToggle() != nil {
+			if a.mode == modeBili {
+				a.setPipMode(true, true)
+			} else {
+				a.setPip(true)
+			}
+			a.blurPip = a.pipOn
+		}
+	}
+}
+
+// cameBack undoes leftApp as the main window has the keyboard again: what
+// it paused plays on, unless it plays already, and the 小窗 it opened
+// closes, the video back in the main window. What the user paused stays.
+func (a *app) cameBack() {
+	if resume := a.blurResume; resume != nil {
+		a.blurResume = nil
+		if a.playToggle() == nil {
+			resume()
+		}
+	}
+	if a.blurPip {
+		a.blurPip = false
+		a.setPip(false)
 	}
 }
 
@@ -252,6 +337,11 @@ func (a *app) pausePlayback() {
 func (a *app) pauseOnScreenLock() {
 	a.screenLocked = true
 	a.screenLocks++
+	a.blurResume = nil
+	if a.blurPip {
+		a.blurPip = false
+		a.setPip(false)
+	}
 	a.pausePlayback()
 	a.syncAwake()
 	a.redraw()
@@ -327,6 +417,7 @@ func (a *app) closeIdleHTTPConnections() {
 // streams/WebSockets, WebViews, image/bitmap caches, danmaku GPU canvases,
 // idle HTTP sockets, wake locks, and the 1-second main-thread watchdog.
 func (a *app) hibernateForTray() {
+	a.blurResume, a.blurPip = nil, false
 	a.closePromptOpen = false
 	a.closePromptRemember = false
 
@@ -357,7 +448,9 @@ func (a *app) hibernateForTray() {
 	}
 	a.brandMenuOpen = false
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
-	a.loginOpen = false
+	a.cancelLogin()
+	a.dl.open = false
+	a.dlConfirm = nil
 
 	// Release Douyin decoders, preloads, live chat/WebView, and live photo clips.
 	a.preload.close()
