@@ -168,7 +168,9 @@ func (a *app) biliLivePlaying() bool {
 	return top != nil && top.kind == biliPageLive
 }
 
-func (a *app) biliStopLive() {
+// biliReleaseLive tears down the active live room without leaving full screen
+// or theater, so opening another video/PGC/live keeps the current window state (#281).
+func (a *app) biliReleaseLive() {
 	if a.bili != nil && a.bili.live != nil {
 		a.bili.live.closeAll()
 		a.bili.live = nil
@@ -181,7 +183,11 @@ func (a *app) biliStopLive() {
 	a.mainVideo.player = nil
 	a.pipVideo.hide()
 	a.pipVideo.player = nil
-	if a.theater || a.fullScreen() {
+}
+
+func (a *app) biliStopLive() {
+	a.biliReleaseLive()
+	if a.theater {
 		a.setFullScreen(false)
 	}
 }
@@ -238,8 +244,8 @@ func (a *app) biliOpenLive(room bili.LiveRoom) {
 		a.biliRestoreFromPip()
 		return
 	}
-	a.biliStopPlayer()
-	a.biliStopLive()
+	a.biliReleasePlayer()
+	a.biliReleaseLive()
 	if a.pipOn {
 		a.setPip(false)
 	}

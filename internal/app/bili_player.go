@@ -586,7 +586,7 @@ func (a *app) biliTryAutoPip() bool {
 	if !a.biliShouldAutoPip() {
 		return false
 	}
-	if a.theater || a.fullScreen() {
+	if a.theater {
 		a.setFullScreen(false)
 	}
 	a.biliAutoPipActive = true
@@ -749,8 +749,8 @@ func (a *app) biliOpenVideoAt(v bili.Video, resume time.Duration) {
 		a.biliRestoreFromPip()
 		return
 	}
-	a.biliStopPlayer()
-	a.biliStopLive()
+	a.biliReleasePlayer()
+	a.biliReleaseLive()
 	if a.pipOn {
 		a.setPip(false)
 	}
@@ -1223,12 +1223,15 @@ func (a *app) biliHidePlayer() {
 	bp.releasePlayer()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
-	if a.theater || a.fullScreen() {
+	if a.theater {
 		a.setFullScreen(false)
 	}
 }
 
-func (a *app) biliStopPlayer() {
+// biliReleasePlayer tears down the active player without leaving full screen
+// or theater, so opening another video/PGC/live keeps the current window state
+// (matching hgReleasePlayer, #62, #281).
+func (a *app) biliReleasePlayer() {
 	if a.bili != nil && a.bili.player != nil {
 		bp := a.bili.player
 		a.biliReportProgress(bp, bp.currentPos(), true)
@@ -1249,7 +1252,11 @@ func (a *app) biliStopPlayer() {
 	a.mainVideo.player = nil
 	a.pipVideo.hide()
 	a.pipVideo.player = nil
-	if a.theater || a.fullScreen() {
+}
+
+func (a *app) biliStopPlayer() {
+	a.biliReleasePlayer()
+	if a.theater {
 		a.setFullScreen(false)
 	}
 }

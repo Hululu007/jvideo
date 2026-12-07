@@ -2375,7 +2375,12 @@ func (a *app) fitWindow(z float32, fit *fitAction) {
 }
 
 // fullScreen tells whether the window fills the screen.
-func (a *app) fullScreen() bool { return a.win != nil && a.win.IsFullScreen() }
+func (a *app) fullScreen() bool {
+	if a.win != nil {
+		return a.win.IsFullScreen()
+	}
+	return a.winFS
+}
 
 // toggleFullScreen enters full screen, or leaves it for the layout it came
 // from: 网页全屏, its window fitted to the video, stays so (#24). Escape and
@@ -2402,6 +2407,8 @@ func (a *app) setFullScreen(on bool) {
 	}
 	if a.win != nil {
 		a.win.SetFullScreen(on)
+	} else {
+		a.winFS = on
 	}
 	a.theater = on
 }
