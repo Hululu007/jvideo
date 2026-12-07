@@ -87,11 +87,11 @@ func TestLivePictureTimeoutAfterWindowReturns(t *testing.T) {
 	defer vp.Close()
 	p := &streamPlayer{room: true, engine: vp}
 	now := time.Now()
-	p.watchState(now, true, false, true, 0)
+	p.watchState(now, true, false, true, 0, 0)
 	now = now.Add(time.Minute) // no draws while minimized
 	for i := 0; i <= 5; i++ {
 		p.Play() // a feed sync during playback must not restart the timer
-		p.watchState(now.Add(time.Duration(i)*time.Second), true, false, true, time.Duration(i+60)*time.Second)
+		p.watchState(now.Add(time.Duration(i)*time.Second), true, false, true, time.Duration(i+60)*time.Second, 0)
 		if i < 5 && p.Err() != nil {
 			t.Fatalf("timed out after %d visible seconds", i)
 		}
@@ -110,7 +110,7 @@ func TestStreamWatchDoesNotFailWhileAdvancingAndClearsRecoveredTimeout(t *testin
 	for i := 0; i <= 50; i++ {
 		now := t0.Add(time.Duration(i) * 500 * time.Millisecond)
 		pos := time.Duration(i) * 500 * time.Millisecond
-		p.watchState(now, true, true, true, pos)
+		p.watchState(now, true, true, true, pos, 0)
 		if p.Err() != nil {
 			t.Fatalf("step %d (%v): false error while position advanced: %v", i, now.Sub(t0), p.Err())
 		}
@@ -120,7 +120,7 @@ func TestStreamWatchDoesNotFailWhileAdvancingAndClearsRecoveredTimeout(t *testin
 	stallStart := t0.Add(26 * time.Second)
 	for i := 0; i <= 45; i++ {
 		now := stallStart.Add(time.Duration(i) * 500 * time.Millisecond)
-		p.watchState(now, true, true, true, 25*time.Second)
+		p.watchState(now, true, true, true, 25*time.Second, 0)
 	}
 	if p.Err() != errNoPicture {
 		t.Fatalf("expected errNoPicture after genuine stall, got %v", p.Err())
@@ -128,7 +128,7 @@ func TestStreamWatchDoesNotFailWhileAdvancingAndClearsRecoveredTimeout(t *testin
 
 	// Once playback resumes (not buffering, or position advances), the transient
 	// timeout error must clear so the error overlay does not stay over playing video.
-	p.watchState(stallStart.Add(23*time.Second), true, false, true, 26*time.Second)
+	p.watchState(stallStart.Add(23*time.Second), true, false, true, 26*time.Second, 0)
 	if p.Err() != nil {
 		t.Fatalf("expected errNoPicture to clear once playback resumed, got %v", p.Err())
 	}
@@ -143,10 +143,25 @@ func TestStreamWatchFailsAStillVideoWithSoundThatReportsNoBuffering(t *testing.T
 	for _, mustAdvance := range []bool{true, false} {
 		p := &streamPlayer{}
 		for i := 0; i <= 50; i++ {
-			p.watchState(t0.Add(time.Duration(i)*500*time.Millisecond), true, false, mustAdvance, 37*time.Second)
+			p.watchState(t0.Add(time.Duration(i)*500*time.Millisecond), true, false, mustAdvance, 37*time.Second, 0)
 		}
 		if got := p.Err() == errNoPicture; got != mustAdvance {
 			t.Errorf("mustAdvance=%v: still for 25 s gave %v", mustAdvance, p.Err())
+		}
+	}
+}
+
+// #310: a seek Media Foundation never confirms holds the position at its
+// target while the video plays on. New pictures keep it playing: it must
+// not fail as showing no picture and reopen from the start every 20 s.
+func TestStreamWatchKeepsAVideoShowingNewPicturesAtAHeldPosition(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 7, 17, 28, 0, 0, time.UTC)
+	p := &streamPlayer{}
+	for i := 0; i <= 60; i++ {
+		p.watchState(t0.Add(time.Duration(i)*500*time.Millisecond), true, false, true, 42*time.Second, uint64(15*i))
+		if p.Err() != nil {
+			t.Fatalf("after %v of new pictures at a held position: %v", time.Duration(i)*500*time.Millisecond, p.Err())
 		}
 	}
 }
@@ -177,7 +192,7 @@ func TestStreamMustAdvanceForMutedVisiblePlayback(t *testing.T) {
 			t0 := time.Date(2026, 12, 4, 0, 0, 0, 0, time.UTC)
 			p := &streamPlayer{}
 			for i := 0; i <= 50; i++ {
-				p.watchState(t0.Add(time.Duration(i)*500*time.Millisecond), true, false, got, 12*time.Second)
+				p.watchState(t0.Add(time.Duration(i)*500*time.Millisecond), true, false, got, 12*time.Second, 0)
 			}
 			if failed := p.Err() == errNoPicture; failed != tc.want {
 				t.Fatalf("frozen 25s with mustAdvance=%v: err=%v", got, p.Err())
@@ -190,7 +205,7 @@ func TestStreamMustAdvanceForMutedVisiblePlayback(t *testing.T) {
 // as the feed draws it.
 func stallFor(p *streamPlayer, from time.Time, d time.Duration) {
 	for at := time.Duration(0); at <= d; at += 500 * time.Millisecond {
-		p.watchState(from.Add(at), false, false, true, 0)
+		p.watchState(from.Add(at), false, false, true, 0, 0)
 	}
 }
 
