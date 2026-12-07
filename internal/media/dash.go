@@ -2,12 +2,14 @@ package media
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/binary"
 	"encoding/xml"
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"math/bits"
 	"net/http"
@@ -132,6 +134,12 @@ type dashPlan struct {
 	muxInflight map[int]*muxSegFlight
 }
 
+const (
+	// Each track whole, as a file, which macOS plays at any rate (#284).
+	dashVideoFile = "video.mp4"
+	dashAudioFile = "audio.mp4"
+)
+
 func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, headers map[string]string) (*dashPlan, error) {
 	if src == nil {
 		return nil, errors.New("media: nil DASH source")
@@ -189,6 +197,8 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 	if vErr != nil {
 		return nil, fmt.Errorf("media: load DASH video index: %w", vErr)
 	}
+	// An unmarked (no colr) track plays as SDR, so it is logged as one.
+	log.Printf("dash: video %s %dx%d transfer=%s", vState.track.Codecs, vState.track.Width, vState.track.Height, cmp.Or(vState.videoRange, "SDR"))
 	if aErr != nil {
 		// Degrade gracefully if optional audio fails to probe? No: missing audio
 		// on a video is broken UX; surface error so caller can try fallback.
@@ -345,6 +355,7 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		acc += uint64(r.Duration)
 		ts.cumDur[i+1] = acc
 	}
+	ts.videoRange = extractInitVideoRange(initBytes)
 	if parseInit {
 		meta, err := ParseInitTrack(initBytes)
 		if err != nil {
@@ -352,7 +363,6 @@ func (p *dashPlan) initTrack(ctx context.Context, ts *dashTrackState, parseInit 
 		}
 		ts.meta = meta
 	} else {
-		ts.videoRange = extractInitVideoRange(initBytes)
 		ts.audioChannels = extractInitAudioChannels(initBytes)
 		ts.hlsCodec = hlsCodec(ts.track.Codecs, initBytes)
 	}
@@ -578,6 +588,10 @@ func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 			p.serveM4S(ctx, w, r, p.video, "video/iso.segment")
 		case leaf == "audio.m4s" && p.audio != nil:
 			p.serveM4S(ctx, w, r, p.audio, "audio/mp4")
+		case leaf == dashVideoFile:
+			p.serveTrackFile(ctx, w, r, p.video, "video/mp4")
+		case leaf == dashAudioFile && p.audio != nil:
+			p.serveTrackFile(ctx, w, r, p.audio, "audio/mp4")
 		default:
 			http.NotFound(w, r)
 		}
@@ -599,6 +613,25 @@ func (p *dashPlan) serve(ctx context.Context, w http.ResponseWriter, r *http.Req
 		http.NotFound(w, r)
 	}
 }
+
+// serveTrackFile serves ts whole, as a file (dashVideoFile, dashAudioFile).
+// AVFoundation plays HEVC from a file only as hvc1, where HLS took hev1 too.
+func (p *dashPlan) serveTrackFile(ctx context.Context, w http.ResponseWriter, r *http.Request, ts *dashTrackState, contentType string) {
+	if rewriteHEV1 {
+		hw := &hev1ResponseWriter{ResponseWriter: w, pw: hev1PatchWriter{dst: w}}
+		defer hw.pw.Flush()
+		w = hw
+	}
+	p.serveM4S(ctx, w, r, ts, contentType)
+}
+
+// hev1ResponseWriter writes a response through hev1PatchWriter.
+type hev1ResponseWriter struct {
+	http.ResponseWriter
+	pw hev1PatchWriter
+}
+
+func (w *hev1ResponseWriter) Write(b []byte) (int, error) { return w.pw.Write(b) }
 
 func (p *dashPlan) parseSegIndex(leaf, suffix string) (int, bool) {
 	idxStr := strings.TrimSuffix(strings.TrimPrefix(leaf, "seg_"), suffix)

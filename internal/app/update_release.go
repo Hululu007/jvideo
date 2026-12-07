@@ -18,6 +18,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -39,8 +41,11 @@ const (
 	maxUpdateFeedBytes = 1 << 20   // 1 MiB
 	maxChecksumBytes   = 64 << 10  // 64 KiB
 	maxSignatureBytes  = 4 << 10   // 4 KiB
-	maxInstallerBytes  = 512 << 20 // 512 MiB
-	feedRequestTimeout = 10 * time.Second
+	maxInstallerBytes           = 512 << 20 // 512 MiB
+	feedRequestTimeout          = 10 * time.Second
+	checksumRequestTimeout      = 30 * time.Second
+	updateResponseHeaderTimeout = 30 * time.Second
+	updateBodyStallTimeout      = time.Minute
 )
 
 type releaseFeed struct {
@@ -211,10 +216,21 @@ type releaseUpdater struct {
 	httpClient     *http.Client
 	allowAnyHost   bool
 	publicKey      string // base64-encoded 32-byte Ed25519 public key; defaults to defaultUpdatePublicKey
-	launchSetup    func(installerPath string) error
-	openURL        func(rawURL string) error
-	tempDir        string
+	launchSetup      func(installerPath string) error
+	openURL          func(rawURL string) error
+	tempDir          string
+	bodyStallTimeout time.Duration // optional override for tests; defaults to updateBodyStallTimeout
 }
+
+var defaultUpdateHTTPClient = sync.OnceValue(func() *http.Client {
+	var tr http.RoundTripper
+	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
+		cp := dt.Clone()
+		cp.ResponseHeaderTimeout = updateResponseHeaderTimeout
+		tr = cp
+	}
+	return &http.Client{Transport: tr}
+})
 
 func defaultReleaseUpdater() *releaseUpdater {
 	return &releaseUpdater{
@@ -251,7 +267,7 @@ func (u *releaseUpdater) validateURL(raw string) error {
 func (u *releaseUpdater) client() *http.Client {
 	base := u.httpClient
 	if base == nil {
-		base = &http.Client{}
+		base = defaultUpdateHTTPClient()
 	}
 	cp := *base
 	prevRedirect := base.CheckRedirect
@@ -527,7 +543,9 @@ func findAsset(assets []releaseAsset, name string) (releaseAsset, bool) {
 }
 
 func (u *releaseUpdater) fetchLimitedBytes(ctx context.Context, rawURL string, maxBytes int64, label string) ([]byte, error) {
-	req, err := u.newRequest(ctx, rawURL, "text/plain, */*")
+	reqCtx, cancel := context.WithTimeout(ctx, checksumRequestTimeout)
+	defer cancel()
+	req, err := u.newRequest(reqCtx, rawURL, "text/plain, */*")
 	if err != nil {
 		return nil, err
 	}
@@ -582,7 +600,14 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 		return err
 	}
 
-	req, err := u.newRequest(ctx, installerAsset.BrowserDownloadURL, "application/octet-stream, */*")
+	stallTimeout := u.bodyStallTimeout
+	if stallTimeout <= 0 {
+		stallTimeout = updateBodyStallTimeout
+	}
+	dlCtx, dlCancel := context.WithCancel(ctx)
+	defer dlCancel()
+
+	req, err := u.newRequest(dlCtx, installerAsset.BrowserDownloadURL, "application/octet-stream, */*")
 	if err != nil {
 		return err
 	}
@@ -620,12 +645,20 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 		return fmt.Errorf("创建安装包临时文件失败：%w", err)
 	}
 
+	var stalled atomic.Bool
+	stallTimer := time.AfterFunc(stallTimeout, func() {
+		stalled.Store(true)
+		dlCancel()
+	})
+	defer stallTimer.Stop()
+
 	hasher := sha256.New()
 	var written int64
 	buf := make([]byte, 64*1024)
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			stallTimer.Reset(stallTimeout)
 			written += int64(n)
 			if written > maxInstallerBytes {
 				_ = f.Close()
@@ -653,9 +686,13 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 		}
 		if rerr != nil {
 			_ = f.Close()
+			if stalled.Load() {
+				return fmt.Errorf("下载安装包超时（%s 未收到新数据）", stallTimeout)
+			}
 			return fmt.Errorf("下载安装包中断：%w", rerr)
 		}
 	}
+	stallTimer.Stop()
 	if err := f.Close(); err != nil {
 		return fmt.Errorf("保存安装包失败：%w", err)
 	}

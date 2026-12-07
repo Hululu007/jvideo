@@ -147,6 +147,7 @@ func (c *Client) History(ctx context.Context, cursor HistoryCursor) (HistoryPage
 			AuthorMID   flexInt64 `json:"author_mid"`
 			TagName     string    `json:"tag_name"`
 			Badge       string    `json:"badge"`
+			URI         string    `json:"uri"`
 			HistoryInfo struct {
 				OID      flexInt64 `json:"oid"`
 				EPID     flexInt64 `json:"epid"`
@@ -184,9 +185,10 @@ func (c *Client) History(ctx context.Context, cursor HistoryCursor) (HistoryPage
 		}
 		var seasonID, epID int64
 		if isPGC {
-			seasonID = int64(it.HistoryInfo.OID)
+			// For pgc, kid is the season and history.oid the episode's aid.
+			seasonID = int64(it.Kid)
 			if seasonID == 0 {
-				seasonID = int64(it.Kid)
+				seasonID = seasonIDFromURI(it.URI)
 			}
 			epID = int64(it.HistoryInfo.EPID)
 			if bvid == "" {
@@ -227,6 +229,20 @@ func (c *Client) History(ctx context.Context, cursor HistoryCursor) (HistoryPage
 	}
 	hasMore := len(payload.List) > 0 && (next.Max > 0 || next.ViewAt > 0) && next != cursor
 	return HistoryPage{Items: items, Next: next, HasMore: hasMore}, nil
+}
+
+// seasonIDFromURI reads the season out of a bangumi link such as
+// https://www.bilibili.com/bangumi/play/ss28747; 0 when it has none.
+func seasonIDFromURI(uri string) int64 {
+	_, rest, ok := strings.Cut(uri, "/bangumi/play/ss")
+	if !ok {
+		return 0
+	}
+	if i := strings.IndexFunc(rest, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
+		rest = rest[:i]
+	}
+	id, _ := strconv.ParseInt(rest, 10, 64)
+	return id
 }
 
 // FavResources fetches videos inside favorite folder folderID.

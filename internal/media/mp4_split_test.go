@@ -131,6 +131,40 @@ func TestMP4SplitWithMovieIndexBeyondPreflight(t *testing.T) {
 	}
 }
 
+// Hongguo sends its episodes as single CENC MP4s. Split, they keep their
+// pitch at any speed on Windows (#223): both tracks read the bytes the
+// proxy decrypts, which is what stream.mp4 gives.
+func TestMP4SplitDecryptedCENC(t *testing.T) {
+	data, soundType := mp4SplitFixture("mp4a", false, 2*(mp4SplitBlock+vodHeadCacheSize))
+	cdn := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "stream.mp4", time.Time{}, bytes.NewReader(data))
+	}))
+	t.Cleanup(cdn.Close)
+	old := splitAudioSupported
+	splitAudioSupported = true
+	defer func() { splitAudioSupported = old }()
+	proxy := &streamProxy{routes: make(map[string]*proxyRoute), client: cdn.Client()}
+	proxyURL, release, err := proxy.registerOptions(t.Context(), cdn.URL+"/stream.mp4", StreamOptions{SplitMP4Audio: true, DecryptKey: []byte("0123456789abcdef")}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	route := proxy.routeOf(proxyURL)
+	if route.mp4 == nil {
+		t.Fatal("encrypted progressive AAC MP4 was not split")
+	}
+	route.mp4.active.Store(true)
+	base := strings.TrimSuffix(proxyURL, "stream.mp4")
+	wantVideo := bytes.Clone(data)
+	copy(wantVideo[soundType:], "free")
+	if got := get(t, base+mp4SplitVideo); !bytes.Equal(got, wantVideo) {
+		t.Fatal("video response is not the decrypted file without its audio track")
+	}
+	if got := get(t, base+mp4SplitAudio); !bytes.Equal(got, data) {
+		t.Fatal("audio response is not the decrypted file")
+	}
+}
+
 func TestMP4SplitRevertsToOriginalCDNResponse(t *testing.T) {
 	data, _ := mp4SplitFixture("mp4a", false, 2*(mp4SplitBlock+vodHeadCacheSize))
 	changed := bytes.Clone(data)
@@ -772,7 +806,11 @@ func mp4SplitFixture(audioCodec string, fragmented bool, mdatSize int) (data []b
 	track := func(handler, codec string, entry []byte) []byte {
 		hdlr := buildMP4FullBox("hdlr", 0, 0, append(make([]byte, 4), handler...))
 		stsd := buildMP4FullBox("stsd", 0, 0, append([]byte{0, 0, 0, 1}, buildMP4Box(codec, entry)...))
-		minf := buildMP4Box("minf", buildMP4Box("stbl", stsd))
+		// One sample: a progressive file to the CENC proxy too.
+		stsz := buildMP4FullBox("stsz", 0, 0, []byte{0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 6})
+		stsc := buildMP4FullBox("stsc", 0, 0, []byte{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1})
+		stco := buildMP4FullBox("stco", 0, 0, []byte{0, 0, 0, 1, 0, 0, 0, 0})
+		minf := buildMP4Box("minf", buildMP4Box("stbl", bytes.Join([][]byte{stsd, stsz, stsc, stco}, nil)))
 		return buildMP4Box("trak", buildMP4Box("mdia", append(hdlr, minf...)))
 	}
 	ftyp := buildMP4Box("ftyp", []byte("isom\x00\x00\x00\x01isom"))
