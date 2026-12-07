@@ -1031,6 +1031,11 @@ func createSourceReaderOnThread(path string, enableVideoProc bool) (uintptr, err
 			defer mfRelease(&attrs)
 		}
 	}
+	if isLoopbackURL(path) {
+		if reader, ok, err := createLoopbackSourceReader(path, attrs); ok {
+			return reader, err
+		}
+	}
 	u16, err := syscall.UTF16PtrFromString(path)
 	if err != nil {
 		return 0, err
@@ -1043,7 +1048,7 @@ func createSourceReaderOnThread(path string, enableVideoProc bool) (uintptr, err
 	)
 	runtime.KeepAlive(u16)
 	if mfFailed(hr) || reader == 0 {
-		return 0, fmt.Errorf("media: cannot open %s (%#x)", path, uint32(hr))
+		return 0, &mfOpenError{path: path, hr: uint32(hr)}
 	}
 	return reader, nil
 }
