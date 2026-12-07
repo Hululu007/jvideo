@@ -2698,3 +2698,289 @@ func TestBiliHotSearchFailureWaitsForRetry(t *testing.T) {
 		t.Fatalf("hot search calls after already loaded = %d, want 3", got)
 	}
 }
+
+// A Bilibili UGC season (BV 合集) with single-P episodes must auto-advance when
+// a video finishes, respond to prev/next episode stepping (W/S/↑/↓ and control
+// bar buttons), cross multi-P boundaries cleanly, and align non-P1 / same-BVID
+// episode CIDs without looping (#283).
+func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
+	t.Parallel()
+
+	seasonEps := []bili.SeasonEpisode{
+		{AID: 1001, BVID: "BV1pS4y1H7e9", CID: 754041705, Title: "合集第一集", Duration: 2 * time.Minute},
+		{AID: 1002, BVID: "BV1mo4y1y7x4", CID: 352123834, Title: "合集第二集", Duration: 3 * time.Minute},
+	}
+	season := &bili.Season{ID: 2353995, Title: "BV测试合集", Episodes: seasonEps}
+	details := map[string]bili.VideoDetail{
+		"BV1pS4y1H7e9": {
+			Video:  bili.Video{AID: 1001, BVID: "BV1pS4y1H7e9", CID: 754041705, Title: "合集第一集", Duration: 2 * time.Minute},
+			Pages:  []bili.Page{{CID: 754041705, Index: 1, Part: "P1", Duration: 2 * time.Minute}},
+			Season: season,
+		},
+		"BV1mo4y1y7x4": {
+			Video:  bili.Video{AID: 1002, BVID: "BV1mo4y1y7x4", CID: 352123834, Title: "合集第二集", Duration: 3 * time.Minute},
+			Pages:  []bili.Page{{CID: 352123834, Index: 1, Part: "P1", Duration: 3 * time.Minute}},
+			Season: season,
+		},
+	}
+
+	newSeasonApp := func(t *testing.T, dm map[string]bili.VideoDetail) (*app, *ui.Tester) {
+		t.Helper()
+		svc := &stubBiliService{
+			detailFn: func(_ context.Context, bvid string) (bili.VideoDetail, error) {
+				if d, ok := dm[bvid]; ok {
+					return d, nil
+				}
+				return bili.VideoDetail{Video: bili.Video{BVID: bvid}}, nil
+			},
+		}
+		a, tt, _ := newBiliTestApp(t, svc)
+		a.switchMode(modeBili)
+		return a, tt
+	}
+
+	t.Run("auto-next on end and stop at last episode", func(t *testing.T) {
+		a, tt := newSeasonApp(t, details)
+		a.biliOpenVideo(details["BV1pS4y1H7e9"].Video)
+		waitUntil(t, a, tt, "ep1 detail loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.detailLoaded && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.pl.vp != nil && !a.bili.player.loading
+		})
+
+		bp1 := a.bili.player
+		dur := 2 * time.Minute
+		bp1.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: dur - 100*time.Millisecond, dur: dur}}
+		a.biliTick(bp1, dur-100*time.Millisecond, dur)
+		waitUntil(t, a, tt, "auto-advanced to ep2", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1mo4y1y7x4" && a.bili.player.detailLoaded && a.bili.player.pl.vp != nil && !a.bili.player.loading
+		})
+		if got := a.bili.player.currentCID(); got != 352123834 {
+			t.Fatalf("after auto-next CID = %d, want 352123834", got)
+		}
+
+		// Last episode in the season stops/pauses instead of looping.
+		bp2 := a.bili.player
+		dur2 := 3 * time.Minute
+		bp2.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: dur2 - 100*time.Millisecond, dur: dur2}}
+		a.biliTick(bp2, dur2-100*time.Millisecond, dur2)
+		for len(a.posted) > 0 {
+			(<-a.posted)()
+		}
+		if a.bili.player != bp2 || !bp2.paused || bp2.video.BVID != "BV1mo4y1y7x4" {
+			t.Fatalf("last season episode should pause on BV1mo4y1y7x4, got bvid=%s paused=%v", a.bili.player.video.BVID, a.bili.player.paused)
+		}
+	})
+
+	t.Run("biliAutoNextOff prevents UGC season auto-next", func(t *testing.T) {
+		a, tt := newSeasonApp(t, details)
+		a.biliAutoNextOff = true
+		a.biliOpenVideo(details["BV1pS4y1H7e9"].Video)
+		waitUntil(t, a, tt, "ep1 detail loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.detailLoaded && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.pl.vp != nil && !a.bili.player.loading
+		})
+		bp1 := a.bili.player
+		dur := 2 * time.Minute
+		bp1.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: dur - 100*time.Millisecond, dur: dur}}
+		a.biliTick(bp1, dur-100*time.Millisecond, dur)
+		for len(a.posted) > 0 {
+			(<-a.posted)()
+		}
+		if a.bili.player != bp1 || !bp1.paused || bp1.video.BVID != "BV1pS4y1H7e9" {
+			t.Fatalf("biliAutoNextOff should pause instead of advancing, got bvid=%s paused=%v", a.bili.player.video.BVID, a.bili.player.paused)
+		}
+	})
+
+	t.Run("step shortcuts and control bar nav buttons", func(t *testing.T) {
+		a, tt := newSeasonApp(t, details)
+		a.biliOpenVideo(details["BV1pS4y1H7e9"].Video)
+		waitUntil(t, a, tt, "ep1 detail loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.detailLoaded
+		})
+		a.bili.player.paused = true
+		tt.Frame()
+
+		// Control bar exposes 上一集 / 下一集 for single-P UGC season videos.
+		if _, ok := tt.Access("上一集"); !ok {
+			t.Fatal("control bar missing 上一集 button for UGC season")
+		}
+		if _, ok := tt.Access("下一集"); !ok {
+			t.Fatal("control bar missing 下一集 button for UGC season")
+		}
+
+		// First episode: stepping backward is a safe no-op.
+		a.biliStepPart(-1)
+		if a.bili.player.video.BVID != "BV1pS4y1H7e9" {
+			t.Fatalf("step -1 at first episode switched to %s", a.bili.player.video.BVID)
+		}
+
+		// Clicking 下一集 advances to episode 2.
+		if err := tt.Click("下一集"); err != nil {
+			t.Fatalf("click 下一集: %v", err)
+		}
+		waitUntil(t, a, tt, "ep2 detail loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1mo4y1y7x4" && a.bili.player.detailLoaded
+		})
+
+		// Last episode: stepping forward is a safe no-op.
+		a.biliStepPart(1)
+		if a.bili.player.video.BVID != "BV1mo4y1y7x4" {
+			t.Fatalf("step +1 at last episode switched to %s", a.bili.player.video.BVID)
+		}
+
+		// Stepping backward via ↑ shortcut returns to episode 1 (verifies W/S/↑/↓ wiring).
+		tt.Key(0, ui.KeyUp)
+		waitUntil(t, a, tt, "returned to ep1 via KeyUp", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.detailLoaded
+		})
+
+		// Stepping forward via ↓ shortcut advances to episode 2.
+		tt.Key(0, ui.KeyDown)
+		waitUntil(t, a, tt, "advanced to ep2 via KeyDown", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1mo4y1y7x4" && a.bili.player.detailLoaded
+		})
+
+		// Stepping backward via biliStepPart returns to episode 1.
+		a.biliStepPart(-1)
+		waitUntil(t, a, tt, "returned to ep1", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1pS4y1H7e9" && a.bili.player.detailLoaded
+		})
+
+		// Single-episode season must not show prev/next nav buttons.
+		a.bili.player.detail.Season = &bili.Season{ID: 1, Title: "单集", Episodes: seasonEps[:1]}
+		a.bili.player.paused = true
+		tt.Frame()
+		if _, ok := tt.Access("下一集"); ok {
+			t.Fatal("single-episode season unexpectedly rendered 下一集 button")
+		}
+	})
+
+	t.Run("multi-P pages inside UGC season and non-P1 episode CID", func(t *testing.T) {
+		multiSeason := &bili.Season{
+			ID:    99,
+			Title: "多分P合集",
+			Episodes: []bili.SeasonEpisode{
+				{AID: 2001, BVID: "BV1multi0001", CID: 101, Title: "第一BV"},
+				{AID: 2002, BVID: "BV1multi0002", CID: 202, Title: "第二BV(指向P2)"},
+			},
+		}
+		multiDetails := map[string]bili.VideoDetail{
+			"BV1multi0001": {
+				Video: bili.Video{AID: 2001, BVID: "BV1multi0001", CID: 101, Title: "第一BV", Duration: time.Minute},
+				Pages: []bili.Page{
+					{CID: 101, Index: 1, Part: "P1", Duration: time.Minute},
+					{CID: 102, Index: 2, Part: "P2", Duration: time.Minute},
+				},
+				Season: multiSeason,
+			},
+			"BV1multi0002": {
+				Video: bili.Video{AID: 2002, BVID: "BV1multi0002", CID: 201, Title: "第二BV", Duration: time.Minute},
+				Pages: []bili.Page{
+					{CID: 201, Index: 1, Part: "P1", Duration: time.Minute},
+					{CID: 202, Index: 2, Part: "P2", Duration: time.Minute},
+				},
+				Season: multiSeason,
+			},
+		}
+		a, tt := newSeasonApp(t, multiDetails)
+		a.biliOpenVideo(multiDetails["BV1multi0001"].Video)
+		waitUntil(t, a, tt, "multi BV1 loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.detailLoaded
+		})
+
+		// Steps pages first (P1 -> P2 within BV1).
+		a.biliStepPart(1)
+		if a.bili.player.video.BVID != "BV1multi0001" || a.bili.player.partIdx != 1 {
+			t.Fatalf("after P1 step +1: bvid=%s partIdx=%d, want BV1multi0001/1", a.bili.player.video.BVID, a.bili.player.partIdx)
+		}
+
+		// Crossing past last page of BV1 advances to BV2 and aligns partIdx to ep.CID (202 -> P2).
+		a.biliStepPart(1)
+		waitUntil(t, a, tt, "multi BV2 loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1multi0002" && a.bili.player.detailLoaded
+		})
+		if a.bili.player.partIdx != 1 || a.bili.player.currentCID() != 202 {
+			t.Fatalf("BV2 non-P1 episode CID alignment: partIdx=%d cid=%d, want 1/202", a.bili.player.partIdx, a.bili.player.currentCID())
+		}
+
+		// Stepping backward from BV2 P2 goes to BV2 P1 first, then crosses back to BV1.
+		a.biliStepPart(-1)
+		if a.bili.player.video.BVID != "BV1multi0002" || a.bili.player.partIdx != 0 {
+			t.Fatalf("after BV2 P2 step -1: bvid=%s partIdx=%d, want BV1multi0002/0", a.bili.player.video.BVID, a.bili.player.partIdx)
+		}
+		a.biliStepPart(-1)
+		waitUntil(t, a, tt, "back to BV1", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1multi0001" && a.bili.player.detailLoaded
+		})
+
+		// Auto-next from the last page (P2) of BV1 crosses into BV2.
+		a.biliPlayPart(1)
+		waitUntil(t, a, tt, "BV1 P2 stream opened", func() bool {
+			return a.bili.player.partIdx == 1 && a.bili.player.pl.vp != nil && !a.bili.player.loading
+		})
+		bpMulti := a.bili.player
+		bpMulti.pl = players{vp: &fakeHGVideoPlayer{playing: true, pos: time.Minute - 100*time.Millisecond, dur: time.Minute}}
+		a.biliTick(bpMulti, time.Minute-100*time.Millisecond, time.Minute)
+		waitUntil(t, a, tt, "auto-next from BV1 P2 to BV2", func() bool {
+			return a.bili.player != nil && a.bili.player.video.BVID == "BV1multi0002" && a.bili.player.detailLoaded
+		})
+		if a.bili.player.partIdx != 1 || a.bili.player.currentCID() != 202 {
+			t.Fatalf("auto-next BV2 CID alignment: partIdx=%d cid=%d, want 1/202", a.bili.player.partIdx, a.bili.player.currentCID())
+		}
+	})
+
+	t.Run("same-BVID multi-CID season switches part without looping", func(t *testing.T) {
+		sameSeason := &bili.Season{
+			ID:    100,
+			Title: "同BV合集",
+			Episodes: []bili.SeasonEpisode{
+				{AID: 3001, BVID: "BV1same00001", CID: 301, Title: "同BV-1"},
+				{AID: 3001, BVID: "BV1same00001", CID: 302, Title: "同BV-2"},
+			},
+		}
+		sameDetails := map[string]bili.VideoDetail{
+			"BV1same00001": {
+				Video: bili.Video{AID: 3001, BVID: "BV1same00001", CID: 301, Title: "同BV", Duration: time.Minute},
+				Pages: []bili.Page{
+					{CID: 301, Index: 1, Part: "P1", Duration: time.Minute},
+					{CID: 302, Index: 2, Part: "P2", Duration: time.Minute},
+				},
+				Season: sameSeason,
+			},
+		}
+		a, tt := newSeasonApp(t, sameDetails)
+		a.biliOpenVideo(sameDetails["BV1same00001"].Video)
+		waitUntil(t, a, tt, "same-BV loaded", func() bool {
+			return a.bili.player != nil && a.bili.player.detailLoaded
+		})
+		bp := a.bili.player
+
+		a.biliStepPart(1)
+		if a.bili.player != bp || bp.partIdx != 1 || bp.currentCID() != 302 {
+			t.Fatalf("same-BVID step +1: samePlayer=%v partIdx=%d cid=%d, want true/1/302", a.bili.player == bp, bp.partIdx, bp.currentCID())
+		}
+		// Sidebar highlights only the active season CID (not both) and clicking
+		// another same-BVID season row switches part in-place without reloading.
+		tt.Frame()
+		playingCount := 0
+		for _, txt := range tt.Texts() {
+			if txt == "正在播放" {
+				playingCount++
+			}
+		}
+		// One for P2 in 视频选集 + one for 同BV-2 in 合集 = 2 (never 3).
+		if playingCount != 2 {
+			t.Fatalf("same-BVID multi-CID active markers = %d, want 2 (1 page + 1 season row); texts=%q", playingCount, tt.Texts())
+		}
+		if err := tt.Click("同BV-1"); err != nil {
+			t.Fatalf("click sidebar 同BV-1: %v", err)
+		}
+		if a.bili.player != bp || bp.partIdx != 0 || bp.currentCID() != 301 {
+			t.Fatalf("clicking same-BVID sidebar row: samePlayer=%v partIdx=%d cid=%d, want true/0/301", a.bili.player == bp, bp.partIdx, bp.currentCID())
+		}
+		a.biliStepPart(1)
+		// At the last entry, stepping forward must not loop back to P1 or reopen.
+		a.biliStepPart(1)
+		if a.bili.player != bp || bp.partIdx != 1 || bp.currentCID() != 302 {
+			t.Fatalf("same-BVID step +1 at end looped: samePlayer=%v partIdx=%d cid=%d", a.bili.player == bp, bp.partIdx, bp.currentCID())
+		}
+	})
+}

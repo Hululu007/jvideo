@@ -1004,6 +1004,9 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 			continue
 		}
 		seenQN[aq] = true
+		if c.cfg.SDROnly && isHDRQuality(aq) {
+			continue
+		}
 		label := QualityLabel(aq)
 		if i < len(payload.AcceptDescription) && strings.TrimSpace(payload.AcceptDescription[i]) != "" {
 			label = strings.TrimSpace(payload.AcceptDescription[i])
@@ -1067,6 +1070,9 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 			return out
 		}
 		vTracks := usable(payload.Dash.Video)
+		if c.cfg.SDROnly {
+			vTracks = dropHDRTracks(vTracks)
+		}
 		aTracks := usable(payload.Dash.Audio)
 		// Windows' muxed fMP4 bridge carries only AAC; AVPlayer plays Dolby and
 		// FLAC in the fMP4 HLS the proxy serves.
@@ -1118,6 +1124,24 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 }
 
 const dashMaxAutoSDRQN = 120 // auto mode caps at 4K SDR (never auto-selects 125 HDR / 126 Dolby Vision / 127 8K)
+
+// isHDRQuality reports whether qn is a PQ/HLG tier: 125 HDR or 126 Dolby Vision.
+func isHDRQuality(qn int) bool { return qn == 125 || qn == 126 }
+
+// dropHDRTracks leaves out the HDR and Dolby Vision tracks for a player that
+// shows SDR only, keeping them when the video has nothing else.
+func dropHDRTracks(tracks []DASHMedia) []DASHMedia {
+	var sdr []DASHMedia
+	for _, t := range tracks {
+		if _, _, isDV := dashCodecKind(t); !isDV && !isHDRQuality(t.ID) {
+			sdr = append(sdr, t)
+		}
+	}
+	if len(sdr) == 0 {
+		return tracks
+	}
+	return sdr
+}
 
 func dashCodecKind(t DASHMedia) (cid int, isHev1 bool, isDV bool) {
 	low := strings.ToLower(strings.TrimSpace(t.Codecs))

@@ -270,6 +270,55 @@ func (bp *biliPlayer) hasCollection() bool {
 	return len(bp.detail.Pages) > 1 || (bp.detail.Season != nil && len(bp.detail.Season.Episodes) > 1)
 }
 
+// seasonEpIndex returns the active episode's index in bp.detail.Season.Episodes,
+// or -1 when there is no multi-episode UGC season (including 0- or 1-episode
+// seasons) or the current video is not found in it (#283).
+func (bp *biliPlayer) seasonEpIndex() int {
+	if bp == nil || bp.detail.Season == nil || len(bp.detail.Season.Episodes) <= 1 {
+		return -1
+	}
+	cid := bp.currentCID()
+	bvidMatch := -1
+	for i, ep := range bp.detail.Season.Episodes {
+		if ep.BVID == "" || ep.BVID != bp.video.BVID {
+			continue
+		}
+		if cid > 0 && ep.CID == cid {
+			return i
+		}
+		if bvidMatch < 0 {
+			bvidMatch = i
+		}
+	}
+	return bvidMatch
+}
+
+// episodeNav reports whether prev/next episode navigation should be shown and
+// enabled across PGC seasons, multi-P pages, and UGC seasons (#283).
+func (bp *biliPlayer) episodeNav() (hasPrev, hasNext, hasMulti bool) {
+	if bp == nil {
+		return false, false, false
+	}
+	if bp.pgc != nil && len(bp.pgc.Episodes) > 1 {
+		return bp.pgcEpIdx > 0, bp.pgcEpIdx+1 < len(bp.pgc.Episodes), true
+	}
+	if len(bp.detail.Pages) > 1 {
+		hasMulti = true
+		hasPrev = bp.partIdx > 0
+		hasNext = bp.partIdx+1 < len(bp.detail.Pages)
+	}
+	if idx := bp.seasonEpIndex(); idx >= 0 {
+		hasMulti = true
+		if idx > 0 {
+			hasPrev = true
+		}
+		if idx+1 < len(bp.detail.Season.Episodes) {
+			hasNext = true
+		}
+	}
+	return hasPrev, hasNext, hasMulti
+}
+
 func (bp *biliPlayer) currentPart() (bili.Page, bool) {
 	if bp == nil || bp.partIdx < 0 || bp.partIdx >= len(bp.detail.Pages) {
 		return bili.Page{}, false
@@ -749,6 +798,14 @@ func (a *app) biliLoadDetail(bp *biliPlayer) {
 			}
 			bp.detailLoaded = true
 			bp.detail = detail
+			if bp.video.CID > 0 {
+				for i, pg := range detail.Pages {
+					if pg.CID == bp.video.CID {
+						bp.partIdx = i
+						break
+					}
+				}
+			}
 			if detail.Title != "" {
 				bp.video.Title = detail.Title
 				if top := b.top(); top != nil && top.kind == biliPagePlayer {
@@ -843,6 +900,36 @@ func (a *app) biliPlayPart(idx int) {
 	a.biliLoadPlayerInfo(bp, pg.CID)
 }
 
+func (a *app) biliPlaySeasonEpisode(ep bili.SeasonEpisode) {
+	b := a.bili
+	if b == nil || b.player == nil || strings.TrimSpace(ep.BVID) == "" {
+		return
+	}
+	bp := b.player
+	if ep.BVID == bp.video.BVID {
+		if ep.CID > 0 {
+			for i, pg := range bp.detail.Pages {
+				if pg.CID == ep.CID {
+					if i != bp.partIdx {
+						a.biliPlayPart(i)
+					}
+					return
+				}
+			}
+		}
+		return
+	}
+	a.biliOpenVideo(bili.Video{
+		AID:      ep.AID,
+		BVID:     ep.BVID,
+		CID:      ep.CID,
+		Title:    ep.Title,
+		Cover:    ep.Cover,
+		Duration: ep.Duration,
+		Owner:    bp.video.Owner,
+	})
+}
+
 func (a *app) biliStepPart(delta int) {
 	if a.bili == nil || a.bili.player == nil || delta == 0 {
 		return
@@ -855,14 +942,19 @@ func (a *app) biliStepPart(delta int) {
 		}
 		return
 	}
-	if len(bp.detail.Pages) <= 1 {
-		return
+	if len(bp.detail.Pages) > 1 {
+		next := bp.partIdx + delta
+		if next >= 0 && next < len(bp.detail.Pages) {
+			a.biliPlayPart(next)
+			return
+		}
 	}
-	next := bp.partIdx + delta
-	if next < 0 || next >= len(bp.detail.Pages) {
-		return
+	if idx := bp.seasonEpIndex(); idx >= 0 {
+		next := idx + delta
+		if next >= 0 && next < len(bp.detail.Season.Episodes) {
+			a.biliPlaySeasonEpisode(bp.detail.Season.Episodes[next])
+		}
 	}
-	a.biliPlayPart(next)
 }
 
 func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
@@ -947,6 +1039,9 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 						pb.Quality = cand.Video.ID
 						pb.QualityLabel = bili.QualityLabel(cand.Video.ID)
 						pb.URL = cand.Video.URLs[0]
+						// With the "dash: video … transfer=" line before it, app.log
+						// tells whether a dark picture was an HDR (PQ) tier.
+						log.Printf("bilibili: %s plays qn=%d %s", bvid, cand.Video.ID, cand.Video.Codecs)
 						lastErr = nil
 						break
 					}
@@ -1416,6 +1511,18 @@ func (a *app) biliTick(bp *biliPlayer, at, dur time.Duration) {
 					a.biliPlayPart(nextIdx)
 				}
 			})
+		} else if !a.biliAutoNextOff {
+			if idx := bp.seasonEpIndex(); idx >= 0 && idx+1 < len(bp.detail.Season.Episodes) {
+				nextEp := bp.detail.Season.Episodes[idx+1]
+				a.post(func() {
+					if a.bili == b && b.player == bp && bp.seasonEpIndex() == idx {
+						a.biliPlaySeasonEpisode(nextEp)
+					}
+				})
+			} else {
+				bp.paused = true
+				bp.pauseMedia()
+			}
 		} else {
 			bp.paused = true
 			bp.pauseMedia()
@@ -2046,7 +2153,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 	if alpha <= 0.01 && !active {
 		return
 	}
-	hasMulti := len(bp.detail.Pages) > 1 || (bp.pgc != nil && len(bp.pgc.Episodes) > 1)
+	hasPrev, hasNext, hasMulti := bp.episodeNav()
 	winW, _ := c.Size()
 	portrait := a.portrait
 	compactTime := portrait && w > 0 && w < 320
@@ -2077,18 +2184,14 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 				a.biliTogglePlay()
 			}
 			if hasMulti && show[biliBarNav] {
-				curIdx, total := bp.partIdx, len(bp.detail.Pages)
-				if bp.pgc != nil && len(bp.pgc.Episodes) > 1 {
-					curIdx, total = bp.pgcEpIdx, len(bp.pgc.Episodes)
-				}
-				prev := iconButton(c.Key("bili-prev-p"), iconBack, 15, onOff(curIdx > 0, white, vid.faint), "上一集")
-				if curIdx <= 0 {
+				prev := iconButton(c.Key("bili-prev-p"), iconBack, 15, onOff(hasPrev, white, vid.faint), "上一集")
+				if !hasPrev {
 					prev.Disabled(true)
 				} else if prev.Clicked() {
 					a.biliStepPart(-1)
 				}
-				next := iconButton(c.Key("bili-next-p"), iconNext, 15, onOff(curIdx+1 < total, white, vid.faint), "下一集")
-				if curIdx+1 >= total {
+				next := iconButton(c.Key("bili-next-p"), iconNext, 15, onOff(hasNext, white, vid.faint), "下一集")
+				if !hasNext {
 					next.Disabled(true)
 				} else if next.Clicked() {
 					a.biliStepPart(1)
@@ -2633,10 +2736,11 @@ func (a *app) biliPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 
 	// Build unified virtualized rows for multi-P pages and/or UGC season episodes.
 	type partRow struct {
-		isHeader bool
-		header   string
-		pageIdx  int
-		seasonEp *bili.SeasonEpisode
+		isHeader  bool
+		header    string
+		pageIdx   int
+		seasonIdx int
+		seasonEp  *bili.SeasonEpisode
 	}
 	var rows []partRow
 	if len(bp.detail.Pages) > 1 {
@@ -2649,12 +2753,13 @@ func (a *app) biliPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 		rows = append(rows, partRow{isHeader: true, header: "合集 · " + biliFirstNonEmpty(sn.Title, "视频合集")})
 		for i := range sn.Episodes {
 			ep := sn.Episodes[i]
-			rows = append(rows, partRow{pageIdx: -1, seasonEp: &ep})
+			rows = append(rows, partRow{pageIdx: -1, seasonIdx: i, seasonEp: &ep})
 		}
 	}
 	if len(rows) == 0 {
 		return
 	}
+	activeSeasonIdx := bp.seasonEpIndex()
 	bp.partsList.KeepOffset = true
 	bp.partsList.Key = func(row int) any {
 		r := rows[row]
@@ -2662,7 +2767,7 @@ func (a *app) biliPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 			return "hdr:" + r.header
 		}
 		if r.seasonEp != nil {
-			return "sn:" + r.seasonEp.BVID
+			return fmt.Sprintf("sn:%d:%s:%d", r.seasonIdx, r.seasonEp.BVID, r.seasonEp.CID)
 		}
 		return fmt.Sprintf("pg:%d", bp.detail.Pages[r.pageIdx].CID)
 	}
@@ -2676,17 +2781,9 @@ func (a *app) biliPartsDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer) {
 		}
 		if r.seasonEp != nil {
 			ep := *r.seasonEp
-			active := ep.BVID == bp.video.BVID
+			active := r.seasonIdx == activeSeasonIdx
 			if a.biliEpisodeRow(c, b, bp, fmt.Sprintf("bseason:%d:%s", row, ep.BVID), biliFirstNonEmpty(ep.Title, ep.BVID), ep.Cover, ep.Duration, active) {
-				a.biliOpenVideo(bili.Video{
-					AID:      ep.AID,
-					BVID:     ep.BVID,
-					CID:      ep.CID,
-					Title:    ep.Title,
-					Cover:    ep.Cover,
-					Duration: ep.Duration,
-					Owner:    bp.video.Owner,
-				})
+				a.biliPlaySeasonEpisode(ep)
 			}
 			return
 		}

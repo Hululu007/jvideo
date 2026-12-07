@@ -92,6 +92,7 @@ type Config struct {
 	ProfileDir  string       // directory for persistent bilibili-device.json & bilibili-session.json; "" keeps in memory
 	Direct      bool         // bypass system proxy (recommended for CN Bilibili access)
 	PreferH264  bool         // prefer H.264 AVC over HEVC/AV1 in DASH selection (Windows default)
+	SDROnly     bool         // the player shows SDR only: hide and skip 125 HDR / 126 Dolby Vision, whose PQ picture tone-maps dark
 	HTTPClient  *http.Client // optional override for tests
 	BaseURL     string       // optional override for https://api.bilibili.com
 	SuggestURL  string       // optional override for https://s.search.bilibili.com

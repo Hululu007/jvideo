@@ -278,7 +278,7 @@ func hgStartPrewarm(pb hg.Playback, quality string, client *http.Client) (string
 	if strings.TrimSpace(pb.AudioURL) != "" {
 		return "", nil
 	}
-	opts := media.StreamOptions{Client: client, LoudnessNorm: loudnessNormNow.Load(), SplitMP4Audio: !pb.Protected}
+	opts := media.StreamOptions{Client: client, LoudnessNorm: loudnessNormNow.Load(), SplitMP4Audio: true}
 	if pb.Protected {
 		key, err := hg.DecodeKeyHex(pb.KeyHex)
 		if err != nil {
@@ -1035,12 +1035,13 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				cand := candidates[i]
 				u := cand.url
 				// SplitAudio, SplitMP4Audio: Windows plays the sound apart, which
-				// keeps its pitch at any speed (#223); a stream it cannot split
-				// plays with its sound as before.
+				// keeps its pitch at any speed (#223), encrypted single MP4s too,
+				// which most episodes are; a stream it cannot split plays with its
+				// sound as before.
 				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash, SplitAudio: cand.dash != nil}
 				if cand.dash == nil {
 					opts.DecryptKey = key
-					opts.SplitMP4Audio = len(key) == 0
+					opts.SplitMP4Audio = true
 				}
 				if err := ctx.Err(); err != nil {
 					return players{}, err
@@ -2331,8 +2332,7 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 	if a.muted || a.volume == 0 {
 		icon = iconMuted
 	}
-	b := iconButton(c.Key("hg-volume"), icon, 17, white, "音量")
-	b.HandleInput(func(ev ui.InputEvent) bool {
+	wheel := func(ev ui.InputEvent) bool {
 		if ev.Kind != ui.InputScroll || ev.DY == 0 || ev.Momentum {
 			return false
 		}
@@ -2343,7 +2343,8 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 		}
 		a.nudgeVolume(delta)
 		return true
-	})
+	}
+	b := iconButton(c.Key("hg-volume"), icon, 17, white, "音量").HandleInput(wheel)
 	if b.Clicked() {
 		hp.volumeOpen = !hp.volumeOpen
 		if hp.volumeOpen {
@@ -2378,7 +2379,7 @@ func (a *app) hgVolumeButton(c *ui.Context, hp *hgPlayer) {
 			}
 			a.setVolume(a.volume, !a.muted)
 		}
-	})
+	}).HandleInput(wheel)
 }
 
 func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {

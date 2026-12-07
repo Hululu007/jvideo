@@ -2535,15 +2535,15 @@ func toggleChip(c *ui.Context, label string, on bool) ui.Element {
 }
 
 // barMenu is a menu that rises from a chip of the bar.
-func barMenu(c *ui.Context, key string, anchor ui.Element, open *bool, width float32, items func()) {
-	barMenuRect(c, key, anchor, open, width, items, nil)
+func barMenu(c *ui.Context, key string, anchor ui.Element, open *bool, width float32, items func()) ui.Element {
+	return barMenuRect(c, key, anchor, open, width, items, nil)
 }
 
 // barMenuRect is barMenu with an optional report of the panel's box, as laid
 // out last, so a menu that opens on hover can treat its anchor and itself as
 // one target.
-func barMenuRect(c *ui.Context, key string, anchor ui.Element, open *bool, width float32, items func(), rect *ui.Rect) {
-	ui.PopoverBase(c.Key(key), anchor, open, func(panel ui.Element) {
+func barMenuRect(c *ui.Context, key string, anchor ui.Element, open *bool, width float32, items func(), rect *ui.Rect) ui.Element {
+	return ui.PopoverBase(c.Key(key), anchor, open, func(panel ui.Element) {
 		panel.AttachTo(anchor, ui.AnchorTop, ui.AnchorBottom).Margin(0, 0, 8, 0).Padding(5).Gap(1).Width(width).
 			Radius(10).Background(ui.Hex("#2b2b2e")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.4)).
 			Role(ui.RoleMenu).FocusGroup(ui.Vertical).
@@ -2755,34 +2755,27 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 			if !canFollow {
 				return
 			}
+			// Followed, the badge goes once its confirmation has shown, as
+			// Douyin's: a press on the avatar never unfollows (#282). The
+			// author's page and TA的作品 still do.
 			busy := a.followBusy[s.v.AuthorID]
 			followed := a.followStatus(s.v.AuthorID, s.v.AuthorFollow) > 0
 			badge := badgeSize
 			left := (avatarSize - badge) / 2
 			badgeBG, badgeBorder := ui.RGBA(34, 38, 48, 0.94), ui.RGBA(255, 255, 255, 0.75)
-			if followed && !busy && a.followConfirmation.slot == s {
-				ui.Box(c.Key("follow-confirmed")).Absolute().Left(left).Bottom(0).Size(badge, badge).Radius(badge/2).
-					Center().PassThrough().Role(ui.RoleStatus).Label("关注成功").Background(badgeBG).Border(1.5, badgeBorder).Children(func() {
-					ui.Icon(c, iconCheck).Size(12, 12).TextColor(white)
-				})
+			if followed && !busy {
+				if a.followConfirmation.slot == s {
+					ui.Box(c.Key("follow-confirmed")).Absolute().Left(left).Bottom(0).Size(badge, badge).Radius(badge/2).
+						Center().PassThrough().Role(ui.RoleStatus).Label("关注成功").Background(badgeBG).Border(1.5, badgeBorder).Children(func() {
+						ui.Icon(c, iconCheck).Size(12, 12).TextColor(white)
+					})
+				}
 				return
 			}
-			unfollow := followed && !busy
-			label := onOff(unfollow, "取消关注作者", "关注作者")
 			fb := ui.ButtonBase(c.Key("follow:"+s.v.AuthorID)).Absolute().
-				Left(left).Bottom(0).Size(badge, badge).Radius(badge / 2).Center().FocusRing(false).Label(label)
-			if unfollow && !author.Hovered() && !ab.FocusVisible() && !fb.FocusVisible() {
-				fb.Hidden(true)
-				return
-			}
-			ic := iconPlus
-			if unfollow {
-				ic = iconMinus
-				fb.Background(badgeBG).Border(1.5, badgeBorder).Tooltip(label)
-			} else {
-				fb.Background(vid.accent).Border(1.5, white)
-			}
-			fb.Children(func() { ui.Icon(c, ic).Size(12, 12).TextColor(white) })
+				Left(left).Bottom(0).Size(badge, badge).Radius(badge/2).Center().FocusRing(false).Label("关注作者").
+				Background(vid.accent).Border(1.5, white)
+			fb.Children(func() { ui.Icon(c, iconPlus).Size(12, 12).TextColor(white) })
 			if busy {
 				fb.Opacity(0.55)
 			} else if fb.Clicked() {

@@ -181,6 +181,11 @@ func (c *Client) PGCSeasonDetail(ctx context.Context, seasonID, epID int64) (PGC
 	if err := c.doRawJSON(ctx, c.baseURL+"/pgc/view/web/season", params, defaultReferer, cookie, &env); err != nil {
 		return PGCSeason{}, err
 	}
+	if env.Code == -404 && seasonID > 0 && epID > 0 {
+		// A stale season (older history saved the episode's aid there): the
+		// episode still names its season.
+		return c.PGCSeasonDetail(ctx, 0, epID)
+	}
 	if env.Code != 0 {
 		return PGCSeason{}, &apiError{Code: env.Code, Message: env.Message}
 	}

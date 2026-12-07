@@ -194,15 +194,60 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 	if err != nil {
 		return nil, err
 	}
-	l, err := openStream(proxyURL, nil, vod, pixels)
+	var l *Live
+	if r := localProxy.routeOf(proxyURL); vod && r != nil && r.dash != nil && r.dash.mode == dashModeSplitFMP4 {
+		if l, err = openDASH(proxyURL, r.dash, pixels); err != nil {
+			VideoDiagf("DASH composition: %v; playing it as HLS", err)
+		}
+	}
+	if l == nil {
+		l, err = openStream(proxyURL, nil, vod, pixels)
+	}
 	if err != nil {
 		release()
 		return nil, err
 	}
 	l.release = release
+	// A DASH composition keeps the levelling it had as HLS: no tap.
 	l.setLoudness(opts, urlExt(proxyURL, "") == ".m3u8")
 	probe.attach(l)
 	return l, nil
+}
+
+// openDASH plays the DASH stream the proxy serves at proxyURL from its two
+// tracks, each served whole as a file, joined in a composition. AVPlayer
+// plays an HLS item without an I-frame playlist no faster than 2×: at 2.5×
+// or 3× it stops, and each restart shows one more picture (#284). A
+// composition of files plays at any rate, every picture.
+func openDASH(proxyURL string, p *dashPlan, pixels bool) (*Live, error) {
+	defer autorelease()()
+	base := proxyURL[:strings.LastIndexByte(proxyURL, '/')+1]
+	comp := objc.ID(objc.GetClass("AVMutableComposition")).Send(sel("composition"))
+	tracks := [][2]string{{dashVideoFile, "vide"}}
+	if p.audio != nil {
+		tracks = append(tracks, [2]string{dashAudioFile, "soun"})
+	}
+	for _, t := range tracks {
+		asset, err := videoAsset(base+t[0], nil)
+		if err != nil {
+			return nil, err
+		}
+		// Loads the track from the file head the proxy already holds.
+		src := asset.Send(sel("tracksWithMediaType:"), nsString(t[1])).Send(sel("firstObject"))
+		if src == 0 {
+			return nil, fmt.Errorf("media: DASH %s has no %s track", t[0], t[1])
+		}
+		r := objc.Send[cmTimeRange](src, sel("timeRange"))
+		dst := comp.Send(sel("addMutableTrackWithMediaType:preferredTrackID:"), nsString(t[1]), int32(0))
+		if dst == 0 || !objc.Send[bool](dst, sel("insertTimeRange:ofTrack:atTime:error:"), r, src, r.Start, unsafe.Pointer(nil)) {
+			return nil, fmt.Errorf("media: DASH %s does not go in a composition", t[0])
+		}
+	}
+	l, err := openAsset(comp, true, pixels)
+	if err == nil {
+		l.subtitleInput = subtitleLocation{proxyURL, nil} // subtitles read the HLS
+	}
+	return l, err
 }
 
 func openStream(url string, headers map[string]string, vod, pixels bool) (*Live, error) {

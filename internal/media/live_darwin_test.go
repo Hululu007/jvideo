@@ -1,6 +1,7 @@
 package media
 
 import (
+	"hash/fnv"
 	"image"
 	"io"
 	"net/http"
@@ -293,4 +294,66 @@ func TestLiveTakesFastRatesOnceReady(t *testing.T) {
 		start(l, 2)
 		wantRate(t, l, 2, "ready without a layer")
 	})
+}
+
+// MyBili's DASH, hev1 HEVC with its sound apart as Bilibili sends it,
+// plays at 3× every picture, not the one or so a second it showed as HLS,
+// which AVPlayer plays no faster than 2× (#284).
+func TestLiveDASHPlaysEveryPictureAt3x(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not installed")
+	}
+	dir := t.TempDir()
+	ffmpeg := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command("ffmpeg", append([]string{"-v", "error", "-y"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg: %v\n%s", err, out)
+		}
+	}
+	src := filepath.Join(dir, "src.mp4")
+	ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
+		"-t", "12", "-c:v", "libx265", "-x265-params", "log-level=error", "-tag:v", "hev1", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", src)
+	for _, m := range []string{"v", "a"} {
+		// One sidx at the head, as Bilibili's on-demand tracks have.
+		ffmpeg("-i", src, "-map", "0:"+m, "-c", "copy", "-f", "mp4",
+			"-movflags", "+frag_keyframe+empty_moov+default_base_moof+global_sidx+faststart", "-frag_duration", "1000000", filepath.Join(dir, m+".mp4"))
+	}
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	t.Cleanup(srv.Close)
+	l, err := OpenVideoWithOptions(t.Context(), srv.URL+"/v.mp4", StreamOptions{Client: srv.Client(), DASH: &DASHSource{
+		Video: DASHTrack{URLs: []string{srv.URL + "/v.mp4"}, Width: 320, Height: 180},
+		Audio: &DASHTrack{URLs: []string{srv.URL + "/a.mp4"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	if _, err := l.Next(); err != nil {
+		t.Fatal(err)
+	}
+	l.Pause()
+	l.SetSpeed(3)
+	l.Play()
+	time.Sleep(500 * time.Millisecond)
+	from, start := l.Position(), time.Now()
+	seen := make(map[uint64]bool)
+	for time.Since(start) < 2*time.Second {
+		f, err := l.Next()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := fnv.New64a()
+		h.Write(f.Image.(*image.RGBA).Pix)
+		seen[h.Sum64()] = true
+	}
+	secs := time.Since(start).Seconds()
+	pictures, clock := float64(len(seen))/secs, (l.Position()-from).Seconds()/secs
+	t.Logf("at 3×: %.1f pictures a second, the clock at %.2f×", pictures, clock)
+	if pictures < 60 || clock < 2.7 {
+		t.Fatalf("at 3×: %.1f pictures a second, the clock at %.2f×; want about 90 and 3×", pictures, clock)
+	}
 }

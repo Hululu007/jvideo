@@ -622,6 +622,10 @@ func (a *app) biliConfig() bili.Config {
 	return bili.Config{
 		ProfileDir: a.biliDir(),
 		Direct:     true,
+		// mygo draws Windows video into 8-bit BGRA (mf_windows.go), so an HDR
+		// tier only tone-maps to a darker SDR picture than 4K; the web player
+		// hides it on SDR screens too.
+		SDROnly: runtime.GOOS == "windows",
 	}
 }
 

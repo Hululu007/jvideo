@@ -177,11 +177,18 @@ function update() {
 
   // 首屏视差：墨迹、播放键、文字三层不同速；窄屏时标志在上方，只向上走，不压文字
   if (y < box.hero.height) {
-    const k = narrow ? -.12 : .22;
-    ink.style.transform = `translate3d(0, ${(y * k).toFixed(1)}px, 0) rotate(${(narrow ? 0 : y * .012).toFixed(2)}deg)`;
-    layer.setAttribute("transform", `translate(0 ${(-y * (narrow ? .05 : .16)).toFixed(1)})`);
-    pitch.style.transform = narrow ? "" : `translate3d(0, ${(y * .1).toFixed(1)}px, 0)`;
-    cue.style.opacity = 1 - span(y, 0, 160);
+    if (y <= 0) {
+      ink.style.transform = "";
+      layer.removeAttribute("transform");
+      pitch.style.transform = "";
+      cue.style.opacity = "";
+    } else {
+      const k = narrow ? -.12 : .22;
+      ink.style.transform = `translate3d(0, ${(y * k).toFixed(1)}px, 0) rotate(${(narrow ? 0 : y * .012).toFixed(2)}deg)`;
+      layer.setAttribute("transform", `translate(0 ${(-y * (narrow ? .05 : .16)).toFixed(1)})`);
+      pitch.style.transform = narrow ? "" : `translate3d(0, ${(y * .1).toFixed(1)}px, 0)`;
+      cue.style.opacity = 1 - span(y, 0, 160);
+    }
   }
 
   // 到了就播，播就播完；离开往回滚再重来
@@ -201,7 +208,7 @@ function update() {
   });
 }
 addEventListener("scroll", tick, { passive: true });
-new ResizeObserver(() => { measure(); tick(); }).observe(document.body);
+new ResizeObserver(() => { measure(); if (syncIntro) syncIntro(); tick(); }).observe(document.body);
 addEventListener("resize", () => { measure(); tick(); });
 measure();
 update();
@@ -249,42 +256,95 @@ if (motion && matchMedia("(hover: hover) and (pointer: fine)").matches) {
 /* ---------- 开场 ---------- */
 const title = $("h1");
 $(".mark .pen").addEventListener("animationend", () => mark.classList.add("done"));
+let syncIntro = null;
 (() => {
   if (!root.classList.contains("opening")) { title.classList.add("in"); return; }
   const intro = $(".intro"), im = $(".intro-mark");
   mark.classList.add("done");
   scrollTo({ top: 0, behavior: "instant" });
+  update();
   // 幕布上的白墨迹与首屏的黑墨迹重合，一起从屏幕中央移到首屏位置，幕布掀过处由白变黑
-  const to = ink.getBoundingClientRect();
-  Object.assign(im.style, { left: `${to.left}px`, top: `${to.top}px`, width: `${to.width}px`, height: `${to.height}px` });
-  const s = Math.min(innerWidth * .56, innerHeight * .62) / to.width;
-  const dx = (innerWidth - to.width * s) / 2 - to.left, dy = (innerHeight - to.height * s) / 2 - to.top;
-  const from = `translate(${dx}px, ${dy}px) scale(${s})`;
-  im.style.transform = from;
-  mark.style.transformOrigin = "0 0";
-  mark.style.transform = from;
-  intro.classList.add("ready");
+  let from = "";
   let opened = false;
+  syncIntro = () => {
+    if (opened) return;
+    mark.style.transform = "";
+    mark.style.transformOrigin = "";
+    ink.style.transform = "";
+    const to = ink.getBoundingClientRect();
+    if (!to.width || !to.height) return;
+    const vw = root.clientWidth || innerWidth;
+    const vh = root.clientHeight || innerHeight;
+    Object.assign(im.style, { left: `${to.left}px`, top: `${to.top}px`, width: `${to.width}px`, height: `${to.height}px` });
+    const s = Math.min(vw * .56, vh * .62) / to.width;
+    const dx = (vw - to.width * s) / 2 - to.left, dy = (vh - to.height * s) / 2 - to.top;
+    from = `translate(${dx}px, ${dy}px) scale(${s})`;
+    im.style.transform = from;
+    mark.style.transformOrigin = "0 0";
+    mark.style.transform = from;
+  };
+  syncIntro();
+  intro.classList.add("ready");
+  document.fonts.ready.then(syncIntro);
+
+  const scrollKeys = new Set([" ", "PageDown", "PageUp", "ArrowDown", "ArrowUp", "Home", "End"]);
+  const blockScroll = (e) => {
+    if (e.type === "keydown") {
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (scrollKeys.has(e.key)) e.preventDefault();
+    } else {
+      e.preventDefault();
+    }
+    open(true);
+  };
+  const holdTop = () => {
+    if (scrollY === 0) return;
+    scrollTo({ top: 0, behavior: "instant" });
+    open(true);
+  };
+  const onResize = () => syncIntro();
+  const cleanup = () => {
+    syncIntro = null;
+    removeEventListener("wheel", blockScroll);
+    removeEventListener("touchmove", blockScroll);
+    removeEventListener("keydown", blockScroll);
+    removeEventListener("scroll", holdTop);
+    removeEventListener("resize", onResize);
+  };
+
   const open = (fast) => {
     if (opened) return;
+    syncIntro();
     opened = true;
+    if (fast === true) {
+      for (const el of $$(".pen, .play", im)) el.getAnimations().forEach((a) => a.finish());
+    }
     const t = { duration: fast === true ? 450 : 1150, easing: "cubic-bezier(.76, 0, .18, 1)", fill: "forwards" };
-    for (const el of [im, mark]) el.animate([{ transform: from }, { transform: "none" }], t);
-    intro.animate([{ clipPath: "inset(0 0 0 0)" }, { clipPath: "inset(0 0 100% 0)" }], t).finished.then(() => {
-      mark.getAnimations().forEach((a) => a.cancel());
-      mark.style.transform = mark.style.transformOrigin = "";
+    const anims = [
+      im.animate([{ transform: from }, { transform: "none" }], t),
+      mark.animate([{ transform: from }, { transform: "none" }], t),
+      intro.animate([{ clipPath: "inset(0 0 0 0)" }, { clipPath: "inset(0 0 100% 0)" }], t),
+    ];
+    Promise.all(anims.map((a) => a.finished)).catch(() => {}).finally(() => {
+      // 先清空内联 transform 再取消填充动画，避免取消瞬间回闪到 from
+      mark.style.transform = "";
+      mark.style.transformOrigin = "";
+      anims[1].cancel();
       root.classList.add("opened");   // 首屏已由开场写好，不再重播
       root.classList.remove("opening");
       intro.remove();
+      cleanup();
       measure();
       update();
     });
     setTimeout(() => title.classList.add("in"), t.duration * .45);
-    for (const e of ["wheel", "touchmove", "keydown"]) removeEventListener(e, skip);
   };
-  const skip = () => open(true);
-  for (const e of ["wheel", "touchmove", "keydown"]) addEventListener(e, skip, { passive: true });
-  intro.addEventListener("click", skip);
+  addEventListener("wheel", blockScroll, { passive: false });
+  addEventListener("touchmove", blockScroll, { passive: false });
+  addEventListener("keydown", blockScroll);
+  addEventListener("scroll", holdTop, { passive: true });
+  addEventListener("resize", onResize);
+  intro.addEventListener("click", () => open(true));
   setTimeout(open, 1750);
 })();
 
@@ -503,6 +563,7 @@ function applyOS(osKey, syncHero = false) {
     if (heroLabel && btn.dataset.heroLabel) heroLabel.textContent = btn.dataset.heroLabel;
     if (heroSize && btn.dataset.size) heroSize.textContent = btn.dataset.size;
     if (heroPlat && btn.dataset.shortDesc) heroPlat.textContent = btn.dataset.shortDesc;
+    if (syncIntro) syncIntro();
   }
 }
 
