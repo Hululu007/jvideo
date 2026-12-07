@@ -1181,6 +1181,153 @@ func TestDefaultUpdatePublicKeyConfigured(t *testing.T) {
 	}
 }
 
+// A download on a slow network is never cut off by a deadline over the whole
+// install, which ended a slow update as context deadline exceeded (#286).
+func TestUpdateInstallHasNoTotalDeadline(t *testing.T) {
+	t.Parallel()
+	a := &app{posted: make(chan func(), 8)}
+	deadline := make(chan bool, 1)
+	a.upd.found = &release{Version: "9.9.9", install: func(ctx context.Context, _ func(done, total int64)) error {
+		_, ok := ctx.Deadline()
+		deadline <- ok
+		return nil
+	}}
+	a.installUpdate()
+	select {
+	case ok := <-deadline:
+		if ok {
+			t.Fatal("installing has a deadline: a slow download that keeps arriving gets cut off")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("install never ran")
+	}
+}
+
+// releaseUpdater lets a slow download finish as long as data keeps arriving,
+// while aborting a stalled body and falling back to the next mirror (#286).
+func TestReleaseUpdaterSlowProgressSucceedsAndStallFallsBack(t *testing.T) {
+	t.Parallel()
+	pubB64, priv := newTestUpdateKeyPair(t)
+	payload := []byte("chunk-one|chunk-two|chunk-three|chunk-four")
+	sumBytes := sha256.Sum256(payload)
+	installerName := "jvideo-setup-0.9.0-amd64.exe"
+	sums := []byte(fmt.Sprintf("%s  %s\n", hex.EncodeToString(sumBytes[:]), installerName))
+	sig := []byte(signTestChecksum(priv, sums))
+
+	newFeedServer := func(t *testing.T, serveInstaller http.HandlerFunc) *httptest.Server {
+		t.Helper()
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/latest.json":
+				_ = json.NewEncoder(w).Encode(releaseFeed{
+					TagName: "v0.9.0",
+					Assets: []releaseAsset{
+						{Name: installerName, Size: int64(len(payload)), BrowserDownloadURL: srv.URL + "/files/" + installerName},
+						{Name: checksumAssetName, Size: int64(len(sums)), BrowserDownloadURL: srv.URL + "/files/" + checksumAssetName},
+						{Name: signatureAssetName, Size: int64(len(sig)), BrowserDownloadURL: srv.URL + "/files/" + signatureAssetName},
+					},
+				})
+			case "/files/" + checksumAssetName:
+				_, _ = w.Write(sums)
+			case "/files/" + signatureAssetName:
+				_, _ = w.Write(sig)
+			case "/files/" + installerName:
+				serveInstaller(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	t.Run("slow_steady_download_outlasts_stall_timeout", func(t *testing.T) {
+		chunks := strings.Split(string(payload), "|")
+		srv := newFeedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			fl, _ := w.(http.Flusher)
+			for i, ch := range chunks {
+				if i > 0 {
+					select {
+					case <-time.After(35 * time.Millisecond):
+					case <-r.Context().Done():
+						return
+					}
+					_, _ = w.Write([]byte("|"))
+				}
+				_, _ = w.Write([]byte(ch))
+				if fl != nil {
+					fl.Flush()
+				}
+			}
+		})
+		var launched string
+		u := &releaseUpdater{
+			feeds:            []string{srv.URL + "/latest.json"},
+			currentVersion:   func() string { return "0.8.0" },
+			goos:             "windows",
+			goarch:           "amd64",
+			packaged:         func() bool { return true },
+			httpClient:       srv.Client(),
+			allowAnyHost:     true,
+			publicKey:        pubB64,
+			tempDir:          t.TempDir(),
+			bodyStallTimeout: 80 * time.Millisecond,
+			launchSetup:      func(p string) error { launched = p; return nil },
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("slow steady download failed: %v", err)
+		}
+		if launched == "" {
+			t.Fatal("installer did not launch after slow steady download")
+		}
+	})
+
+	t.Run("stalled_mirror_aborts_and_falls_back", func(t *testing.T) {
+		stalled := newFeedServer(t, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			_, _ = w.Write(payload[:4])
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		})
+		healthy := newFeedServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			_, _ = w.Write(payload)
+		})
+		var launched string
+		u := &releaseUpdater{
+			feeds:            []string{stalled.URL + "/latest.json", healthy.URL + "/latest.json"},
+			currentVersion:   func() string { return "0.8.0" },
+			goos:             "windows",
+			goarch:           "amd64",
+			packaged:         func() bool { return true },
+			httpClient:       healthy.Client(),
+			allowAnyHost:     true,
+			publicKey:        pubB64,
+			tempDir:          t.TempDir(),
+			bodyStallTimeout: 60 * time.Millisecond,
+			launchSetup:      func(p string) error { launched = p; return nil },
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("expected fallback to healthy mirror after stall, got %v", err)
+		}
+		if launched == "" {
+			t.Fatal("healthy fallback installer did not launch")
+		}
+	})
+}
+
 type updateRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f updateRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }

@@ -320,6 +320,10 @@ func TestHGPlayerEncryptedStreamDecryptKeyAndStart(t *testing.T) {
 	if !bytes.Equal(rec.opts.DecryptKey, wantKey) {
 		t.Fatalf("DecryptKey = %x, want %x", rec.opts.DecryptKey, wantKey)
 	}
+	// Most episodes are encrypted single MP4s: they split too (#223).
+	if !rec.opts.SplitMP4Audio || rec.opts.SplitAudio {
+		t.Fatalf("encrypted single file SplitMP4Audio = %v, SplitAudio = %v; want the MP4 split (#223)", rec.opts.SplitMP4Audio, rec.opts.SplitAudio)
+	}
 	if !rec.player.Playing() {
 		t.Fatal("expected encrypted episode player to be playing")
 	}
@@ -1152,8 +1156,24 @@ func TestHGPlayerVolumeSpeedTheaterAndEscape(t *testing.T) {
 	}
 	tt.ClickAt(x, y)
 	tt.Advance(250 * time.Millisecond)
-	if !tt.HasText("音量大小") {
+	slider, ok := tt.Find("音量大小")
+	if !ok {
 		t.Fatal("clicking the volume button did not open the slider")
+	}
+	sx, sy := slider.X+slider.W/2, slider.Y+slider.H/2
+	tt.Wheel(sx, sy, 0, -40)
+	vp.mu.Lock()
+	gotVol = vp.volume
+	vp.mu.Unlock()
+	if math.Abs(gotVol-0.47) > 1e-9 || a.hg.player.epIdx != 0 || !tt.HasText("音量大小") {
+		t.Fatalf("wheel over the open volume slider: volume %v, episode index %d, popup open %v", gotVol, a.hg.player.epIdx, tt.HasText("音量大小"))
+	}
+	tt.ClickAt(sx, slider.Y+slider.H*0.7)
+	vp.mu.Lock()
+	gotVol = vp.volume
+	vp.mu.Unlock()
+	if gotVol >= 0.47 {
+		t.Fatalf("clicking the lower part of the volume slider left volume at %v", gotVol)
 	}
 	tt.ClickAt(x, y)
 
@@ -2382,5 +2402,41 @@ func TestMinimizedHGMovesOnAsEpisodeEnds(t *testing.T) {
 		case <-time.After(time.Second):
 			t.Fatalf("the episode ended while minimized and did not move on: playing episode %d", a.hg.player.epIdx)
 		}
+	}
+}
+
+// Wheel scrolling over the Hongguo video stage switches episodes and leaves volume intact.
+func TestHGPictureWheelSwitchesEpisode(t *testing.T) {
+	t.Parallel()
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{
+				EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hgOpenPlayer(hg.Series{ID: "ser-w", Title: "滚轮短剧"}, []hg.Episode{{ID: "ep-1", Index: 1}, {ID: "ep-2", Index: 2}}, 0)
+	waitUntil(t, a, tt, "episode 1 playing", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	hp := a.hg.player
+	a.setVolume(0.5, false)
+
+	tt.Wheel(300, 300, 0, 40)
+	tt.Frame()
+	if hp.epIdx != 1 || a.volume != 0.5 {
+		t.Fatalf("wheel down over picture: episode index %d, volume %v; want episode 2 at 0.5", hp.epIdx, a.volume)
+	}
+	waitUntil(t, a, tt, "episode 2 playing", func() bool { return hp.pl.vp != nil && !hp.loading })
+
+	hp.lastNav = time.Time{} // bypass 400ms step debounce
+	tt.Wheel(300, 300, 0, -40)
+	tt.Frame()
+	if hp.epIdx != 0 || a.volume != 0.5 {
+		t.Fatalf("wheel up over picture: episode index %d, volume %v; want episode 1 at 0.5", hp.epIdx, a.volume)
 	}
 }
