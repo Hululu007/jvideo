@@ -1536,8 +1536,8 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, alpha float32, active boo
 				ui.Icon(c, iconLayers).Size(14, 14).TextColor(white)
 				ui.Text(c, text).FontSize(12.5).FontWeight(500).TextColor(white).SingleLine()
 			})
-			if b.Clicked() {
-				a.openMix(p, s.v)
+			if b.Clicked() { // 合集 beside the video, as the avatar opens TA的作品 (#266)
+				a.toggleVideoSheet(s, sheetTabMix)
 			}
 		}
 	})
