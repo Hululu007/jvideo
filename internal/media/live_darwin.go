@@ -195,7 +195,7 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 		return nil, err
 	}
 	var l *Live
-	if r := localProxy.routeOf(proxyURL); vod && r != nil && r.dash != nil && r.dash.mode == dashModeSplitFMP4 {
+	if r := localProxy.routeOf(proxyURL); opts.FastRates && vod && r != nil && r.dash != nil && r.dash.mode == dashModeSplitFMP4 {
 		if l, err = openDASH(proxyURL, r.dash, pixels); err != nil {
 			VideoDiagf("DASH composition: %v; playing it as HLS", err)
 		}
@@ -218,7 +218,9 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 // tracks, each served whole as a file, joined in a composition. AVPlayer
 // plays an HLS item without an I-frame playlist no faster than 2×: at 2.5×
 // or 3× it stops, and each restart shows one more picture (#284). A
-// composition of files plays at any rate, every picture.
+// composition of files plays at any rate, every picture, but AVFoundation
+// reads a fragmented track to its end before it gives it: 114 MB and 9 s
+// for a 31-minute 480P video (#303), hence only for StreamOptions.FastRates.
 func openDASH(proxyURL string, p *dashPlan, pixels bool) (*Live, error) {
 	defer autorelease()()
 	base := proxyURL[:strings.LastIndexByte(proxyURL, '/')+1]

@@ -64,6 +64,12 @@ type StreamOptions struct {
 	SplitMP4Audio bool
 	// SourceReader uses the Windows file decoder for a VOD that Media Engine rejects.
 	SourceReader bool
+	// FastRates plays a split DASH VOD on macOS above 2×, every picture,
+	// from its two tracks joined in a composition (#284). AVFoundation reads
+	// each track whole before that plays, seconds or minutes for a long video
+	// (#303), so without it the stream starts at once as HLS, which AVPlayer
+	// plays no faster than 2×.
+	FastRates bool
 
 	// Loudness is what the service says of the stream's loudness; with
 	// LoudnessNorm the player levels the stream toward LoudnessTargetLUFS.
