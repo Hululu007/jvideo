@@ -126,7 +126,9 @@ func TestDownloadKeyCancelRestartRetry(t *testing.T) {
 	if err := tt2.Click("重试"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, a2, tt2, func() bool { return tt2.HasText("已完成") })
+	waitFor(t, a2, tt2, func() bool {
+		return len(a2.dl.jobs) == 1 && a2.dl.jobs[0].Completed && slices.Contains(tt2.Texts(), "已完成")
+	})
 	if b, err := os.ReadFile(dst); string(b) != "complete" || err != nil {
 		t.Fatalf("retried: %q, %v", b, err)
 	}
@@ -308,7 +310,9 @@ func TestDownloadAlbumRestartRetryAndOverlayRetry(t *testing.T) {
 	if err := tt2.Click("重试"); err != nil {
 		t.Fatal(err)
 	}
-	waitFor(t, a2, tt2, func() bool { return tt2.HasText("已完成") })
+	waitFor(t, a2, tt2, func() bool {
+		return len(a2.dl.jobs) == 1 && a2.dl.jobs[0].Completed && slices.Contains(tt2.Texts(), "已完成")
+	})
 	if b, err := os.ReadFile(filepath.Join(albumDst, "01.jpeg")); err != nil || !strings.Contains(string(b), "jpeg-bytes") {
 		t.Fatalf("retried album file: %q, %v", b, err)
 	}
