@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -258,7 +259,15 @@ type biliPlayer struct {
 	// Cloud watch history reporting
 	lastReportWall time.Time
 	lastReportSec  int64
+
+	// fastRates is whether the stream was opened to play above 2×, which on
+	// macOS waits for each DASH track to be read whole (#303).
+	fastRates bool
 }
+
+// hlsRateCap is that the player plays a DASH stream as HLS, no faster than
+// 2×, unless it is opened with media.StreamOptions.FastRates (#284, #303).
+const hlsRateCap = runtime.GOOS == "darwin"
 
 func (bp *biliPlayer) hasCollection() bool {
 	if bp == nil {
@@ -578,7 +587,7 @@ func (a *app) biliTryAutoPip() bool {
 	if !a.biliShouldAutoPip() {
 		return false
 	}
-	if a.theater || a.fullScreen() {
+	if a.theater {
 		a.setFullScreen(false)
 	}
 	a.biliAutoPipActive = true
@@ -683,8 +692,16 @@ func (a *app) biliApplyVolume(gain float64, muted bool) {
 }
 
 func (a *app) biliApplySpeed(speed float64) {
-	if a.bili != nil && a.bili.player != nil {
-		a.bili.player.applySpeed(speed)
+	if a.bili == nil || a.bili.player == nil {
+		return
+	}
+	bp := a.bili.player
+	bp.applySpeed(speed)
+	// Above 2× a DASH stream opened as HLS opens again, where it is.
+	if hlsRateCap && speed > 2 && !bp.fastRates && bp.pb.DASH != nil && bp.pl.vp != nil && !bp.loading {
+		pos := bp.currentPos()
+		bp.releasePlayer()
+		a.biliLoadStream(bp, bp.currentCID(), pos)
 	}
 }
 
@@ -733,8 +750,8 @@ func (a *app) biliOpenVideoAt(v bili.Video, resume time.Duration) {
 		a.biliRestoreFromPip()
 		return
 	}
-	a.biliStopPlayer()
-	a.biliStopLive()
+	a.biliReleasePlayer()
+	a.biliReleaseLive()
 	if a.pipOn {
 		a.setPip(false)
 	}
@@ -980,6 +997,8 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 
 	gen := bp.loadGen
 	pauseOnOpen := a.pauseOnOpen()
+	bp.fastRates = hlsRateCap && a.speedOf(modeBili) > 2
+	fastRates := bp.fastRates
 	bvid := bp.video.BVID
 	qn := bp.wantQN
 	svc := b.svc
@@ -1018,15 +1037,18 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 					}
 					dashSrc.Duration = pb.Duration
 					opts := media.StreamOptions{
-						Headers:  pb.MediaHeaders,
-						Client:   svc.MediaClient(),
-						DASH:     dashSrc,
-						Loudness: pb.Loudness,
+						Headers:   pb.MediaHeaders,
+						Client:    svc.MediaClient(),
+						DASH:      dashSrc,
+						Loudness:  pb.Loudness,
+						FastRates: fastRates,
 					}
 					attemptCtx := ctx
 					var attemptCancel context.CancelFunc
 					if i < len(dashCandidates)-1 || pb.DurlURL != "" {
-						attemptCtx, attemptCancel = context.WithTimeout(ctx, 12*time.Second)
+						// Reading whole tracks for FastRates takes longer than
+						// a stream that will not open.
+						attemptCtx, attemptCancel = context.WithTimeout(ctx, onOff(fastRates, 90*time.Second, 12*time.Second))
 					}
 					p, perr := openFn(attemptCtx, cand.Video.URLs[0], opts, native)
 					if attemptCancel != nil {
@@ -1221,12 +1243,15 @@ func (a *app) biliHidePlayer() {
 	bp.releasePlayer()
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
-	if a.theater || a.fullScreen() {
+	if a.theater {
 		a.setFullScreen(false)
 	}
 }
 
-func (a *app) biliStopPlayer() {
+// biliReleasePlayer tears down the active player without leaving full screen
+// or theater, so opening another video/PGC/live keeps the current window state
+// (matching hgReleasePlayer, #62, #281).
+func (a *app) biliReleasePlayer() {
 	if a.bili != nil && a.bili.player != nil {
 		bp := a.bili.player
 		a.biliReportProgress(bp, bp.currentPos(), true)
@@ -1247,7 +1272,11 @@ func (a *app) biliStopPlayer() {
 	a.mainVideo.player = nil
 	a.pipVideo.hide()
 	a.pipVideo.player = nil
-	if a.theater || a.fullScreen() {
+}
+
+func (a *app) biliStopPlayer() {
+	a.biliReleasePlayer()
+	if a.theater {
 		a.setFullScreen(false)
 	}
 }
@@ -1932,9 +1961,9 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 		overOverlay := over && !a.clear && bp.hud.overlayHovered
-		pinned := bp.paused || bp.dragging || bp.loading || bp.errMsg != "" || a.pipOn ||
+		pinned := bp.paused || bp.dragging || (bp.loading && !a.clear) || bp.errMsg != "" || a.pipOn ||
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay
-		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned, a.clear)
+		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned, a.clear) // 清屏: the next part shows no bars (#330)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -2143,7 +2172,7 @@ func (a *app) biliStageStatusOverlay(c *ui.Context, bp *biliPlayer) {
 	if bp.loading || (bp.detailLoading && bp.pl.vp == nil) {
 		ui.Column(c.Key("bili-player-loading")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
 			ui.Row(c).Padding(10, 16).Radius(10).Background(ui.RGBA(0, 0, 0, 0.62)).PassThrough().Children(func() {
-				ui.Text(c, "正在解析 B 站播放流…").FontSize(13).TextColor(white).PassThrough()
+				ui.Text(c, onOff(bp.fastRates && bp.pb.DASH != nil, "正在准备 2 倍以上倍速…", "正在解析 B 站播放流…")).FontSize(13).TextColor(white).PassThrough()
 			})
 		})
 	}

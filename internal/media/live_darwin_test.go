@@ -9,7 +9,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -296,14 +298,11 @@ func TestLiveTakesFastRatesOnceReady(t *testing.T) {
 	})
 }
 
-// MyBili's DASH, hev1 HEVC with its sound apart as Bilibili sends it,
-// plays at 3× every picture, not the one or so a second it showed as HLS,
-// which AVPlayer plays no faster than 2× (#284).
-func TestLiveDASHPlaysEveryPictureAt3x(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping slow integration test in short mode")
-	}
-	t.Parallel()
+// biliDASH serves a Bilibili-like DASH pair of secs seconds, hev1 HEVC with
+// its sound apart, each with one sidx at its head; served counts the bytes
+// sent of the video track, whose size is videoSize.
+func biliDASH(t *testing.T, secs int) (src *DASHSource, client *http.Client, served *atomic.Int64, videoSize int64) {
+	t.Helper()
 	if _, err := exec.LookPath("ffmpeg"); err != nil {
 		t.Skip("ffmpeg not installed")
 	}
@@ -314,20 +313,73 @@ func TestLiveDASHPlaysEveryPictureAt3x(t *testing.T) {
 			t.Fatalf("ffmpeg: %v\n%s", err, out)
 		}
 	}
-	src := filepath.Join(dir, "src.mp4")
+	mp4 := filepath.Join(dir, "src.mp4")
 	ffmpeg("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000",
-		"-t", "12", "-c:v", "libx265", "-x265-params", "log-level=error", "-tag:v", "hev1", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", src)
+		"-t", strconv.Itoa(secs), "-c:v", "libx265", "-x265-params", "log-level=error", "-tag:v", "hev1", "-g", "30", "-pix_fmt", "yuv420p", "-c:a", "aac", mp4)
 	for _, m := range []string{"v", "a"} {
-		// One sidx at the head, as Bilibili's on-demand tracks have.
-		ffmpeg("-i", src, "-map", "0:"+m, "-c", "copy", "-f", "mp4",
+		ffmpeg("-i", mp4, "-map", "0:"+m, "-c", "copy", "-f", "mp4",
 			"-movflags", "+frag_keyframe+empty_moov+default_base_moof+global_sidx+faststart", "-frag_duration", "1000000", filepath.Join(dir, m+".mp4"))
 	}
-	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	st, err := os.Stat(filepath.Join(dir, "v.mp4"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	served = new(atomic.Int64)
+	files := http.FileServer(http.Dir(dir))
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v.mp4" {
+			w = countingWriter{w, served}
+		}
+		files.ServeHTTP(w, r)
+	}))
 	t.Cleanup(srv.Close)
-	l, err := OpenVideoWithOptions(t.Context(), srv.URL+"/v.mp4", StreamOptions{Client: srv.Client(), DASH: &DASHSource{
+	return &DASHSource{
 		Video: DASHTrack{URLs: []string{srv.URL + "/v.mp4"}, Width: 320, Height: 180},
 		Audio: &DASHTrack{URLs: []string{srv.URL + "/a.mp4"}},
-	}})
+	}, srv.Client(), served, st.Size()
+}
+
+type countingWriter struct {
+	http.ResponseWriter
+	n *atomic.Int64
+}
+
+func (w countingWriter) Write(b []byte) (int, error) {
+	w.n.Add(int64(len(b)))
+	return w.ResponseWriter.Write(b)
+}
+
+// MyBili's DASH starts as HLS, reading its tracks from their heads, not to
+// their ends as a composition must before it plays: 9 s for a 31-minute
+// video (#303).
+func TestLiveDASHStartsWithoutReadingTracksWhole(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
+	src, client, served, size := biliDASH(t, 120)
+	l, err := OpenVideoWithOptions(t.Context(), src.Video.URLs[0], StreamOptions{Client: client, DASH: src})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { l.Close() })
+	if _, err := l.Next(); err != nil {
+		t.Fatal(err)
+	}
+	if n := served.Load(); n > size/4 {
+		t.Fatalf("read %d of the video track's %d bytes to start", n, size)
+	}
+}
+
+// With FastRates, MyBili's DASH plays at 3× every picture, not the one or
+// so a second it shows as HLS, which AVPlayer plays no faster than 2× (#284).
+func TestLiveDASHPlaysEveryPictureAt3x(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping slow integration test in short mode")
+	}
+	t.Parallel()
+	src, client, _, _ := biliDASH(t, 12)
+	l, err := OpenVideoWithOptions(t.Context(), src.Video.URLs[0], StreamOptions{Client: client, DASH: src, FastRates: true})
 	if err != nil {
 		t.Fatal(err)
 	}

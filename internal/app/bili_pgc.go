@@ -140,8 +140,8 @@ func (a *app) biliOpenPGCAt(seasonID, epID int64, title, cover string, resume ti
 			return
 		}
 	}
-	a.biliStopPlayer()
-	a.biliStopLive()
+	a.biliReleasePlayer()
+	a.biliReleaseLive()
 	if a.pipOn {
 		a.setPip(false)
 	}

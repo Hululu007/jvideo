@@ -2,7 +2,9 @@ package main
 
 import (
 	_ "embed"
+	"fmt"
 	"log"
+	"os"
 	"runtime/debug"
 
 	"douyin/internal/app"
@@ -17,6 +19,15 @@ func main() {
 	debug.SetGCPercent(25)
 	app.SetChangelog(changelogMD)
 	if err := app.Run(); err != nil {
-		log.Fatal(err)
+		log.Printf("douyin: fatal: %v", err)
+		showStartupError(formatStartupError(err, app.LogFile()))
+		os.Exit(1)
 	}
+}
+
+func formatStartupError(err error, logPath string) string {
+	if logPath == "" {
+		return fmt.Sprintf("Jvideo 启动失败：\n%v", err)
+	}
+	return fmt.Sprintf("Jvideo 启动失败：\n%v\n\n日志文件：%s", err, logPath)
 }

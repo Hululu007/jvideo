@@ -400,6 +400,7 @@ type app struct {
 	dockLabels          bool           // 侧栏显示文字: the dock's names stay under its icons (#151)
 	theater             bool           // 网页全屏: the video fills the window, the dock and bars away
 	theaterPrev         bool           // theater as it was when full screen came on, which leaving it by toggle restores (#24)
+	winFS               bool           // window full-screen state when win is nil (tests)
 	portrait            bool           // 小竖屏模式: compact 9:16 companion player docked on the side
 	portraitPrevTheater bool           // theater state before entering portrait
 	portraitPrevPin     bool           // alwaysOnTop state before entering portrait
@@ -2246,13 +2247,6 @@ func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 	a.followSheet(p.list[i], sh)
 }
 
-// openMix opens v's series, unless p is it already.
-func (a *app) openMix(p *page, v dy.Video) {
-	if title := mixTitle + v.Mix.Name; p.title != title {
-		a.open(&page{title: title, next: a.c.MixVideos(v.Mix.ID), grid: true})
-	}
-}
-
 func (a *app) moreComments(sh *sheet) {
 	if sh == nil || sh.fetching || sh.done {
 		return
@@ -4088,6 +4082,9 @@ func Run() error {
 		}
 	})
 	mygo.App.WhenReady(func() {
+		// mygo.App.Run points SetCrashOutput at PathLogs/crash.log;
+		// restore Jvideo/logs/crash.log so crashes and diagnostics stay together.
+		setCrashLog(logDir())
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     a.windowTitle(),
 			Hidden:    os.Getenv("DY_LIVE_WRITE") != "",

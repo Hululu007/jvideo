@@ -52,6 +52,8 @@ type hgStageHUD struct {
 	overlayHovered bool
 }
 
+// want tracks overlay auto-hide and keeps 清屏 across episode switches (#247, #330):
+// with clear on, a new episode does not wake the controls until the pointer moves.
 func (h *hgStageHUD) want(key string, now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
 	if h.key != key {
 		h.key = key
@@ -1747,7 +1749,9 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 		overOverlay := over && !a.clear && hp.hud.overlayHovered
-		pinned := hp.paused || hp.dragging || hp.loading || hp.listLoading ||
+		// In 清屏 the next episode's load shows no bars: the cover and
+		// status overlay say it is loading (#330).
+		pinned := hp.paused || hp.dragging || (!a.clear && (hp.loading || hp.listLoading)) ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
 			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay

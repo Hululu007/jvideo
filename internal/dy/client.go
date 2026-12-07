@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -251,6 +252,11 @@ func (c *Client) cookies() login {
 		return *l
 	}
 	return login{}
+}
+
+func (c *Client) requestCookies() login {
+	c.ensureAnonymous()
+	return c.cookies()
 }
 
 // ErrLiveEnded reports that a live room is no longer on air.
@@ -677,6 +683,7 @@ func NewAt(configDir string, tr http.RoundTripper) (*Client, error) {
 		return c, nil
 	}
 	if errors.Is(err, errBadCookies) {
+		log.Printf("dy: ignore unreadable cookies.json: %v", err)
 		if path, perr := c.cookieFilePath(); perr == nil {
 			backup := fmt.Sprintf("%s.%s.bad", path, c.now().Format("20060102-150405"))
 			if _, serr := os.Stat(backup); serr == nil {
@@ -889,8 +896,7 @@ func (c *Client) Get(path, extra string) ([]byte, error) {
 // call is Get with any method and a form body, which a_bogus signs too, and
 // any headers more.
 func (c *Client) call(method, path, extra, body string, more ...http.Header) ([]byte, error) {
-	c.ensureAnonymous()
-	return c.callWithLogin(c.cookies(), method, path, extra, body, more...)
+	return c.callWithLogin(c.requestCookies(), method, path, extra, body, more...)
 }
 
 func (c *Client) callWithLogin(l login, method, path, extra, body string, more ...http.Header) ([]byte, error) {
@@ -2506,8 +2512,7 @@ func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 	}
 	req.Header.Set("User-Agent", ua)
 	req.Header.Set("Referer", "https://live.douyin.com/"+webRID)
-	c.ensureAnonymous()
-	if ck := c.cookies().cookie; ck != "" {
+	if ck := c.requestCookies().cookie; ck != "" {
 		req.Header.Set("Cookie", ck)
 	}
 	resp, err := c.http.Do(req)

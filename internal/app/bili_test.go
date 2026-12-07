@@ -2984,3 +2984,151 @@ func TestBiliUGCSeasonAutoNextAndStep(t *testing.T) {
 		}
 	})
 }
+
+// Entering OS window full screen (without player theater) in MyBili must stay
+// full screen when opening videos/PGC/live or navigating away, while player
+// theater stays intact across video switches and still exits when leaving the
+// player (#281).
+func TestBiliFullScreenPreservedAcrossNavigation(t *testing.T) {
+	t.Parallel()
+	svc := &stubBiliService{}
+
+	t.Run("os fullscreen stays on open and navigation", func(t *testing.T) {
+		a, tt, _ := newBiliTestApp(t, svc)
+		a.switchMode(modeBili)
+		a.winFS = true
+		a.theater = false
+
+		// Opening a UGC video in OS fullscreen keeps window fullscreen and stays
+		// in the normal two-column shell (dock visible, not theater row).
+		a.biliOpenVideo(bili.Video{AID: 1, BVID: "BV1fs000001", Title: "全屏测试视频"})
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenVideo: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+		tt.Frame()
+		if _, ok := tt.Access("bili-theater-row"); ok {
+			t.Fatal("OS fullscreen without theater unexpectedly rendered bili-theater-row")
+		}
+		if _, ok := tt.Find("首页"); !ok {
+			t.Fatal("OS fullscreen without theater should keep normal MyBili dock visible")
+		}
+
+		// Opening a PGC season keeps OS fullscreen.
+		a.biliOpenPGC(100, 200, "全屏测试番剧", "")
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenPGC: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		// Opening a live room keeps OS fullscreen.
+		a.biliOpenLive(bili.LiveRoom{RoomID: 777, Title: "全屏测试直播"})
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenLive: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		// Leaving the live room via pop keeps OS fullscreen.
+		a.biliPop()
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliPop from live: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		// Opening UP space hides the player (keeping it for resume) without leaving OS fullscreen.
+		a.biliOpenVideo(bili.Video{AID: 2, BVID: "BV1fs000002", Title: "视频二"})
+		a.biliOpenSpace(42, "测试UP", "")
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenSpace: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+		if a.bili.player == nil {
+			t.Fatal("biliOpenSpace dropped hidden player; expected keep-for-resume")
+		}
+
+		// Search word hides player without leaving OS fullscreen.
+		a.biliSearchWord("Go")
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliSearchWord: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		// Popping back and leaving via root/mine/submitSearch keeps OS fullscreen.
+		a.biliOpenVideo(bili.Video{AID: 3, BVID: "BV1fs000003", Title: "视频三"})
+		a.biliPop()
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliPop from video: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		a.biliOpenVideo(bili.Video{AID: 4, BVID: "BV1fs000004", Title: "视频四"})
+		a.biliSelectRoot(biliRootPopular)
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliSelectRoot: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		a.biliOpenVideo(bili.Video{AID: 5, BVID: "BV1fs000005", Title: "视频五"})
+		a.biliOpenMineTab(biliMineTabHistory)
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliOpenMineTab: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+
+		a.biliOpenVideo(bili.Video{AID: 6, BVID: "BV1fs000006", Title: "视频六"})
+		a.biliSearch("测试")
+		if !a.fullScreen() || a.theater {
+			t.Fatalf("after biliSearch: fullScreen=%v theater=%v, want true/false", a.fullScreen(), a.theater)
+		}
+	})
+
+	t.Run("player theater stays across switches and exits on leave", func(t *testing.T) {
+		a, _, _ := newBiliTestApp(t, svc)
+		a.switchMode(modeBili)
+
+		// Opening a related video while in player fullscreen/theater keeps theater
+		// and releases the previous player (bumping its generations).
+		a.biliOpenVideo(bili.Video{AID: 10, BVID: "BV1th000001", Title: "原视频"})
+		oldBP := a.bili.player
+		oldDetailGen := oldBP.detailGen
+		a.setFullScreen(true)
+
+		a.biliOpenVideo(bili.Video{AID: 11, BVID: "BV1th000002", Title: "相关视频"})
+		if !a.theater || !a.fullScreen() {
+			t.Fatalf("after switching video in theater: theater=%v fullScreen=%v, want true/true", a.theater, a.fullScreen())
+		}
+		if a.bili.player == nil || a.bili.player == oldBP {
+			t.Fatal("switching video did not replace previous player")
+		}
+		if oldBP.detailGen <= oldDetailGen {
+			t.Fatalf("previous player detailGen=%d, want > %d", oldBP.detailGen, oldDetailGen)
+		}
+
+		// Switching from video to live and back to PGC in theater keeps theater and clears old state.
+		a.biliOpenLive(bili.LiveRoom{RoomID: 888, Title: "剧场直播"})
+		if !a.theater || !a.fullScreen() {
+			t.Fatalf("after biliOpenLive in theater: theater=%v fullScreen=%v, want true/true", a.theater, a.fullScreen())
+		}
+		if a.bili.player != nil {
+			t.Fatal("biliOpenLive did not clear previous video player")
+		}
+		a.biliOpenPGC(101, 201, "剧场番剧", "")
+		if !a.theater || !a.fullScreen() {
+			t.Fatalf("after biliOpenPGC in theater: theater=%v fullScreen=%v, want true/true", a.theater, a.fullScreen())
+		}
+		if a.bili.live != nil {
+			t.Fatal("biliOpenPGC did not clear previous live player")
+		}
+
+		// Leaving the player via pop, space, root, mine, or search exits theater and fullscreen.
+		for _, tc := range []struct {
+			name  string
+			leave func()
+		}{
+			{"pop", func() { a.biliPop() }},
+			{"space", func() { a.biliOpenSpace(99, "UP", "") }},
+			{"root", func() { a.biliSelectRoot(biliRootHome) }},
+			{"mine", func() { a.biliOpenMineTab(biliMineTabHistory) }},
+			{"searchWord", func() { a.biliSearchWord("关键字") }},
+			{"search", func() { a.biliSearch("提交搜索") }},
+		} {
+			a.biliOpenVideo(bili.Video{AID: 12, BVID: "BV1th000003", Title: "待离开"})
+			a.setFullScreen(true)
+			tc.leave()
+			if a.theater || a.fullScreen() {
+				t.Fatalf("after %s in theater: theater=%v fullScreen=%v, want false/false", tc.name, a.theater, a.fullScreen())
+			}
+		}
+	})
+}
