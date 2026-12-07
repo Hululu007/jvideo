@@ -189,7 +189,7 @@ func muxDASHSegmentToFMP4(seqNum uint32, vMeta *InitTrackMeta, vSamples []fMP4Sa
 	return muxFMP4Fragment(seqNum, outV, outA), nil
 }
 
-func buildMuxedFMP4Playlist(v *dashTrackState) string {
+func buildMuxedFMP4Playlist(v *dashTrackState, initURI, segPrefix string) string {
 	targetDur := maxSegmentDurationCeil(v.sidx)
 	var b strings.Builder
 	b.Grow(256 + len(v.sidx.Refs)*32)
@@ -199,13 +199,13 @@ func buildMuxedFMP4Playlist(v *dashTrackState) string {
 	b.WriteString("#EXT-X-MEDIA-SEQUENCE:0\n")
 	b.WriteString("#EXT-X-PLAYLIST-TYPE:VOD\n")
 	b.WriteString("#EXT-X-INDEPENDENT-SEGMENTS\n")
-	b.WriteString("#EXT-X-MAP:URI=\"init.mp4\"\n")
+	fmt.Fprintf(&b, "#EXT-X-MAP:URI=%q\n", initURI)
 
 	scale := float64(v.sidx.Timescale)
 	for i, ref := range v.sidx.Refs {
 		dur := float64(ref.Duration) / scale
 		fmt.Fprintf(&b, "#EXTINF:%.6f,\n", dur)
-		fmt.Fprintf(&b, "seg_%d.m4s\n", i)
+		fmt.Fprintf(&b, "%s%d.m4s\n", segPrefix, i)
 	}
 	b.WriteString("#EXT-X-ENDLIST\n")
 	return b.String()

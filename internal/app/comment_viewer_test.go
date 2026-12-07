@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"os"
 	"testing"
 	"time"
 
@@ -133,5 +134,92 @@ func TestCommentPictureClickOpensLightboxAndEscapeKeepsComments(t *testing.T) {
 	tt.Frame()
 	if a.picViewer.open || a.sheet == nil {
 		t.Fatalf("Escape should close only pic viewer: open=%v sheet=%v", a.picViewer.open, a.sheet != nil)
+	}
+}
+
+// #230: a comment's moving pictures, an animated WebP and a GIF sticker,
+// play in the list and in the lightbox; a still one stays as it is.
+func TestCommentMovingPicturesPlay(t *testing.T) {
+	files := map[string]string{"webp": "comment-anim.webp", "gif": "comment-anim.gif"}
+	data := map[string][]byte{}
+	for k, f := range files {
+		b, err := os.ReadFile("../../testdata/" + f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data[k] = b
+	}
+	var still bytes.Buffer
+	gray := image.NewRGBA(image.Rect(0, 0, 32, 32))
+	for i := range gray.Pix {
+		gray.Pix[i] = 128
+	}
+	png.Encode(&still, gray)
+	data["still"] = still.Bytes()
+	done := make(chan func(), 16)
+	a := withRoots(&app{pages: []*page{stub("推荐", 2)}})
+	a.img = newImages(func(u string) ([]byte, error) { return data[u], nil }, func(fn func()) { done <- fn })
+	a.sheet = &sheet{total: 1, done: true, items: []dy.Comment{{ID: "c1", Author: "甲", Text: "动图", Pics: []dy.CommentPic{
+		{Thumb: "webp", Origin: "webp"}, {Thumb: "still", Origin: "still"}, {Thumb: "gif", Origin: "gif", Sticker: true},
+	}}}}
+	tt := newTester(a)
+	load := func(n int) {
+		t.Helper()
+		tt.Frame()
+		for range n {
+			select {
+			case fn := <-done:
+				fn()
+			case <-time.After(2 * time.Second):
+				t.Fatal("pictures did not load")
+			}
+		}
+		tt.Frame()
+	}
+	load(3)
+	// What a picture's middle shows: the fixtures go red, then a green
+	// square in the middle, then blue, 100 ms each.
+	at := func(x, y float32) color.RGBA {
+		img := tt.Image()
+		s := float32(img.Bounds().Dx()) / 1100
+		r, g, b, _ := img.At(int(x*s), int(y*s)).RGBA()
+		return color.RGBA{R: uint8(r >> 8), G: uint8(g >> 8), B: uint8(b >> 8)}
+	}
+	green := func(c color.RGBA) bool { return c.G > 200 && c.R < 60 }
+	first, ok := tt.Find("查看评论图片")
+	if !ok {
+		t.Fatalf("no pictures: %q", tt.Texts())
+	}
+	mids := [3][2]float32{}
+	for i := range mids {
+		mids[i] = [2]float32{first.X + first.W/2, first.Y + first.H/2 + float32(i)*(first.H+2)}
+	}
+	var before [3]color.RGBA
+	for i, m := range mids {
+		before[i] = at(m[0], m[1])
+	}
+	tt.Advance(150 * time.Millisecond)
+	tt.Frame()
+	for i, name := range []string{"animated WebP", "still PNG", "GIF sticker"} {
+		now := at(mids[i][0], mids[i][1])
+		if moves := i != 1; moves != (now != before[i]) || moves && !green(now) {
+			t.Errorf("%s in the list: %v then %v", name, before[i], now)
+		}
+	}
+
+	if err := tt.Click("查看评论图片"); err != nil {
+		t.Fatal(err)
+	}
+	load(1) // the whole one, under its own key
+	canvas, ok := tt.Find("切换图片缩放")
+	if !ok {
+		t.Fatalf("no lightbox: %q", tt.Texts())
+	}
+	cx, cy := canvas.X+canvas.W/2, canvas.Y+canvas.H/2
+	was := at(cx, cy)
+	tt.Advance(100 * time.Millisecond)
+	tt.Frame()
+	if now := at(cx, cy); now == was {
+		t.Errorf("the lightbox's animated WebP stays at %v", now)
 	}
 }

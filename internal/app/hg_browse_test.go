@@ -2,11 +2,13 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1157,5 +1159,67 @@ func TestHGFilterFold(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("全部题材") {
 		t.Fatalf("a pick clicked, still folded: %q", tt.Texts())
+	}
+}
+
+// A failed hot search waits for a reset or settings change instead of
+// restarting every frame (#203).
+func TestHGHotSearchFailureWaitsForRetry(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	svc := &stubHGService{
+		hotSearchFn: func(context.Context) (hg.HotSearch, error) {
+			if fail.Load() {
+				return hg.HotSearch{}, errors.New("DNS name not found")
+			}
+			return hg.HotSearch{Guesses: []string{"逆袭龙王"}}, nil
+		},
+	}
+	hotCalls := func() int {
+		svc.mu.Lock()
+		defer svc.mu.Unlock()
+		return svc.hotCalls
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.switchMode(modeHongguo)
+	pump := func() {
+		for range 20 {
+			select {
+			case fn := <-a.posted:
+				fn()
+			case <-time.After(10 * time.Millisecond):
+			}
+			tt.Frame()
+		}
+	}
+
+	pump()
+	if got := hotCalls(); got != 1 {
+		t.Fatalf("hot search calls after a failure = %d, want 1", got)
+	}
+	if !a.hg.hotFailed || a.hg.hotLoaded {
+		t.Fatalf("after failure: hotFailed=%v hotLoaded=%v, want true/false", a.hg.hotFailed, a.hg.hotLoaded)
+	}
+	a.hgRetryIfErrored()
+	pump()
+	if got := hotCalls(); got != 2 {
+		t.Fatalf("hot search calls after a retry = %d, want 2", got)
+	}
+	if !a.hg.hotFailed || a.hg.hotLoaded {
+		t.Fatalf("after failed retry: hotFailed=%v hotLoaded=%v, want true/false", a.hg.hotFailed, a.hg.hotLoaded)
+	}
+	fail.Store(false)
+	a.hgRetryIfErrored()
+	pump()
+	if got := hotCalls(); got != 3 {
+		t.Fatalf("hot search calls after recovery retry = %d, want 3", got)
+	}
+	if a.hg.hotFailed || !a.hg.hotLoaded || !slices.Equal(a.hg.hot.Guesses, []string{"逆袭龙王"}) {
+		t.Fatalf("after recovery: hotFailed=%v hotLoaded=%v guesses=%v", a.hg.hotFailed, a.hg.hotLoaded, a.hg.hot.Guesses)
+	}
+	a.hgRetryIfErrored()
+	pump()
+	if got := hotCalls(); got != 3 {
+		t.Fatalf("hot search refetched after loaded: calls=%d, want 3", got)
 	}
 }

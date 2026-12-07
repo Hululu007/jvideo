@@ -305,7 +305,7 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	switch {
 	case i < n-1:
 		s.clock.show(i+1, now)
-	case a.autoNext && p.idx+1 < len(p.list) && p.list[p.idx] == s:
+	case a.autoNext && a.hasAutoNext(p) && p.list[p.idx] == s:
 		s.clock.stop(now) // once: the step comes after this frame
 		a.advanceAfterFrame(p, s)
 		return 0
@@ -518,7 +518,7 @@ func (a *app) syncClipPreload() {
 	_, i := s.photoAt()
 	ni := i + 1
 	if ni >= len(ps) {
-		if a.autoNext && p.idx+1 < len(p.list) {
+		if a.autoNext && a.hasAutoNext(p) {
 			a.clipPreload.close()
 			return
 		}
@@ -813,8 +813,11 @@ func (a *app) albumControls(c *ui.Context, s *slot, w, alpha float32, active boo
 			if fits(75) && toggleChip(c.Key("next"), "连播", a.autoNext).Clicked() {
 				a.autoNext = !a.autoNext
 			}
+			if len(a.pages) > 0 && a.cur().ordered() && fits(75) && toggleChip(c.Key("reverse"), "倒序", a.reverseNext).Clicked() {
+				a.reverseNext = !a.reverseNext
+			}
 			if fits(75) && toggleChip(c.Key("clear"), "清屏", a.clear).Clicked() {
-				a.clear = !a.clear
+				a.setClear(!a.clear)
 			}
 			if fits(39) && iconButton(c.Key("photo-full"), iconZoomIn, 17, white, "查看原图").Clicked() {
 				a.openPhotoViewer(s)

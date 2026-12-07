@@ -56,7 +56,12 @@ jobs:
           m = pattern.search(changelog)
           if not m or not m.group(1).strip():
               raise SystemExit(f"CHANGELOG.md 缺少 ## [{version}] 的更新记录")
-          Path("release-notes.md").write_text(m.group(1).strip() + "\n", encoding="utf-8")
+          notes = (
+              m.group(1).strip()
+              + "\n\n---\n"
+              + "**系统要求**：macOS 需要 13 Ventura 及以上（Apple Silicon 选 `arm64.dmg`，Intel 选 `amd64.dmg`；macOS 12 Monterey 及更早版本暂不支持）。\n"
+          )
+          Path("release-notes.md").write_text(notes, encoding="utf-8")
 
           readme = Path("README.md").read_text(encoding="utf-8")
           refs = re.findall(

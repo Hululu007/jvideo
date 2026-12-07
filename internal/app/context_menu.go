@@ -105,7 +105,7 @@ func (a *app) stageContextMenu(m *ui.Menu, p *page, s *slot) {
 		a.toggleFullScreen()
 	}
 	if m.Item(onOff(a.clear, "退出清屏模式", "清屏模式")).Chosen() {
-		a.clear = !a.clear
+		a.setClear(!a.clear)
 	}
 	if s.v.Live == nil {
 		m.Separator()
@@ -157,7 +157,7 @@ func (a *app) hgStageContextMenu(m *ui.Menu, hp *hgPlayer) {
 		a.toggleFullScreen()
 	}
 	if m.Item(onOff(a.clear, "退出清屏模式", "清屏模式")).Chosen() {
-		a.clear = !a.clear
+		a.setClear(!a.clear)
 	}
 }
 
@@ -199,7 +199,7 @@ func (a *app) biliStageContextMenu(m *ui.Menu, bp *biliPlayer) {
 		a.toggleFullScreen()
 	}
 	if m.Item(onOff(a.clear, "退出清屏模式", "清屏模式")).Chosen() {
-		a.clear = !a.clear
+		a.setClear(!a.clear)
 	}
 	if u := biliPlayerURL(bp); u != "" {
 		m.Separator()
@@ -231,7 +231,7 @@ func (a *app) biliLiveStageContextMenu(m *ui.Menu, lp *biliLivePlayer) {
 		a.toggleFullScreen()
 	}
 	if m.Item(onOff(a.clear, "退出清屏模式", "清屏模式")).Chosen() {
-		a.clear = !a.clear
+		a.setClear(!a.clear)
 	}
 	if lp.room.RoomID > 0 {
 		u := fmt.Sprintf("https://live.bilibili.com/%d", lp.room.RoomID)

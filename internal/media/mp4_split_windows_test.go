@@ -48,11 +48,29 @@ func newTestLiveWithSplit(t *testing.T) (*Live, *stubVideoDecoder, *mp4Split) {
 	l.paused = false
 	l.split = &splitAudio{
 		mp4: &mp4Sound{
-			original: "http://127.0.0.1:1/s/tok/stream.mp4",
-			proxy:    s,
+			proxy: s,
 		},
+		native: "http://127.0.0.1:1/s/tok/stream.mp4",
 	}
 	return l, dec, s
+}
+
+func newTestLiveWithDASHSplit(t *testing.T) (*Live, *stubVideoDecoder, *splitDecoder) {
+	t.Helper()
+	dec := &stubVideoDecoder{dur: 2 * time.Minute}
+	vp, err := ui.NewVideoPlayer(dec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sdec := &splitDecoder{}
+	l := newLive(vp, nil, true, StreamOptions{})
+	l.paused = false
+	l.split = &splitAudio{
+		split:  &dashPlan{},
+		dec:    sdec,
+		native: "http://127.0.0.1:1/s/tok/stream.m3u8",
+	}
+	return l, dec, sdec
 }
 
 func TestMP4SplitRestoreFailureSurfacesError(t *testing.T) {
@@ -187,5 +205,98 @@ func TestMP4SplitRestoreCloseWhileOpeningClosesLatePlayer(t *testing.T) {
 	}
 	if !lateDec.closed.Load() {
 		t.Fatal("late standby player was leaked after Live.Close()")
+	}
+}
+
+func TestDASHSplitRestoreHandoffSwapsWhenReady(t *testing.T) {
+	oldOpen := openRestoreVideoURL
+	t.Cleanup(func() { openRestoreVideoURL = oldOpen })
+
+	gate := make(chan struct{})
+	standbyDec := &stubVideoDecoder{dur: 2 * time.Minute}
+	standbyVP, err := ui.NewVideoPlayer(standbyDec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotURL atomic.Value
+	openRestoreVideoURL = func(u string) (*ui.VideoPlayer, error) {
+		gotURL.Store(u)
+		<-gate
+		return standbyVP, nil
+	}
+
+	l, oldDec, sdec := newTestLiveWithDASHSplit(t)
+	oldVP := l.Player()
+	t.Cleanup(func() { _ = l.Close() })
+
+	sdec.failed.Store(true)
+	l.Sync()
+	if l.Player() != oldVP {
+		t.Fatal("old player should remain active while DASH standby opens")
+	}
+	if !l.Restoring() {
+		t.Fatal("expected Restoring() == true for DASH split failure")
+	}
+
+	close(gate)
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		l.Sync()
+		if l.Player() == standbyVP {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	if l.Player() != standbyVP {
+		t.Fatal("expected Live.Player() to swap to standbyVP once ready")
+	}
+	if u, _ := gotURL.Load().(string); u != "http://127.0.0.1:1/s/tok/stream.m3u8" {
+		t.Fatalf("openRestoreVideoURL url = %q, want native stream.m3u8", u)
+	}
+	deadline = time.Now().Add(time.Second)
+	for time.Now().Before(deadline) && !oldDec.closed.Load() {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !oldDec.closed.Load() {
+		t.Fatal("old video player was not closed after DASH restore handoff")
+	}
+}
+
+func TestDASHSplitRestoreFailureTriesOnce(t *testing.T) {
+	oldOpen := openRestoreVideoURL
+	t.Cleanup(func() { openRestoreVideoURL = oldOpen })
+
+	var calls atomic.Int32
+	wantErr := errors.New("mf: dash native open failed")
+	opened := make(chan struct{})
+	openRestoreVideoURL = func(string) (*ui.VideoPlayer, error) {
+		if calls.Add(1) == 1 {
+			defer close(opened)
+		}
+		return nil, wantErr
+	}
+
+	l, _, sdec := newTestLiveWithDASHSplit(t)
+	t.Cleanup(func() { _ = l.Close() })
+
+	sdec.failed.Store(true)
+	l.Sync()
+	<-opened
+	deadline := time.Now().Add(time.Second)
+	for time.Now().Before(deadline) {
+		l.Sync()
+		if !l.Restoring() {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !errors.Is(l.RestoreErr(), wantErr) {
+		t.Fatalf("RestoreErr() = %v, want %v", l.RestoreErr(), wantErr)
+	}
+	l.Sync()
+	l.Sync()
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("openRestoreVideoURL called %d times, want 1", got)
 	}
 }

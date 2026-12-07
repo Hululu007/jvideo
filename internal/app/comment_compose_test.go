@@ -299,3 +299,54 @@ func TestCommentComposerAlignmentAndEmojiPopoverBounds(t *testing.T) {
 		t.Errorf("emoji popover overlaps composer header: pop=%+v replyBar=%+v", popRect, replyBarRect)
 	}
 }
+
+// #260: a comment Douyin holds for identity verification brings the
+// verification up, to be sent again once passed, the draft kept meanwhile.
+func TestCommentHeldForPassportOpensVerification(t *testing.T) {
+	a := withRoots(&app{
+		pages:    []*page{stub("推荐", 1)},
+		signedIn: true,
+		posted:   make(chan func(), 16),
+		publishComment: func(dy.PublishCommentReq) (dy.Comment, error) {
+			return dy.Comment{}, &dy.PassportError{}
+		},
+	})
+	a.web.a = a
+	sh := &sheet{v: dy.Video{ID: "vid1"}, done: true}
+	a.sheet = sh
+	tt := newTester(a)
+	tt.Frame()
+	sh.draft.buf.Set("好看")
+	tt.Frame()
+	if err := tt.Click("发送评论"); err != nil {
+		t.Fatal(err)
+	}
+	drainPosted(t, a.posted)
+	tt.Frame()
+	// No window in tests: the verification page cannot open, which shows it was asked for.
+	if !tt.HasText("验证页打不开：窗口还没打开") || sh.draft.buf.String() != "好看" {
+		t.Fatalf("held comment: draft=%q screen=%q", sh.draft.buf.String(), tt.Texts())
+	}
+}
+
+func TestCommentHeldForPassportResendsAndInserts(t *testing.T) {
+	script := &passportScriptedWeb{
+		writeReplies: []string{
+			testPassportHeldReply,
+			testPassportHeldReply,
+			`{"http":200,"code":0,"text":"{\"status_code\":0,\"comment\":{\"cid\":\"c42\",\"text\":\"好看\"}}"}`,
+		},
+		captchaStates: []string{`"shown"`, `"none"`},
+	}
+	a, _ := newPassportTestApp(t, script)
+	sh := &sheet{v: dy.Video{ID: "vid1"}, done: true}
+	a.sheet = sh
+	sh.draft.buf.Set("好看")
+
+	a.sendComment(sh)
+	pumpUntil(t, a, func() bool { return a.toast == "评论已发送" })
+
+	if sh.draft.buf.String() != "" || sh.total != 1 || len(sh.items) != 1 || sh.items[0].ID != "c42" || sh.items[0].Text != "好看" {
+		t.Fatalf("after passport comment resend: draft=%q total=%d items=%+v", sh.draft.buf.String(), sh.total, sh.items)
+	}
+}

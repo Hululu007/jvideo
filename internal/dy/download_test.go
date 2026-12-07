@@ -99,3 +99,67 @@ func TestDownloadWithProgressCancelCleansPart(t *testing.T) {
 		t.Fatalf("canceled .part file should be removed: %v", err)
 	}
 }
+
+func TestDownloadContextProgressAndCancel(t *testing.T) {
+	payload := bytes.Repeat([]byte("b"), 64*1024)
+	started := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/ok":
+			w.Header().Set("Content-Length", strconv.Itoa(len(payload)))
+			_, _ = w.Write(payload)
+		case "/slow":
+			w.Header().Set("Content-Length", "1048576")
+			_, _ = w.Write(bytes.Repeat([]byte("y"), 4096))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			close(started)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}
+	}))
+	defer func() {
+		close(release)
+		srv.Close()
+	}()
+
+	c := &Client{http: srv.Client()}
+	dir := t.TempDir()
+
+	okDst := filepath.Join(dir, "ok.mp4")
+	var lastDone, lastTotal int64
+	if err := c.DownloadContext(context.Background(), srv.URL+"/ok", okDst, func(done, total int64) {
+		lastDone, lastTotal = done, total
+	}); err != nil {
+		t.Fatalf("DownloadContext ok: %v", err)
+	}
+	if lastDone != int64(len(payload)) || lastTotal != int64(len(payload)) {
+		t.Fatalf("progress = %d/%d, want %d/%d", lastDone, lastTotal, len(payload), len(payload))
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	slowDst := filepath.Join(dir, "slow.mp4")
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- c.DownloadContext(ctx, srv.URL+"/slow", slowDst, nil)
+	}()
+	<-started
+	cancel()
+	if err := <-errCh; err == nil {
+		t.Fatal("expected error after cancel")
+	}
+	if _, err := os.Stat(slowDst); !os.IsNotExist(err) {
+		t.Fatalf("canceled file exists: %v", err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "ok.mp4" {
+		t.Fatalf("leftover files after cancel: %v", entries)
+	}
+}

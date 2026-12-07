@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -1066,6 +1067,173 @@ func TestDASHDecryptsCENCTracks(t *testing.T) {
 		}
 	})
 
+}
+
+// Beside the muxed stream, a 红果 DASH plan serves its picture without sound
+// and its sound, decrypted, as audio.ts from the subsegment a position is in,
+// at the time locate says, for Windows to play time-stretched (#223).
+func TestDASHSplitServesPictureAndSoundApart(t *testing.T) {
+	old := splitAudioSupported
+	splitAudioSupported = true
+	t.Cleanup(func() { splitAudioSupported = old })
+	key := []byte("0123456789abcdef")
+	video, _ := buildHongguoLikeDASH(t, key)
+	aac := func(seed byte) synthSample { return synthSample{dur: 24000, data: bytes.Repeat([]byte{seed}, 96)} }
+	audioEntry := func(typ string, tail []byte) []byte { return synthMP4AEntry(typ, 48000, tail) }
+	audio := buildCENCDASHFile(t, key, 2, 48000, audioEntry, "mp4a", "enca", 0, 0, [][]synthSample{
+		{aac(0x51), aac(0x52)}, {aac(0x53), aac(0x54)},
+	})
+	cdn := newDASHTestCDN(t, map[string][]byte{"/v.m4s": video.enc, "/a.m4s": audio.enc})
+	proxy := &streamProxy{routes: map[string]*proxyRoute{}, client: cdn.Client()}
+	u, release, err := proxy.registerOptions(context.Background(), "", StreamOptions{Client: cdn.Client(), SplitAudio: true, DASH: &DASHSource{
+		Video:          DASHTrack{URLs: []string{cdn.URL + "/v.m4s"}, Codecs: "bytevc1", DecryptKey: key, Width: 1920, Height: 1080},
+		Audio:          &DASHTrack{URLs: []string{cdn.URL + "/a.m4s"}, DecryptKey: key},
+		ForceMuxedFMP4: true,
+	}}, true)
+	if err != nil {
+		t.Fatalf("registerOptions: %v", err)
+	}
+	t.Cleanup(release)
+	base := strings.TrimSuffix(u, "stream.m3u8")
+	route := proxy.routeOf(u)
+	if route.split != nil {
+		t.Fatal("a DASH route got an HLS split")
+	}
+
+	_, m3u8 := httpGetRange(t, base+dashSplitVideo, "")
+	if !strings.Contains(string(m3u8), `#EXT-X-MAP:URI="video-only-init.mp4"`) || !strings.Contains(string(m3u8), "vseg_1.m4s") {
+		t.Fatalf("video-only playlist:\n%s", m3u8)
+	}
+	_, init := httpGetRange(t, base+dashSplitVideoInit, "")
+	if tracks := parseMuxedInitTracks(t, init); len(tracks) != 1 || tracks[0].fourCC != "hvc1" {
+		t.Fatalf("video-only init tracks %+v, want hvc1 alone", tracks)
+	}
+	var gotV [][]byte
+	for _, seg := range []string{"vseg_0.m4s", "vseg_1.m4s"} {
+		code, raw := httpGetRange(t, base+seg, "")
+		if code != http.StatusOK {
+			t.Fatalf("GET %s: status %d", seg, code)
+		}
+		frag := parseMuxedFragment(t, raw, 16000, 48000)
+		if len(frag.audio) != 0 {
+			t.Fatalf("%s carries %d audio samples", seg, len(frag.audio))
+		}
+		for _, s := range frag.video {
+			gotV = append(gotV, s.Data)
+		}
+	}
+	if !slices.EqualFunc(gotV, video.samples, bytes.Equal) {
+		t.Fatalf("video-only samples differ from the clear ones")
+	}
+	// Muxed seg_0.m4s after vseg_0.m4s must still carry audio (separate cache key).
+	if code, raw := httpGetRange(t, base+"seg_0.m4s", ""); code != http.StatusOK {
+		t.Fatalf("GET seg_0.m4s: status %d", code)
+	} else if frag := parseMuxedFragment(t, raw, 16000, 48000); len(frag.audio) == 0 || len(frag.video) == 0 {
+		t.Fatalf("seg_0.m4s after vseg_0.m4s has %d video / %d audio samples, want both", len(frag.video), len(frag.audio))
+	}
+
+	plan := route.dash
+	if i, at := plan.locate(1500 * time.Millisecond); i != 1 || at != time.Second {
+		t.Fatalf("locate(1.5s) = %d, %v; want 1, 1s", i, at)
+	}
+	if d := plan.length(); d != 2*time.Second {
+		t.Fatalf("length = %v, want 2s", d)
+	}
+	for from, want := range [][][]byte{audio.samples, audio.samples[2:]} {
+		_, at := plan.locate(time.Duration(from) * time.Second)
+		code, ts := httpGetRange(t, fmt.Sprintf("%saudio.ts?from=%d", base, from), "")
+		if code != http.StatusOK {
+			t.Fatalf("audio.ts?from=%d: status %d", from, code)
+		}
+		if pids := pidsWithPayload(ts); pids[tsPIDVideo] {
+			t.Fatalf("audio.ts?from=%d carries video", from)
+		}
+		pts, frames := audioTSFrames(t, ts)
+		if wantPTS := tsBasePTS90k + int64(at*90000/time.Second); pts != wantPTS {
+			t.Fatalf("audio.ts?from=%d begins at PTS %d, want %d (%v)", from, pts, wantPTS, at)
+		}
+		if !slices.EqualFunc(frames, want, bytes.Equal) {
+			t.Fatalf("audio.ts?from=%d has %d frames, want the %d clear ones", from, len(frames), len(want))
+		}
+	}
+	req, err := http.NewRequest(http.MethodHead, base+"audio.ts?from=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "video/mp2t" || len(body) != 0 {
+		t.Fatalf("HEAD audio.ts?from=0: status=%d type=%q body=%d", resp.StatusCode, resp.Header.Get("Content-Type"), len(body))
+	}
+	for _, bad := range []string{"audio.ts?from=-1", "audio.ts?from=99"} {
+		if code, _ := httpGetRange(t, base+bad, ""); code != http.StatusNotFound {
+			t.Fatalf("GET %s: status %d, want 404", bad, code)
+		}
+	}
+}
+
+func TestDASHSplitWaitForAudioHonorsPlayheadAndCancel(t *testing.T) {
+	p := &dashPlan{
+		audio: &dashTrackState{
+			sidx:   &SIDX{Timescale: 1, Refs: []SIDXRef{{Duration: 30}, {Duration: 30}}},
+			meta:   &InitTrackMeta{Timescale: 1},
+			cumDur: []uint64{0, 30, 60},
+		},
+	}
+	// Subsegment 1 starts at 30s, beyond initial playhead (0) + splitAhead (20s).
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	if err := p.waitForAudio(ctx, 1); err == nil {
+		t.Fatal("waitForAudio returned nil while subsegment was past playhead+splitAhead")
+	}
+	// Advancing playhead past 10s brings 30s within splitAhead (20s).
+	p.setPlayhead(15 * time.Second)
+	if err := p.waitForAudio(context.Background(), 1); err != nil {
+		t.Fatalf("waitForAudio after setPlayhead: %v", err)
+	}
+}
+
+// audioTSFrames returns the PTS of a TS's first audio PES and the AAC frames
+// its audio carries, without their ADTS headers.
+func audioTSFrames(t *testing.T, ts []byte) (first int64, frames [][]byte) {
+	t.Helper()
+	var pes [][]byte
+	for i := 0; i+tsPacketSize <= len(ts); i += tsPacketSize {
+		pkt := ts[i : i+tsPacketSize]
+		payload, ok := tsPayload(pkt)
+		if !ok || binary.BigEndian.Uint16(pkt[1:3])&0x1FFF != tsPIDAudio {
+			continue
+		}
+		if pkt[1]&0x40 != 0 {
+			pes = append(pes, nil)
+		}
+		if len(pes) > 0 {
+			pes[len(pes)-1] = append(pes[len(pes)-1], payload...)
+		}
+	}
+	first = -1
+	for _, p := range pes {
+		pts, _, es, ok := parsePES(p)
+		if !ok {
+			t.Fatal("bad audio PES")
+		}
+		if first < 0 {
+			first = pts
+		}
+		for len(es) >= 7 {
+			n := int(es[3]&0x03)<<11 | int(es[4])<<3 | int(es[5])>>5
+			if n < 7 || n > len(es) {
+				t.Fatalf("bad ADTS frame length %d", n)
+			}
+			frames = append(frames, es[7:n])
+			es = es[n:]
+		}
+	}
+	return first, frames
 }
 
 // The HLS CODECS of a track declared by a bare name comes from its init

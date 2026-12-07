@@ -52,14 +52,9 @@ type hgStageHUD struct {
 	overlayHovered bool
 }
 
-func (h *hgStageHUD) want(key string, now time.Time, px, py float32, over, pinned bool) (show bool, hideIn time.Duration) {
-	return h.wantClear(key, now, px, py, over, pinned, false)
-}
-
-// wantClear is want for a player that keeps 清屏 as Douyin does (#247):
-// with clear on, a new episode does not wake the controls, so auto-next
-// in 全屏 stays picture-only until the pointer moves (#330).
-func (h *hgStageHUD) wantClear(key string, now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
+// want tracks overlay auto-hide and keeps 清屏 across episode switches (#247, #330):
+// with clear on, a new episode does not wake the controls until the pointer moves.
+func (h *hgStageHUD) want(key string, now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
 	if h.key != key {
 		h.key = key
 		if !clear {
@@ -1041,11 +1036,11 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			for i := start.candidate; i < len(candidates); i++ {
 				cand := candidates[i]
 				u := cand.url
-				// SplitMP4Audio: Windows plays the sound apart, which keeps its
-				// pitch at any speed (#223), encrypted single MP4s too, which
-				// most episodes are; a stream it cannot split plays with its
+				// SplitAudio, SplitMP4Audio: Windows plays the sound apart, which
+				// keeps its pitch at any speed (#223), encrypted single MP4s too,
+				// which most episodes are; a stream it cannot split plays with its
 				// sound as before.
-				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash}
+				opts := media.StreamOptions{Client: svc.MediaClient(), DASH: cand.dash, SplitAudio: cand.dash != nil}
 				if cand.dash == nil {
 					opts.DecryptKey = key
 					opts.SplitMP4Audio = true
@@ -1761,7 +1756,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
 			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay
 		epKey := hp.epKey(hp.epIdx)
-		wantControls, hideIn := hp.hud.wantClear(epKey, now, px, py, over, pinned, a.clear)
+		wantControls, hideIn := hp.hud.want(epKey, now, px, py, over, pinned, a.clear)
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -2054,7 +2049,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 			ui.Box(c).Grow(1)
 
 			if show[hgBarClear] && toggleChip(c.Key("hg-clear"), "清屏", a.clear).Clicked() {
-				a.clear = !a.clear
+				a.setClear(!a.clear)
 			}
 			if show[hgBarSubtitle] {
 				a.hgSubtitleMenu(c, hp)

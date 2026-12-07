@@ -64,6 +64,9 @@ func (a *app) resetAccount() {
 	a.acctGen++
 	a.accountGen++
 	a.signedIn = false
+	if a.dl.batch != nil {
+		a.stopBatch("账号已切换，批量下载已停止")
+	}
 	if len(a.pages) > 0 {
 		r := a.pages[0]
 		if a.isMine(r) {

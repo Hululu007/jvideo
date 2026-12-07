@@ -209,7 +209,7 @@ type Live struct {
 	// split plays the sound of a stream the proxy split (SplitAudio); nil
 	// while Media Foundation plays it with the picture.
 	split         *splitAudio
-	restore       *mp4Restore
+	restore       *nativeRestore
 	restoreFailed bool
 	restoreErr    error
 	loop          bool
@@ -353,7 +353,7 @@ func (l *Live) Player() *ui.VideoPlayer {
 }
 
 // StandbyPlayer returns a fallback VideoPlayer warming up in the background
-// during MP4 split recovery so the UI can advance it offscreen before handoff.
+// during split recovery so the UI can advance it offscreen before handoff.
 func (l *Live) StandbyPlayer() *ui.VideoPlayer {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -364,7 +364,7 @@ func (l *Live) StandbyPlayer() *ui.VideoPlayer {
 }
 
 // Restoring reports whether Live is currently warming up a fallback native
-// player after an MP4 split failure while holding the previous frame visible.
+// player after a split failure while holding the previous frame visible.
 func (l *Live) Restoring() bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -392,7 +392,7 @@ func (l *Live) Sync() {
 	vp := l.unlockPinned()
 	defer l.unpin()
 	err := vp.Err()
-	if l.restoreMP4Audio(vp, err) {
+	if l.restoreNative(vp, err) {
 		return // restoring standby player or just handed off; the next frame syncs
 	}
 	ready := pending && (vp.Ready() || vp.Duration() > 0)

@@ -247,7 +247,9 @@ func (a *app) douyinDisableCleanup() {
 	}
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
-	a.loginOpen = false
+	a.cancelLogin()
+	a.dl.open = false
+	a.dlConfirm = nil
 	a.web.destroy()
 	a.douyinStarted = false
 	if a.c != nil {
@@ -749,6 +751,7 @@ func (a *app) switchMode(next appMode) {
 	if next == a.mode || !a.isModeEnabled(next) {
 		return
 	}
+	a.blurResume, a.blurPip = nil, false
 	a.closeAISubSession()
 	a.sheet, a.notes, a.dms = nil, nil, nil
 	a.sugSeq++
@@ -764,6 +767,14 @@ func (a *app) switchMode(next appMode) {
 
 	switch a.mode {
 	case modeDouyin:
+		wasLogin := a.loginOpen || a.web.layout || a.login.stop != nil
+		if a.cancelLogin() {
+			a.web.destroy()
+		} else if wasLogin {
+			a.web.touch()
+		}
+		a.dl.open = false
+		a.dlConfirm = nil
 		if len(a.pages) > 0 {
 			a.cur().paused = a.paused
 		}

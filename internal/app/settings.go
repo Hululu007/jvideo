@@ -25,6 +25,8 @@ import (
 // the login's cookies, and are saved as soon as one changes.
 type settings struct {
 	AutoNext       bool     `json:"autoNext"`
+	ReverseNext    bool     `json:"reverseNext,omitempty"`  // 倒序连播 in an author's works or a 合集 (#229)
+	FollowLatest   bool     `json:"followLatest,omitempty"` // 关注 sorted 最新, the newest videos first (#227)
 	SkipLive       bool     `json:"skipLive,omitempty"`
 	SkipAds        bool     `json:"skipAds,omitempty"`     // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
 	AutoHideHUD    bool     `json:"autoHideHUD,omitempty"` // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
@@ -76,6 +78,9 @@ type settings struct {
 	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
 	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
 	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
+	CommentsWidth float32 `json:"commentsWidth,omitempty"` // 抖音右侧评论区宽度，拖动左边缘后记住；0 为跟随窗口默认 (#226)
+	BlurAction    string  `json:"blurAction,omitempty"`   // 切走窗口时: "", "pause" or "pip" (#220)
+	ClearScreen   bool    `json:"clearScreen,omitempty"`  // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
 	DockLabels    bool    `json:"dockLabels,omitempty"`   // 侧栏显示文字: each dock entry's name under its icon (#151)
 	UIScale       float32 `json:"uiScale,omitempty"`      // 界面大小, one of uiScales; 0 for 100%
 
@@ -119,6 +124,8 @@ func (s settings) equal(other settings) bool {
 		return va == vb
 	}
 	return s.AutoNext == other.AutoNext &&
+		s.ReverseNext == other.ReverseNext &&
+		s.FollowLatest == other.FollowLatest &&
 		s.SkipLive == other.SkipLive &&
 		s.SkipAds == other.SkipAds &&
 		s.AutoHideHUD == other.AutoHideHUD &&
@@ -171,6 +178,9 @@ func (s settings) equal(other settings) bool {
 		s.SeeThrough == other.SeeThrough &&
 		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
+		s.CommentsWidth == other.CommentsWidth &&
+		s.BlurAction == other.BlurAction &&
+		s.ClearScreen == other.ClearScreen &&
 		s.DockLabels == other.DockLabels &&
 		s.UIScale == other.UIScale &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
@@ -211,6 +221,10 @@ func (a *app) loadSettings(file string) {
 		autoCheckUpdate = *s.AutoCheckUpdate
 	}
 	a.autoNext, a.autoHideHUD, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
+	a.reverseNext, a.followLatest = s.ReverseNext, s.FollowLatest
+	if a.follow != nil && a.follow.restart != nil && len(a.follow.list) == 0 && !a.follow.fetching {
+		a.follow.next = a.follow.restart()
+	}
 	a.upd.lastSeenVersion = strings.TrimSpace(s.LastSeenVersion)
 	a.setSkipLive(s.SkipLive)
 	a.setSkipAds(s.SkipAds)
@@ -283,6 +297,11 @@ func (a *app) loadSettings(file string) {
 	default:
 		a.setCloseAction(closeActionAsk)
 	}
+	a.commentsW = max(0, s.CommentsWidth)
+	if slices.ContainsFunc(blurActions, func(b struct{ value, label string }) bool { return b.value == s.BlurAction }) {
+		a.blurAction = s.BlurAction
+	}
+	a.setClear(s.ClearScreen)
 	a.dockLabels = s.DockLabels
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
@@ -314,6 +333,8 @@ func (a *app) current() settings {
 	}
 	return settings{
 		AutoNext:         a.autoNext,
+		ReverseNext:      a.reverseNext,
+		FollowLatest:     a.followLatest,
 		SkipLive:         a.skipLive,
 		SkipAds:          a.skipAds,
 		AutoHideHUD:      a.autoHideHUD,
@@ -366,6 +387,9 @@ func (a *app) current() settings {
 		SeeThrough:       a.seeThrough,
 		CloseAction:      onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
 		CloseToTray:      a.closeAction == closeActionTray,
+		CommentsWidth:    a.commentsW,
+		BlurAction:       a.blurAction,
+		ClearScreen:      a.clear,
 		DockLabels:       a.dockLabels,
 		UIScale:          onOff(a.uiScale == 1, 0, a.uiScale),
 		KeyBindings:      a.keyOverrides,
@@ -1064,6 +1088,12 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.subSize = subSizes[slices.Index(labels, label)].scale
 				}
 			})
+			row("清屏模式", "只显示视频画面，隐藏标题、右侧按钮和弹幕，切视频时不弹出播放条；也可按 J 切换", func() {
+				on := a.clear
+				if ui.Switch(c.Key("clearScreen"), &on).Label("清屏模式开关").Changed() {
+					a.setClear(on)
+				}
+			})
 		})
 		group("窗口", func() {
 			row("外观主题", "浅色、深色或跟随系统外观", func() {
@@ -1115,6 +1145,18 @@ func (a *app) settingsBody(c *ui.Context) {
 				label := a.closeAction.label()
 				if ui.Select(c.Key("closeAction"), &label, closeActionLabels).Width(120).Label("关闭主窗口时行为").Changed() {
 					a.setCloseAction(closeActionForLabel(label))
+				}
+			})
+			row("切走窗口时", "切到别的程序时暂停或转到小窗，切回来接着播；小窗支持抖音、红果和 B 站，网易云音乐不弹小窗", func() {
+				labels, label := make([]string, len(blurActions)), ""
+				for i, b := range blurActions {
+					labels[i] = b.label
+					if b.value == a.blurAction {
+						label = b.label
+					}
+				}
+				if ui.Select(c.Key("blurAction"), &label, labels).Width(140).Label("切走窗口时选择").Changed() {
+					a.blurAction, a.blurResume, a.blurPip = blurActions[slices.Index(labels, label)].value, nil, false
 				}
 			})
 			bossKeyRow("老板键", "全局快捷键，按下立即暂停并隐藏到托盘，再按恢复")

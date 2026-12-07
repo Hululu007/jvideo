@@ -55,9 +55,9 @@ type StreamOptions struct {
 	DASH       *DASHSource // optional split-track DASH stream bridged to HLS
 	SABR       *SABRSource // optional YouTube SABR stream bridged to HLS
 	FilterAds  bool        // strip short inserted HLS ad bursts on VOD playlists
-	// SplitAudio plays a VOD HLS stream's sound apart from its picture,
-	// where splitAudioSupported, so that a change of speed does not stall
-	// the picture (#26).
+	// SplitAudio plays a VOD HLS or DASH stream's sound apart from its
+	// picture, where splitAudioSupported, so that a change of speed does not
+	// stall the picture (#26) and keeps the sound's pitch (#223).
 	SplitAudio bool
 	// SplitMP4Audio opts a Windows VOD into separate audio playback for
 	// recognized progressive AAC MP4s (#33), encrypted (CENC) ones too (#223).
@@ -101,7 +101,8 @@ const (
 )
 
 type proxyRoute struct {
-	addr          string // host:port the route's player reaches the proxy at
+	addr          string       // host:port the route's player reaches the proxy at
+	requests      atomic.Int32 // the route's requests the proxy got, as logMFPlaybackFailure tells
 	source        string
 	sourceHost    string
 	sourcePrivate bool
@@ -163,7 +164,17 @@ func (r *proxyRoute) logMFPlaybackFailure(message string) {
 	// Once a failure, so always: the app's log, which 复制诊断信息 brings,
 	// has it without MYDOUYIN_VIDEO_DIAG (#52).
 	log.Print(line)
+	if strings.Contains(message, "0xc00d0035") {
+		// NS_E_SERVER_NOT_FOUND on every video of a machine (#193, #258): did
+		// Media Foundation reach the proxy at all, and what proxy would its
+		// network source go through, as the system's settings say. Once a run.
+		serverNotFoundOnce.Do(func() {
+			log.Printf("MF server not found: the stream's proxy got %d requests; system proxy: %s", r.requests.Load(), systemProxyShape())
+		})
+	}
 }
+
+var serverNotFoundOnce sync.Once
 
 func (r *proxyRoute) takeHeadRest() io.ReadCloser {
 	r.mu.Lock()
@@ -576,7 +587,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		segmentAudio:     opts.onSegmentAudio,
 		wantSegmentAudio: opts.wantSegmentAudio,
 	}
-	if opts.SplitAudio && vod && splitAudioSupported && !opts.passthrough && len(opts.DecryptKey) == 0 {
+	if opts.SplitAudio && vod && splitAudioSupported && !opts.passthrough && len(opts.DecryptKey) == 0 && opts.DASH == nil && opts.SABR == nil {
 		route.split = &hlsSplit{ctx: routeCtx}
 	}
 
@@ -952,6 +963,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	route.requests.Add(1)
 	if route.dash != nil {
 		reqCtx, cancel := context.WithCancel(r.Context())
 		defer cancel()
