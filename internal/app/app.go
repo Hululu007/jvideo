@@ -275,6 +275,9 @@ func (a *app) setClear(on bool) {
 type app struct {
 	win                 *mygo.Window
 	mainVideo, pipVideo nativeSurface
+	splitVideo          nativeSurface // 分屏's side pane, in the main window (split.go)
+	split               splitState
+	dragTrack           modeDragTrack // a mode dragged out of the menu to go beside (split_drag.go)
 	videoRotation       videoRotation
 	captureMu           sync.Mutex
 	c                   *dy.Client
@@ -1466,8 +1469,8 @@ func (a *app) applyVolume(v float64, muted bool) {
 			a.clip.pl.live.SetVolume(g)
 		}
 	}
-	a.hgApplyVolume(g, muted)
-	a.biliApplyVolume(g, muted)
+	a.hgApplyVolume(a.sound(modeHongguo))
+	a.biliApplyVolume(a.sound(modeBili))
 	a.neteaseApplyVolume(g, muted)
 }
 
@@ -2334,6 +2337,14 @@ func (a *app) escape() {
 		a.brandMenuOpen = false
 		return
 	}
+	if a.split.on && a.split.menu != sideMenuNone { // the side bar's menu, before the side's full screen
+		a.split.menu = sideMenuNone
+		return
+	}
+	if a.split.zoomed {
+		a.split.zoomed = false
+		return
+	}
 	if a.picViewer.open {
 		a.picViewer.open = false
 		return
@@ -2348,6 +2359,10 @@ func (a *app) escape() {
 	}
 	if a.settingsOpen {
 		a.settingsOpen = false
+		return
+	}
+	if a.dl.open {
+		a.dl.open = false
 		return
 	}
 	if a.mode == modeHongguo {
@@ -2467,10 +2482,6 @@ func (a *app) escape() {
 	}
 	if a.dlConfirm != nil {
 		a.dlConfirm = nil
-		return
-	}
-	if a.dl.open {
-		a.dl.open = false
 		return
 	}
 	if a.sheet != nil && a.sheet.draft.emojiOpen {
@@ -3639,6 +3650,9 @@ func (a *app) syncAwake() {
 		on, display = vp != nil && vp.Playing(), true
 	case a.neteasePlaying():
 		on, display = true, false
+	}
+	if sp, ok := a.sidePlayback(); !on && ok && sp.vp != nil && sp.vp.Playing() { // 分屏's side plays on
+		on, display = true, true
 	}
 	if on == (a.awake != nil) && (!on || display == a.awakeDisplay) {
 		return

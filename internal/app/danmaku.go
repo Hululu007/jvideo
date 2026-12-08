@@ -848,6 +848,9 @@ type dmSpriteCache struct {
 	seq       uint64
 	frameNow  time.Time
 	framePass uint32
+	// frameLayers are the layers painted in frameNow's pass: a second layer
+	// of the same frame, as 分屏's other pane, is not a repaint.
+	frameLayers []string
 }
 
 func (c *dmSpriteCache) clear() {
@@ -859,21 +862,21 @@ func (a *app) clearDanmakuCanvases() {
 	a.dmBadges = nil
 }
 
-func (a *app) beginDanmakuFrame(now time.Time) {
+func (a *app) beginDanmakuFrame(now time.Time, layer string) {
 	c := &a.dmSprites
 	switch {
-	case c.frameNow.IsZero():
+	case c.frameNow.IsZero() || !now.Equal(c.frameNow):
 		c.frameNow = now
 		c.framePass = 0
-	case now.Equal(c.frameNow):
+		c.frameLayers = c.frameLayers[:0]
+	case slices.Contains(c.frameLayers, layer):
 		// Same-frame recovery repaint (e.g. after MyGo's glyph atlas MakeRoom):
 		// canvases baked in an earlier pass of this frame lack the glyphs the
 		// full atlas left out, so they must re-bake before present.
 		c.framePass++
-	default:
-		c.frameNow = now
-		c.framePass = 0
+		c.frameLayers = c.frameLayers[:0]
 	}
+	c.frameLayers = append(c.frameLayers, layer)
 }
 
 func painterScale(p *ui.Painter) float32 {
@@ -1094,7 +1097,7 @@ func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h
 	}
 	var canvas ui.Element
 	draw := func(p *ui.Painter, r ui.Rect) {
-		a.beginDanmakuFrame(p.Now())
+		a.beginDanmakuFrame(p.Now(), key)
 		var late time.Duration
 		var pt dmPointer
 		if moving {

@@ -44,7 +44,7 @@ func (a *app) neteaseView(c *ui.Context) {
 	n := a.ensureNetease()
 	a.neteaseEnsureActiveLoaded()
 
-	_, winH := c.Size()
+	_, winH := a.roomSize(c)
 	ui.Box(c.Key("netease-root")).Fill().Background(pal.bg).Children(func() {
 		a.neteaseDock(c, n, winH)
 		a.topRight(c)
@@ -344,7 +344,7 @@ func neteaseGridCols(winW, inset float32) (cols int, cardW float32) {
 // neteaseDiscoverView renders 发现: optional daily recommend banner, recommended
 // playlists grid, and new songs list.
 func (a *app) neteaseDiscoverView(c *ui.Context, n *neteaseApp) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := neteasePageInset(winW)
 	cols, cardW := neteaseGridCols(winW, inset)
 
@@ -492,7 +492,7 @@ func (a *app) neteaseCompactSongTile(c *ui.Context, n *neteaseApp, key string, s
 
 // neteasePlaylistsView renders 歌单广场 with category pills and infinite-scroll grid.
 func (a *app) neteasePlaylistsView(c *ui.Context, n *neteaseApp) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := neteasePageInset(winW)
 	cols, cardW := neteaseGridCols(winW, inset)
 	l := n.catList(n.playlistCat)
@@ -555,7 +555,7 @@ func (a *app) neteasePlaylistsView(c *ui.Context, n *neteaseApp) {
 
 // neteaseToplistsView renders 排行榜: official charts with top-3 previews + global charts grid.
 func (a *app) neteaseToplistsView(c *ui.Context, n *neteaseApp) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := neteasePageInset(winW)
 	cols, cardW := neteaseGridCols(winW, inset)
 
@@ -638,7 +638,7 @@ func (a *app) neteaseToplistsView(c *ui.Context, n *neteaseApp) {
 
 // neteaseMineView renders 我的: login prompt when signed out, or personal playlists when signed in.
 func (a *app) neteaseMineView(c *ui.Context, n *neteaseApp) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := neteasePageInset(winW)
 	if !n.signedIn {
 		ui.Column(c.Key("netease-mine-guest")).Grow(1).Center().Gap(14).Padding(24).Children(func() {
@@ -703,7 +703,7 @@ func (a *app) neteaseMineView(c *ui.Context, n *neteaseApp) {
 
 // neteaseSearchView renders 单曲 / 歌单 search results with infinite load more.
 func (a *app) neteaseSearchView(c *ui.Context, n *neteaseApp, p *neteasePage) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := neteasePageInset(winW)
 
 	ui.Row(c.Key("netease-search-tabs")).Padding(4, inset+barGutter, 8, inset).Gap(22).AlignItems(ui.Center).Children(func() {
@@ -829,7 +829,7 @@ func (a *app) neteaseSearchView(c *ui.Context, n *neteaseApp, p *neteasePage) {
 
 // neteasePlaylistDetailView renders a playlist or daily-recommend detail header + track table.
 func (a *app) neteasePlaylistDetailView(c *ui.Context, n *neteaseApp, p *neteasePage) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := neteasePageInset(winW)
 	pl := p.playlist
 

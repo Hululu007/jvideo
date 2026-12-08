@@ -18,7 +18,7 @@ func (a *app) hgView(c *ui.Context) {
 	h := a.ensureHG()
 	a.hgEnsureActiveLoaded()
 
-	_, winH := c.Size()
+	_, winH := a.roomSize(c)
 	ui.Box(c.Key("hg-root")).Fill().Children(func() {
 		a.mainVideo.background(c, pal.bg)
 		if a.theater && a.hgPlaying() {
@@ -1260,7 +1260,7 @@ func (a *app) hgSeriesGrid(c *ui.Context, h *hgApp, key string, l *hgSeriesList,
 	if l == nil {
 		return
 	}
-	w, _ := c.Size()
+	w, _ := a.roomSize(c)
 	inner := max(320, w-contentLeft-24-barGutter-16)
 	cardW, gap, rowGap := float32(180), float32(16), float32(22)
 	if a.hgDenseGrid {

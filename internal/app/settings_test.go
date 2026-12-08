@@ -293,8 +293,11 @@ func TestKeyBindingSettings(t *testing.T) {
 	if got := a.bound(actTheater).combos; len(got) != 1 || got[0] != (keyCombo{0, ui.KeyT}) {
 		t.Fatalf("theater read as %v", got)
 	}
-	if got := a.bound(actFullscreen).combos; got[0] != (keyCombo{0, ui.KeyH}) || len(a.keyOverrides) != 1 {
+	if got := a.bound(actFullscreen).combos; got[0] != (keyCombo{0, ui.KeyH}) || a.keyOverrides["fullscreen"] != "" {
 		t.Fatalf("an invalid binding: fullscreen %v, overrides %v", got, a.keyOverrides)
+	}
+	if len(a.bound(actSplit).combos) != 0 { // T was the user's before 分屏 had it (#288)
+		t.Fatalf("分屏 took the user's T: overrides %v", a.keyOverrides)
 	}
 
 	a.openSettings(settingsKeys)

@@ -1254,7 +1254,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				}
 			} else {
 				hp.paused = false
-				hp.playMedia(a.loudness(), a.muted)
+				hp.playMedia(a.sound(modeHongguo))
 			}
 			if h.hist != nil && hp.series.ID != "" {
 				dur := hp.duration()
@@ -1342,8 +1342,7 @@ func (a *app) hgStopPlayer() {
 		a.hg.player = nil
 	}
 	a.clearDanmakuCanvases()
-	a.mainVideo.hide()
-	a.mainVideo.player = nil
+	a.dropPicture(modeHongguo)
 	if had && (a.theater || a.fullScreen()) {
 		a.setFullScreen(false)
 	}
@@ -1362,7 +1361,7 @@ func (a *app) hgTogglePlay() {
 		hp.finished = false
 		a.hgSeek(hp, 0)
 		hp.paused = false
-		hp.playMedia(a.loudness(), a.muted)
+		hp.playMedia(a.sound(modeHongguo))
 		return
 	}
 	hp.paused = !hp.paused
@@ -1371,7 +1370,7 @@ func (a *app) hgTogglePlay() {
 		a.hgCheckpoint(true)
 	} else {
 		volumeNow.Store(a.loudness())
-		hp.playMedia(a.loudness(), a.muted)
+		hp.playMedia(a.sound(modeHongguo))
 	}
 }
 
@@ -1739,7 +1738,7 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 		h.player = hp
 	}
 	if !hp.drawerInit {
-		winW, _ := c.Size()
+		winW, _ := a.roomSize(c)
 		hp.drawerOpen = winW >= hgDrawerDefaultMinW
 		hp.drawerInit = true
 	}
@@ -1752,7 +1751,7 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 		a.hgStage(c, h, hp)
 		if hp.drawerOpen {
 			if a.theater {
-				winW, _ := c.Size()
+				winW, _ := a.roomSize(c)
 				a.theaterSide(c, "hg-theater-drawer", clampedDrawerW(winW, hgDrawerWidth), func() { a.hgEpisodeDrawer(c, h, hp) })
 			} else {
 				a.hgEpisodeDrawer(c, h, hp)
@@ -1856,18 +1855,10 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 
 		if !a.clear && !a.pipOn { // 小窗 flies them meanwhile
 			a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if hp.seeking && hp.isSeeking() {
-					return nil, seekPollEvery
-				}
 				if overBar || hp.hud.overlayHovered { // the bar and the controls over the comments take the pointer
 					pt = dmPointer{}
 				}
-				at := hp.at() - time.Duration(float64(late)*a.rateOf(modeHongguo))
-				flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
-				if next > 0 {
-					next = time.Duration(float64(next) / a.rateOf(modeHongguo))
-				}
-				return flying, next
+				return a.hgFly(hp, w, h, late, pt)
 			})
 		}
 		if hp.pl.vp != nil && !hp.paused {
@@ -1913,7 +1904,7 @@ func (a *app) hgStageTopOverlay(c *ui.Context, h *hgApp, hp *hgPlayer, alpha flo
 	}
 	fav := hgIsFavorited(h, hp.series.ID)
 	epNum := hp.episodeNumber(hp.epIdx)
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	pad := onOff(a.portrait, float32(10), 16)
 	padL, padR := a.windowButtonsInset(c, pad)
 	row := ui.Row(c.Key("hg-stage-top")).Absolute().Top(0).Left(0).Right(0).Padding(onOff(a.portrait, float32(10), 14), padR, onOff(a.portrait, float32(22), 28), padL).Gap(onOff(a.portrait, float32(6), 10)).
@@ -2054,6 +2045,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 	widths := hgBarWidth
 	if portrait {
 		widths[hgBarPortrait] = 0
+		widths[hgBarSplit] = 0
 		widths[hgBarPip] = 0
 	}
 	show := fitBar(w-fit.width(), base, widths[:])
@@ -2102,11 +2094,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 
 			if show[hgBarDanmaku] && chip(c.Key("hg-danmaku"), "弹", !a.dmOff).Label(onOff(a.dmOff, "开启弹幕", "关闭弹幕")).Clicked() {
 				a.dmOff = !a.dmOff
-				if !a.dmOff && !hp.dmLoaded && !hp.dmLoading {
-					if ep, ok := hp.currentEpisode(); ok {
-						a.hgLoadDanmaku(hp, ep, at.Milliseconds(), "")
-					}
-				}
+				a.hgEnsureDanmaku(hp)
 			}
 			if show[hgBarDanmakuSet] {
 				a.danmakuSettingsButton(c, "hg-dm-set", &hp.dmSettingsOpen, func() {
@@ -2141,6 +2129,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				a.fitButton(c, "hg-fit", fit)
 				if show[hgBarPip] && iconButton(c.Key("hg-pip"), iconPip, 16, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 					a.setPip(!a.pipOn)
+				}
+				if show[hgBarSplit] {
+					a.splitButton(c)
 				}
 
 				if iconButton(c.Key("hg-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
@@ -2178,6 +2169,7 @@ type hgBarItem int
 const (
 	hgBarNav hgBarItem = iota // 上一集 and 下一集
 	hgBarEpisodes
+	hgBarSplit // 分屏 (#166), before 小窗: the only way to 固定到分屏 from the player page
 	hgBarPortrait
 	hgBarPip // 小窗 (#150), before 评论: watched over other work, the stage often narrow
 	hgBarComments
@@ -2195,7 +2187,7 @@ const (
 // hgBarWidth is how much of the bar each takes with the gap before it, as
 // laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
 // 弹幕 input as Douyin's barInput).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 49, 36, 49, 76, 49, 34, 73, 270, 36}
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 49, 36, 49, 76, 49, 34, 73, 270, 36}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.
@@ -2344,26 +2336,48 @@ func (a *app) hgSubtitleMenu(c *ui.Context, hp *hgPlayer) {
 	})
 }
 
+// hgFly is the bullet comments flying over hp's picture, w×h, for a frame
+// late as danmakuLayer gives it.
+func (a *app) hgFly(hp *hgPlayer, w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+	if hp.seeking && hp.isSeeking() {
+		return nil, seekPollEvery
+	}
+	at := hp.at() - time.Duration(float64(late)*a.rateOf(modeHongguo))
+	flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
+	if next > 0 {
+		next = time.Duration(float64(next) / a.rateOf(modeHongguo))
+	}
+	return flying, next
+}
+
+// hgEnsureDanmaku loads hp's bullet comments from where it plays, once they
+// are on and not loaded yet.
+func (a *app) hgEnsureDanmaku(hp *hgPlayer) {
+	if a.dmOff || hp.dmLoaded || hp.dmLoading {
+		return
+	}
+	if ep, ok := hp.currentEpisode(); ok {
+		a.hgLoadDanmaku(hp, ep, hp.at().Milliseconds(), "")
+	}
+}
+
+// qualityShown is the definition hp's menu marks: the one chosen, or 智能
+// where this episode has none of that name.
+func (hp *hgPlayer) qualityShown() string {
+	if hp.quality == "" || hp.quality == "智能" {
+		return "智能"
+	}
+	for _, opt := range hp.qualityOptions() {
+		if strings.EqualFold(opt, hp.quality) {
+			return opt
+		}
+	}
+	return "智能"
+}
+
 func (a *app) hgQualityMenu(c *ui.Context, hp *hgPlayer) {
-	cur := hp.quality
-	if cur == "" {
-		cur = "智能"
-	}
 	opts := hp.qualityOptions()
-	shown := cur
-	if cur != "智能" {
-		found := false
-		for _, opt := range opts {
-			if strings.EqualFold(opt, cur) {
-				shown = opt
-				found = true
-				break
-			}
-		}
-		if !found {
-			shown = "智能"
-		}
-	}
+	shown := hp.qualityShown()
 	b := chip(c.Key("hg-quality"), shown, shown != "智能")
 	b.Label("清晰度：" + shown)
 	if b.Clicked() {
@@ -2472,7 +2486,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	}
 	fav = hgIsFavorited(h, hp.series.ID)
 
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	drawerW := float32(hgDrawerWidth)
 	if a.theater {
 		drawerW = clampedDrawerW(winW, hgDrawerWidth)

@@ -363,6 +363,15 @@ func TestBossKeyConfigRecordingAndToggle(t *testing.T) {
 	}
 }
 
+func TestSplitDefaultKeyYieldsToCustomBinding(t *testing.T) {
+	if d := resolveKeys(nil); d[actSplit].name != "T" {
+		t.Fatalf("default actSplit = %q, want T", d[actSplit].name)
+	}
+	if b := resolveKeys(map[string]string{"like": "T"}); b[actLike].name != "T" || len(b[actSplit].combos) != 0 {
+		t.Fatalf("T bound to 点赞 before 分屏 had it: 点赞 %q 分屏 %q", b[actLike].name, b[actSplit].name)
+	}
+}
+
 func TestBossKeyAcceleratorsForAllKeyNames(t *testing.T) {
 	for _, kn := range keyNames {
 		k := keyCombo{ui.Ctrl | ui.Alt, kn.key}
