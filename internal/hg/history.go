@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"sort"
@@ -14,28 +15,36 @@ import (
 const maxNonFavoriteHistory = 200
 
 type WatchEntry struct {
-	SeriesID     string                   `json:"series_id"`
-	Title        string                   `json:"title"`
-	CoverURL     string                   `json:"cover_url,omitempty"`
-	EpisodeCount int                      `json:"episode_count,omitempty"`
-	EpisodeID    string                   `json:"episode_id,omitempty"`
-	EpisodeIndex int                      `json:"episode_index,omitempty"`
-	Duration     time.Duration            `json:"duration,omitempty"`
-	Position     time.Duration            `json:"position,omitempty"`
-	UpdatedAt    time.Time                `json:"updated_at,omitempty"`
-	Favorited    bool                     `json:"favorited,omitempty"`
-	Positions    map[string]time.Duration `json:"positions,omitempty"`
+	SeriesID     string        `json:"series_id"`
+	Title        string        `json:"title"`
+	CoverURL     string        `json:"cover_url,omitempty"`
+	EpisodeCount int           `json:"episode_count,omitempty"`
+	EpisodeID    string        `json:"episode_id,omitempty"`
+	EpisodeIndex int           `json:"episode_index,omitempty"`
+	Duration     time.Duration `json:"duration,omitempty"`
+	Position     time.Duration `json:"position,omitempty"`
+	UpdatedAt    time.Time     `json:"updated_at,omitempty"`
+	Favorited    bool          `json:"favorited,omitempty"`
+	// Finished is set when EpisodeID, the series' last episode, played to
+	// its end; recording another episode clears it.
+	Finished  bool                     `json:"finished,omitempty"`
+	Positions map[string]time.Duration `json:"positions,omitempty"`
 }
 
 type historyFile struct {
-	Entries []WatchEntry `json:"entries"`
+	Entries []WatchEntry         `json:"entries"`
+	Hidden  map[string]time.Time `json:"hidden,omitempty"`
 }
 
 type HistoryStore struct {
-	mu       sync.RWMutex
-	saveMu   sync.Mutex
-	path     string
-	entries  map[string]WatchEntry
+	mu      sync.RWMutex
+	saveMu  sync.Mutex
+	path    string
+	entries map[string]WatchEntry
+	// hidden is when RemoveHistory took each series out of history, so the
+	// account's record of it from before stays out too (#348). Recording
+	// the series again lifts it.
+	hidden   map[string]time.Time
 	now      func() time.Time
 	dirty    bool
 	saving   bool
@@ -47,6 +56,7 @@ func NewHistoryStore(path string) (*HistoryStore, error) {
 	s := &HistoryStore{
 		path:    path,
 		entries: map[string]WatchEntry{},
+		hidden:  map[string]time.Time{},
 		now:     time.Now,
 		writeFn: atomicWriteFile,
 	}
@@ -72,6 +82,9 @@ func NewHistoryStore(path string) (*HistoryStore, error) {
 			e.Positions = map[string]time.Duration{}
 		}
 		s.entries[e.SeriesID] = e
+	}
+	for id, at := range payload.Hidden {
+		s.hidden[id] = at
 	}
 	return s, nil
 }
@@ -109,10 +122,14 @@ func (s *HistoryStore) recordProgressMemory(series Series, ep Episode, pos time.
 	} else if entry.EpisodeID != ep.ID {
 		entry.Duration = 0
 	}
+	if entry.EpisodeID != ep.ID {
+		entry.Finished = false
+	}
 	entry.EpisodeID = ep.ID
 	entry.EpisodeIndex = ep.Index
 	entry.Position = pos
 	entry.UpdatedAt = s.now()
+	delete(s.hidden, series.ID)
 	if entry.Positions == nil {
 		entry.Positions = map[string]time.Duration{}
 	}
@@ -130,7 +147,7 @@ func (s *HistoryStore) recordProgressMemory(series Series, ep Episode, pos time.
 }
 
 func (s *HistoryStore) ClearEpisodePosition(seriesID, episodeID string) error {
-	if !s.clearEpisodePositionMemory(seriesID, episodeID, false) {
+	if !s.clearEpisodePositionMemory(seriesID, episodeID, false, false) {
 		return nil
 	}
 	return s.flushOnce()
@@ -139,10 +156,16 @@ func (s *HistoryStore) ClearEpisodePosition(seriesID, episodeID string) error {
 // ClearEpisodePositionAsync clears an episode's saved resume position in memory
 // immediately and schedules a coalesced background flush to disk.
 func (s *HistoryStore) ClearEpisodePositionAsync(seriesID, episodeID string) {
-	s.clearEpisodePositionMemory(seriesID, episodeID, true)
+	s.clearEpisodePositionMemory(seriesID, episodeID, false, true)
 }
 
-func (s *HistoryStore) clearEpisodePositionMemory(seriesID, episodeID string, async bool) bool {
+// FinishSeriesAsync is ClearEpisodePositionAsync for the series' last
+// episode played to its end: the entry is marked Finished as well.
+func (s *HistoryStore) FinishSeriesAsync(seriesID, episodeID string) {
+	s.clearEpisodePositionMemory(seriesID, episodeID, true, true)
+}
+
+func (s *HistoryStore) clearEpisodePositionMemory(seriesID, episodeID string, finish, async bool) bool {
 	if seriesID == "" || episodeID == "" {
 		return false
 	}
@@ -161,6 +184,10 @@ func (s *HistoryStore) clearEpisodePositionMemory(seriesID, episodeID string, as
 	}
 	if entry.EpisodeID == episodeID && entry.Position != 0 {
 		entry.Position = 0
+		changed = true
+	}
+	if finish && entry.EpisodeID == episodeID && !entry.Finished {
+		entry.Finished = true
 		changed = true
 	}
 	if !changed {
@@ -250,22 +277,31 @@ func (s *HistoryStore) Recent() []WatchEntry {
 	return out
 }
 
+// HiddenAt is when RemoveHistory took seriesID out of history, if it did
+// and the series was not recorded since.
+func (s *HistoryStore) HiddenAt(seriesID string) (time.Time, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	at, ok := s.hidden[seriesID]
+	return at, ok
+}
+
+// RemoveHistory takes seriesID out of history: its progress here goes, a
+// favorite staying favorited, and HiddenAt keeps the account's record of
+// it out of 最近观看 until the series is recorded again.
 func (s *HistoryStore) RemoveHistory(seriesID string) error {
 	if seriesID == "" {
 		return nil
 	}
 
 	s.mu.Lock()
-	entry, ok := s.entries[seriesID]
-	if !ok {
-		s.mu.Unlock()
-		return nil
-	}
-	if entry.Favorited {
+	s.hidden[seriesID] = s.now()
+	if entry := s.entries[seriesID]; entry.Favorited {
 		entry.EpisodeID = ""
 		entry.EpisodeIndex = 0
 		entry.Duration = 0
 		entry.Position = 0
+		entry.Finished = false
 		entry.Positions = map[string]time.Duration{}
 		s.entries[seriesID] = entry
 	} else {
@@ -344,12 +380,13 @@ func (s *HistoryStore) flushOnce() error {
 	for _, entry := range s.entries {
 		entries = append(entries, cloneWatchEntry(entry))
 	}
+	hidden := maps.Clone(s.hidden)
 	s.dirty = false
 	writeFn := s.writeFn
 	s.mu.Unlock()
 
 	sortEntriesNewestFirst(entries)
-	data, err := json.Marshal(historyFile{Entries: entries})
+	data, err := json.Marshal(historyFile{Entries: entries, Hidden: hidden})
 	if err != nil {
 		return err
 	}

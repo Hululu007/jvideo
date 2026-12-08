@@ -236,6 +236,8 @@ type hgApp struct {
 	// Track (favorites, watch history & reservations)
 	trackTab    int  // 0 = 我的追剧, 1 = 最近观看, 2 = 我的预约
 	trackPicked bool // the user tapped a tab; until then an empty 我的追剧 yields to 最近观看
+	trackFilter int  // the pill of hgWatchPills picked over 我的追剧 and 最近观看
+	resFilter   int  // the pill of hgResPills picked over 我的预约
 	trackList   ui.ListState
 	trackRev    uint64
 	resRev      uint64
@@ -270,6 +272,9 @@ type hgApp struct {
 
 	// Signed-in Hongguo account and its cloud data (hg_sync.go).
 	auth hgAuth
+
+	// Test hook for hg_download.go; nil means media.ExposeProxy.
+	exposeStream func(context.Context, string, media.StreamOptions, bool) (string, func(), error)
 }
 
 func newHGApp(cfg hg.Config) *hgApp {
@@ -1437,6 +1442,9 @@ func mergeHGSeries(base, detail hg.Series) hg.Series {
 	if detail.EpisodeCount > 0 {
 		out.EpisodeCount = detail.EpisodeCount
 	}
+	if detail.FollowCount > 0 {
+		out.FollowCount = detail.FollowCount
+	}
 	if out.IsUpcoming() {
 		out.Finished = false
 	} else if detail.Finished {
@@ -1509,7 +1517,10 @@ func (a *app) hgSetFavorite(series hg.Series, on bool) {
 	a.hgSyncFavorite(series, on)
 }
 
-func (a *app) hgRemoveHistory(seriesID string) {
+// hgRemoveHistory takes a series out of 最近观看 on this device. A record
+// the account keeps stays there, but out of this list until the series is
+// played again (#348).
+func (a *app) hgRemoveHistory(seriesID string, inCloud bool) {
 	h := a.ensureHG()
 	if h.hist == nil || seriesID == "" {
 		return
@@ -1519,7 +1530,7 @@ func (a *app) hgRemoveHistory(seriesID string) {
 		a.toast = "删除观看记录失败：" + err.Error()
 		return
 	}
-	a.toast = "已删除观看记录"
+	a.toast = onOff(inCloud, "已从本机的最近观看移除，红果账号里的记录不变", "已删除观看记录")
 }
 
 func (a *app) hgOpenPerson(userID, name, avatarURL string) {

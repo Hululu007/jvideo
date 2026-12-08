@@ -27,9 +27,10 @@ import (
 const platformDouyin = "抖音"
 
 type dyDownloadJob struct {
-	Platform  string `json:"Platform"`
-	ID        string `json:"ID"`
-	Author    string `json:"Author"`
+	Platform  string `json:"Platform"` // platformDouyin or platformHongguo
+	ID        string `json:"ID"`       // the post's, or the 红果 episode's
+	Series    string `json:"Series,omitempty"`
+	Author    string `json:"Author"` // the author, or the 红果 series' title
 	Title     string `json:"Title"`
 	Album     bool   `json:"Album"`
 	Dst       string `json:"Dst"` // the file, or a 图文 post's folder
@@ -43,6 +44,9 @@ type dyDownloadJob struct {
 	status string
 	batch  bool // 下载全部's, saved one after another
 	queued bool // a batch's, waiting its turn
+
+	quality string // a 红果 episode's definition, "" for 智能
+	toasts  bool   // a 红果 episode saved alone, whose toasts tell how it goes
 }
 
 type dyDownloads struct {
@@ -96,7 +100,7 @@ func (a *app) loadDyDownloads() {
 		if j.Platform == "" {
 			j.Platform = platformDouyin
 		}
-		if j.Platform == platformDouyin {
+		if j.Platform == platformDouyin || j.Platform == platformHongguo {
 			d.jobs = append(d.jobs, j)
 		}
 	}
@@ -381,7 +385,14 @@ func saveAlbumPhotos(
 // runDownload starts j: the post is fetched again if its in-memory copy is
 // gone (e.g. after a restart), then its video or pictures are saved.
 func (a *app) runDownload(j *dyDownloadJob) {
-	if j == nil || j.cancel != nil {
+	if j == nil {
+		return
+	}
+	if j.Platform == platformHongguo {
+		a.hgRunDownload(j)
+		return
+	}
+	if j.cancel != nil {
 		return
 	}
 	client, clientErr := a.dyDownloadClient()
@@ -577,7 +588,11 @@ func (a *app) retryDownloadJob(job *dyDownloadJob, slot *slot) {
 	if job == nil {
 		return
 	}
-	if job.cancel != nil || job.queued || a.hasActiveDownload(job.ID) {
+	if job.cancel != nil || job.queued {
+		a.toast = "已在下载列表中"
+		return
+	}
+	if existing := a.dl.find(cmp.Or(job.Platform, platformDouyin), job.ID); existing != nil && (existing.cancel != nil || existing.queued) {
 		a.toast = "已在下载列表中"
 		return
 	}

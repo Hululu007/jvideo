@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -97,10 +98,13 @@ func (a *app) hgDock(c *ui.Context, h *hgApp, winH float32) {
 		{key: "track", icon: iconDrama, label: "追剧", root: hgRootTrack},
 	}
 
-	dock, look := a.dockFrame(c, "hg-dock", winH, len(items)+1, 1) // 历史 and its divider
+	dock, look := a.dockFrame(c, "hg-dock", winH, len(items)+2, 1) // 历史, 下载列表 and their divider
 	dock.Children(func() {
 		if dockRow(c, "hg-dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, look, "") {
 			a.openHubHistory()
+		}
+		if dockActionRow(c, "hg-dock:downloads", iconDownload, "下载列表", "下载列表", a.dl.open, pal.strong, look, a.activeDownloadCount(), "") { // #315
+			a.dl.open = !a.dl.open
 		}
 		ui.Box(c.Key("hg-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
@@ -683,24 +687,36 @@ type hgTrackVersion struct {
 	signedIn     bool
 }
 
+// hgTrackCache holds 追剧's merged lists, each split under its pills.
 type hgTrackCache struct {
 	initialized         bool
 	watch, reservations hgTrackVersion
-	favs, recent        []hgTrackEntry
-	resv                []hgReservation
+	favs, recent        [3][]hgTrackEntry
+	resv                [3][]hgReservation
 	unread              int
+}
+
+// hgSplitPills draws 全部 / A / B pills, names, each with its count of split;
+// it returns the pill now picked, picked or the one just clicked.
+func hgSplitPills[T any](a *app, c *ui.Context, key string, names [3]string, split [3][]T, picked int) int {
+	for i, name := range names {
+		if a.hgPill(c, fmt.Sprintf("%s:%d", key, i), fmt.Sprintf("%s (%d)", name, len(split[i])), i == picked) {
+			picked = i
+		}
+	}
+	return picked
 }
 
 func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 	cache, auth := &h.trackCache, &h.auth
 	watch := hgTrackVersion{h.trackRev, auth.trackRev, auth.gen, auth.signedIn}
 	if !cache.initialized || cache.watch != watch {
-		cache.favs, cache.recent = hgMergedFavorites(h), hgMergedHistory(h)
+		cache.favs, cache.recent = hgSplitWatched(hgMergedFavorites(h)), hgSplitWatched(hgMergedHistory(h))
 		cache.watch = watch
 	}
 	reservations := hgTrackVersion{h.resRev, auth.resRev, auth.gen, auth.signedIn}
 	if !cache.initialized || cache.reservations != reservations {
-		cache.resv = hgMergedReservations(h)
+		cache.resv = hgSplit(hgMergedReservations(h), func(r hgReservation) bool { return r.Online })
 		cache.unread = 0
 		if h.res != nil {
 			cache.unread = h.res.UnreadOnlineCount()
@@ -708,14 +724,14 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		cache.reservations = reservations
 	}
 	cache.initialized = true
-	favs, recent, resv := cache.favs, cache.recent, cache.resv
+	favs, recent := cache.favs[0], cache.recent[0]
 	label := func(name string, n int) string {
 		if n > 0 {
 			return fmt.Sprintf("%s (%d)", name, n)
 		}
 		return name
 	}
-	resLabel := label("我的预约", len(resv))
+	resLabel := label("我的预约", len(cache.resv[0]))
 	if cache.unread > 0 {
 		resLabel = fmt.Sprintf("我的预约 · %d 部上线", cache.unread)
 	}
@@ -758,20 +774,32 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		})
 	})
 	if tab == 2 {
-		a.hgReservationsView(c, h, resv)
+		a.hgReservationsView(c, h, cache.resv)
 		return
 	}
 
-	entries := favs
+	split := cache.favs
 	emptyText := "还没有追剧收藏，在剧集详情页点击「追剧」即可加入"
 	if tab == 1 {
-		entries = recent
+		split = cache.recent
 		emptyText = "暂无观看历史"
 	}
+	if len(split[0]) > 0 {
+		ui.Row(c.Key("hg-track-filter")).Height(36).Padding(2, 24+barGutter, 2, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+			if f := hgSplitPills(a, c, "hg-track-filter", hgWatchPills, split, h.trackFilter); f != h.trackFilter {
+				h.trackFilter = f
+				h.trackList = ui.ListState{}
+			}
+		})
+		emptyText = onOff(h.trackFilter == 1, "没有未看完的剧集", "还没有看完的剧集")
+	} else if au.signedIn && (au.favLoading || au.histLoading) {
+		emptyText = "正在同步红果账号…"
+	}
+	entries := split[h.trackFilter]
 	if len(entries) == 0 {
 		ui.Column(c.Key("hg-track-empty")).Grow(1).Center().Padding(24).Gap(8).Children(func() {
 			ui.Icon(c, iconDrama).Size(36, 36).TextColor(pal.faint)
-			ui.Text(c, onOff(au.signedIn && (au.favLoading || au.histLoading), "正在同步红果账号…", emptyText)).FontSize(13.5).TextColor(pal.muted)
+			ui.Text(c, emptyText).FontSize(13.5).TextColor(pal.muted)
 		})
 		return
 	}
@@ -782,13 +810,15 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		}
 		return row
 	}
-	ui.List(c.Key(fmt.Sprintf("hg-track-list:%d", tab)), &h.trackList, len(entries), func(row int) {
+	ui.List(c.Key(fmt.Sprintf("hg-track-list:%d:%d", tab, h.trackFilter)), &h.trackList, len(entries), func(row int) {
 		e := entries[row]
 		s := e.series()
 		onlyHere := au.signedIn && e.InLocal && !e.InCloud
 		meta := func() {
 			pill := onOff(tab == 0, "已追剧", "看过")
-			if e.EpisodeIndex > 0 {
+			if hgSeriesDone(e.WatchEntry) {
+				pill = "已看完"
+			} else if e.EpisodeIndex > 0 {
 				pill = fmt.Sprintf("看到第 %d 集", e.EpisodeIndex)
 				if e.Position > 0 {
 					pill += " · " + clock(e.Position)
@@ -818,9 +848,9 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 				if ui.Button(c.Key("track-unfav:"+s.ID), "取消追剧").Clicked() {
 					a.hgSetFavorite(s, false)
 				}
-			case !e.InCloud:
+			default:
 				if ui.Button(c.Key("track-del:"+s.ID), "删除记录").Clicked() {
-					a.hgRemoveHistory(s.ID)
+					a.hgRemoveHistory(s.ID, e.InCloud)
 				}
 			}
 		}
@@ -881,6 +911,55 @@ func (a *app) hgSearchView(c *ui.Context, h *hgApp, p *hgPage) {
 	a.hgSeriesGrid(c, h, "search:"+s.query+":"+string(s.filter), s.active(), "没有找到相关短剧或漫剧", load, load)
 }
 
+// hgSeriesTags is s's category, then its tags, each once.
+func hgSeriesTags(s hg.Series) []string {
+	var out []string
+	for _, tag := range append([]string{s.Category}, s.Tags...) {
+		if tag = strings.TrimSpace(tag); tag != "" && !slices.Contains(out, tag) {
+			out = append(out, tag)
+		}
+	}
+	return out
+}
+
+// hgSoftTag is a tag of the series' detail: a grey pill.
+func hgSoftTag(c *ui.Context, tag string) {
+	ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(pal.hover).Children(func() {
+		ui.Text(c, tag).FontSize(11.5).TextColor(pal.muted).SingleLine()
+	})
+}
+
+// hgInfoDrawerBody is the player drawer's 简介 (#356), the 基本信息 of
+// Hongguo's detail page: score, 追剧 count and episodes, then the synopsis
+// in full, wrapping and scrolling, the tags and the cast.
+func hgInfoDrawerBody(c *ui.Context, s hg.Series) {
+	ui.Scroll(c.Key("hg-drawer-info")).Grow(1).Padding(14, 14, 16, 14).Gap(14).Children(func() {
+		ui.Row(c).Gap(8).Children(func() {
+			stat := func(value, label string) {
+				ui.Column(c).Grow(1).Basis(0).MinWidth(0).Padding(10, 6).Gap(3).Radius(10).AlignItems(ui.Center).Background(pal.well).Children(func() {
+					ui.Text(c, value).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+					ui.Text(c, label).FontSize(11.5).TextColor(pal.muted).SingleLine()
+				})
+			}
+			stat(hgFirstNonEmpty(s.Score, "暂无"), "评分")
+			stat(onOff(s.FollowCount > 0, biliCount(s.FollowCount), "—"), "追剧")
+			stat(hgFirstNonEmpty(s.DisplayStatus(), "—"), "集数")
+		})
+		ui.Text(c, "基本信息").FontSize(14).FontWeight(700).TextColor(pal.strong)
+		ui.Text(c, hgFirstNonEmpty(strings.TrimSpace(s.Abstract), "暂无简介")).FontSize(13).LineHeight(cmLineHeight).TextColor(onOff(s.Abstract != "", pal.text, pal.faint))
+		if tags := hgSeriesTags(s); len(tags) > 0 {
+			ui.Row(c).Wrap().Gap(6).Children(func() {
+				for _, tag := range tags {
+					hgSoftTag(c, tag)
+				}
+			})
+		}
+		if len(s.Actors) > 0 {
+			ui.Text(c, "主演："+strings.Join(s.Actors, "、")).FontSize(12.5).TextColor(pal.muted)
+		}
+	})
+}
+
 func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 	s := p.series
 	var (
@@ -935,20 +1014,8 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 							ui.Text(c, status).FontSize(12).FontWeight(onOff(s.IsUpcoming(), 600, 500)).TextColor(tc).SingleLine()
 						})
 					}
-					seenTag := map[string]bool{}
-					addTag := func(tag string) {
-						tag = strings.TrimSpace(tag)
-						if tag == "" || seenTag[tag] {
-							return
-						}
-						seenTag[tag] = true
-						ui.Row(c).Height(24).PaddingX(9).Radius(12).AlignItems(ui.Center).Background(pal.hover).Children(func() {
-							ui.Text(c, tag).FontSize(11.5).TextColor(pal.muted).SingleLine()
-						})
-					}
-					addTag(s.Category)
-					for _, tag := range s.Tags {
-						addTag(tag)
+					for _, tag := range hgSeriesTags(s) {
+						hgSoftTag(c, tag)
 					}
 				})
 
@@ -1042,6 +1109,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 					if favBtn.Clicked() {
 						a.hgToggleFavorite(p.series)
 					}
+					hgFollowCount(c, p.series.FollowCount, 13.5, pal.muted)
 				})
 			})
 		})
@@ -1194,7 +1262,11 @@ func (a *app) hgSeriesGrid(c *ui.Context, h *hgApp, key string, l *hgSeriesList,
 	}
 	w, _ := c.Size()
 	inner := max(320, w-contentLeft-24-barGutter-16)
-	cols := max(3, int((inner+16)/(180+16)))
+	cardW, gap, rowGap := float32(180), float32(16), float32(22)
+	if a.hgDenseGrid {
+		cardW, gap, rowGap = 120, 10, 14
+	}
+	cols := max(3, int((inner+gap)/(cardW+gap)))
 	nCardRows := 0
 	if len(l.items) > 0 {
 		nCardRows = (len(l.items) + cols - 1) / cols
@@ -1233,7 +1305,7 @@ func (a *app) hgSeriesGrid(c *ui.Context, h *hgApp, key string, l *hgSeriesList,
 			return
 		}
 		start := row * cols
-		ui.Row(c).Padding(0, barGutter+16, 22, 24).Gap(16).AlignItems(ui.Start).Children(func() {
+		ui.Row(c).Padding(0, barGutter+16, rowGap, 24).Gap(gap).AlignItems(ui.Start).Children(func() {
 			for j := range cols {
 				idx := start + j
 				if idx < len(l.items) {
@@ -1246,8 +1318,23 @@ func (a *app) hgSeriesGrid(c *ui.Context, h *hgApp, key string, l *hgSeriesList,
 	}).Grow(1).Padding(4, 0, 0, 0)
 }
 
+// showsGrid tells whether the page on screen is a hgSeriesGrid, which the
+// 紧凑排列 button beside the theme one shrinks.
+func (h *hgApp) showsGrid() bool {
+	if p := h.top(); p != nil {
+		return p.kind == hgPageSearch || p.kind == hgPagePerson
+	}
+	switch h.root {
+	case hgRootDiscover, hgRootFilter, hgRootNew:
+		return true
+	}
+	return false
+}
+
 func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
-	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(7).FocusRing(false).Label(s.Title)
+	dense := a.hgDenseGrid
+	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(onOff(dense, float32(5), 7)).FocusRing(false).Label(s.Title)
+	played := false
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(3.0/4.0).Radius(10).Clip().Background(pal.well).
 			Border(1, onOff(b.Hovered(), pal.cardHoverBd, pal.cardBorder))
@@ -1257,6 +1344,25 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 			}
 			if b.Hovered() {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.06))
+				// Straight into the player, past 详情 (#199): from the first
+				// episode, or where the history left off, as 继续观看 does.
+				if !s.IsUpcoming() {
+					label := "播放第 1 集"
+					if e, ok := hgMergedProgress(h, s.ID); ok && e.EpisodeIndex > 0 {
+						label = fmt.Sprintf("继续第 %d 集", e.EpisodeIndex)
+					}
+					play := ui.ButtonBase(c.Key("hg-quick-play")).Absolute().Top(8).Left(8).Row().Height(26).PaddingX(9).Gap(4).Radius(13).
+						AlignItems(ui.Center).FocusRing(false).Label(label)
+					play.Background(onOff(play.Hovered(), pal.accent, ui.RGBA(0, 0, 0, 0.62)))
+					play.Children(func() {
+						ui.Icon(c, iconPlay).Size(11, 11).TextColor(white)
+						ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
+					})
+					if play.Clicked() {
+						played = true
+						a.hgOpenPlayer(s, nil, 0)
+					}
+				}
 			}
 			badge := s.DisplayStatus()
 			if s.IsUpcoming() && a.hgReserved(s.ID) {
@@ -1276,16 +1382,16 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 				})
 			}
 		})
-		title := ui.Text(c, s.Title).FontSize(13.5).FontWeight(600).TextColor(pal.text).MaxLines(2)
+		title := ui.Text(c, s.Title).FontSize(onOff(dense, float32(12.5), 13.5)).FontWeight(600).TextColor(pal.text).MaxLines(onOff(dense, 1, 2))
 		if b.Hovered() {
 			title.TextColor(pal.strong)
 		}
 		sub := hgSeriesSubtitle(s)
-		if sub != "" {
+		if sub != "" && !dense {
 			ui.Text(c, sub).FontSize(11.5).TextColor(pal.faint).SingleLine()
 		}
 	})
-	if b.Clicked() {
+	if b.Clicked() && !played {
 		a.hgOpenDetail(s)
 	}
 	return b
