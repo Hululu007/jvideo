@@ -635,6 +635,7 @@ func (a *app) dock(c *ui.Context, h float32) {
 		icon  *ui.SVG
 		label string
 		page  *page
+		div   bool
 	}
 	var items []dockItem
 	if a.feed != nil {
@@ -655,10 +656,21 @@ func (a *app) dock(c *ui.Context, h float32) {
 	if a.drama != nil {
 		items = append(items, dockItem{key: "drama", icon: iconDrama, label: "短剧", page: a.drama})
 	}
+	if a.lv.page != nil { // the videos of folders here (#273)
+		items = append(items, dockItem{key: "div2", div: true}, dockItem{key: "local", icon: iconFolder, label: "本地", page: a.lv.page})
+	}
 
 	root := a.pages[0]
-	// 历史 + 下载列表 + content roots + 私信 & 通知, with 2 dividers.
-	dock, look := a.dockFrame(c, "dock", h, len(items)+4, 2)
+	// 历史 + 下载列表 + content roots + 私信 & 通知, with 2+ dividers.
+	rows, divs := 4, 2
+	for _, it := range items {
+		if it.div {
+			divs++
+		} else {
+			rows++
+		}
+	}
+	dock, look := a.dockFrame(c, "dock", h, rows, divs)
 	dock.Children(func() {
 		if dockRow(c, "dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, look, "") {
 			a.openHubHistory()
@@ -668,6 +680,10 @@ func (a *app) dock(c *ui.Context, h float32) {
 		}
 		ui.Box(c.Key("div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
+			if it.div {
+				ui.Box(c.Key("dock:" + it.key)).Height(1).Margin(2, 10).Background(pal.hairline)
+				continue
+			}
 			if dockRow(c, "dock:"+it.key, it.icon, it.label, it.page == root, pal.strong, look, "") && it.page != nil {
 				a.root(it.page)
 			}

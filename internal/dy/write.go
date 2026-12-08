@@ -857,13 +857,28 @@ if (!icon) return { reply: "视频页没载入分享按钮" };
 document.querySelectorAll("video").forEach(v => { v.muted = true; v.pause(); });
 const hover = (e) => { for (const t of ["pointerover", "pointerenter", "mouseover", "mouseenter", "mousemove"]) e.dispatchEvent(new MouseEvent(t, { bubbles: t !== "mouseenter" && t !== "pointerenter", cancelable: true, view: window })); };
 hover(icon);
-let btn = "", stuck = 0, seen = false;
-for (let i = 0; i < 200 && !(btn instanceof Element); i++) {
-  if (i > 0) await sleep(100);
+// Douyin's panel comes 0.35–0.5 s after the hover, often only after a second
+// one; a row past the first screen after a scroll. Hovering again every
+// 200 ms, scrolling every 150 ms and looking every 50 ms found the 1st and
+// the 13th of 13 in 334–445 ms, where every 500 ms took 420–537 ms (#282,
+// 2026-12-07, logged in, a tab one sees).
+let btn = "", seen = false, clicked = false, hovered = 0, scrolled = 0, stuckAt = 0;
+const t0 = performance.now();
+for (let i = 0; i < 400 && !(btn instanceof Element); i++) {
+  if (i > 0) await sleep(50);
   btn = rowButton();
   seen = seen || btn !== "no panel";
-  if (btn === "no panel" && i % 5 == 4) i == 19 ? icon.click() : hover(icon); // open it, or again where it closed
-  if (btn === "not listed" && i % 5 == 4 && !scrollOn() && ++stuck > 3) break; // the list's end, once no more rows come
+  const now = performance.now() - t0;
+  if (btn === "no panel" && now - hovered >= 200) { // open it, or again where it closed; clicked once at 2 s, as a press would
+    if (now >= 2000 && !clicked) { clicked = true; icon.click(); } else hover(icon);
+    hovered = now;
+  }
+  if (btn === "not listed" && now - scrolled >= 150) {
+    scrolled = now;
+    if (scrollOn()) stuckAt = 0;
+    else if (!stuckAt) stuckAt = now;
+    else if (now - stuckAt > 2000) break; // the list's end, once no more rows come
+  }
 }
 if (!(btn instanceof Element)) return { reply: !seen ? "分享面板没打开" : "抖音的分享面板里没有「" + name + "」" };
 btn.click();

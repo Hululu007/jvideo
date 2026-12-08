@@ -111,7 +111,7 @@ func (a *app) view(c *ui.Context) {
 	case modeNetease:
 		a.mainVideo.off = true
 	default:
-		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.modalOpen() || a.closePromptOpen || a.dl.open || a.dlConfirm != nil || a.loginOpen && a.login.verify && a.web.v != nil
+		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.modalOpen() || a.closePromptOpen || a.dl.open || a.dlConfirm != nil || a.lv.modalOpen() || a.loginOpen && a.login.verify && a.web.v != nil
 	}
 	a.syncClip() // as the slideshow moved on, or the mode changed
 	a.syncAwake()
@@ -141,8 +141,8 @@ func (a *app) view(c *ui.Context) {
 			(a.bili.live != nil && c.Focused(a.bili.live.chatBox)))
 	neteaseSearchFocused := a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
-	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open || ((a.loginOpen || a.dlConfirm != nil || a.dl.open) && a.isShortVideo())
-	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput
+	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open || ((a.loginOpen || a.dlConfirm != nil || a.dl.open || a.lv.modalOpen()) && a.isShortVideo())
+	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.lv.catBox)
 	if a.isShortVideo() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.step(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.step(-1) })
@@ -234,6 +234,8 @@ func (a *app) view(c *ui.Context) {
 						switch {
 						case p == a.picks:
 							a.tabsRow(c)
+						case p == a.lv.page:
+							a.localHeader(c)
 						case p == a.follow:
 							a.followsRow(c)
 						case a.isMine(p):
@@ -245,9 +247,12 @@ func (a *app) view(c *ui.Context) {
 						}
 					}
 					ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
-						if p.plays() {
+						switch {
+						case p.plays():
 							a.stage(c, p)
-						} else {
+						case p == a.lv.page:
+							a.localGrid(c, p)
+						default:
 							a.grid(c, p)
 						}
 						switch {
@@ -290,6 +295,7 @@ func (a *app) view(c *ui.Context) {
 		a.relationsDialog(c)
 		a.downloadConfirmDialog(c)
 		a.downloadsDialog(c)
+		a.localDialogs(c)
 		if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
 			a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
 		}
@@ -657,7 +663,8 @@ func (a *app) profileHeader(c *ui.Context, u dy.User, isSelf bool) {
 			}
 			if u.Signature != "" {
 				// On one line: a signature's blank lines would leave the second empty but for its ellipsis.
-				ui.Text(c, strings.Join(strings.Fields(u.Signature), " ")).FontSize(12.5).TextColor(pal.faint).MaxLines(2)
+				sig := strings.Join(strings.Fields(u.Signature), " ")
+				a.descText(c, a.cur(), nil, sig, 12.5, pal.faint, pal.strong, nil)
 			}
 		})
 	})
@@ -758,6 +765,12 @@ func (a *app) topBar(c *ui.Context, p *page) {
 				ui.Text(c, "我的").FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 			} else if a.pages[0] != p || p.grid && p.playing {
 				ui.Text(c, p.title).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
+				if p.query != "" && !(p.grid && p.playing) { // 综合 as Douyin's search opens, or 视频 only (#358)
+					tab := onOff(a.searchVideos, "视频", "综合")
+					if ui.Select(c.Key("search-tab"), &tab, []string{"综合", "视频"}).Width(112).Label("搜索分类").Changed() {
+						a.setSearchVideos(p, tab == "视频")
+					}
+				}
 			} else { // a root, which the dock names: the brand switcher
 				a.brandSwitcher(c)
 				// What the dock's 推荐 does pressed again, in sight (#147).
@@ -896,6 +909,9 @@ func (a *app) grid(c *ui.Context, p *page) {
 		nCardRows = (len(p.list) + cols - 1) / cols
 	}
 	totalRows := nCardRows + 1 // trailing status/footer row
+	if p == a.picks {
+		a.settlePickPreview(c)
+	}
 	p.gridList.KeepOffset = true
 	p.gridList.Key = func(row int) any {
 		if row == nCardRows {
@@ -938,7 +954,7 @@ func (a *app) grid(c *ui.Context, p *page) {
 						ui.Row(c.Key(fmt.Sprint("side", r))).Gap(16).AlignItems(ui.Start).Children(func() {
 							for j := range side {
 								if idx := 1 + r*side + j; idx < len(p.list) {
-									a.card(c.Key(fmt.Sprint(idx)), p, idx, p.list[idx]).Grow(1).Basis(0).MinWidth(0)
+									a.card(c.Key(fmt.Sprint(idx)), p, idx, p.list[idx], viewport).Grow(1).Basis(0).MinWidth(0)
 								} else {
 									ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 								}
@@ -957,7 +973,7 @@ func (a *app) grid(c *ui.Context, p *page) {
 			for j := range cols {
 				idx := start + j
 				if idx < len(p.list) {
-					a.card(c.Key(fmt.Sprint(idx)), p, idx, p.list[idx]).Grow(1).Basis(0).MinWidth(0)
+					a.card(c.Key(fmt.Sprint(idx)), p, idx, p.list[idx], viewport).Grow(1).Basis(0).MinWidth(0)
 				} else {
 					ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 				}
@@ -983,16 +999,51 @@ func bigSpan(cols int, colW, h float32) int {
 // spanWidth is n columns colW wide and the gaps between them.
 func spanWidth(n int, colW float32) float32 { return float32(n)*colW + 16*float32(n-1) }
 
+// cardByline makes the author a separate hit target inside the video card.
+func (a *app) cardByline(c *ui.Context, p *page, v dy.Video, size float32, weight int, base, hover ui.Color) {
+	ui.Row(c).AlignItems(ui.Center).Children(func() {
+		author := strings.TrimSpace(v.Author)
+		text := func(c *ui.Context, label string, ink ui.Color) ui.Element {
+			return ui.Text(c, label).FontSize(size).FontWeight(weight).TextColor(ink).SingleLine()
+		}
+		if author != "" {
+			name := "@" + author
+			if v.AuthorID == "" {
+				text(c, name, base).Shrink(1).MinWidth(0)
+			} else {
+				b := ui.ButtonBase(c.Key("author")).FocusRing(false).Label(name).Cursor(ui.CursorPointer).Shrink(1).MinWidth(0)
+				b.Children(func() { text(c, name, onOff(b.Hovered(), hover, base)) })
+				if b.Clicked() {
+					a.openAuthor(p, author, v.AuthorID)
+				}
+			}
+		}
+		if v.Live == nil {
+			day := ago(v.Created, time.Now())
+			if author != "" {
+				day = " · " + day
+			}
+			text(c, day, base)
+		}
+	})
+}
+
 // card is a video in the grid: its cover with its likes and length, its text
 // in two lines, and its author and day.
-func (a *app) card(c *ui.Context, p *page, i int, s *slot) ui.Element {
+func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) ui.Element {
 	v := s.v
 	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(v.Desc)
+	previewing := a.previews(p, i) && s.vp != nil
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(p.covers.ratio()).Radius(10).Clip().Background(pal.well)
 		cover.Children(func() {
-			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil {
+			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil && !(previewing && videoPictureReady(s.vp)) {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
+			}
+			if previewing {
+				a.mainVideo.video(c, s.vp, true, viewport, 10).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
+				a.previewControls(c)
+				return
 			}
 			if b.Hovered() {
 				ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.06))
@@ -1019,10 +1070,11 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot) ui.Element {
 		if b.Hovered() {
 			title.TextColor(pal.strong)
 		}
-		ui.Text(c, byline(v)).FontSize(12).TextColor(pal.faint).SingleLine()
+		a.cardByline(c, p, v, 12, 0, pal.faint, pal.strong)
 	})
 	if b.Hovered() {
 		a.img.get(v.Poster) // what the stage shows until the video does, there as it is clicked
+		a.hoverPick(c, p, i)
 	}
 	if b.Clicked() {
 		a.play(p, i)
@@ -1045,10 +1097,11 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 		b.Background(ui.Color{})
 	}
 	b.Children(func() {
-		if s.vp != nil {
+		previewing := a.previews(p, 0) && s.vp != nil
+		if previewing {
 			a.mainVideo.video(c, s.vp, true, viewport, 12).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
 		}
-		if !videoPictureReady(s.vp) {
+		if !previewing || !videoPictureReady(s.vp) {
 			a.playbackCover(c, a.img.getSized(cover, wideCoverEdge), ui.Cover)
 		}
 		if v.Live != nil {
@@ -1056,15 +1109,101 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 		} else if v.IsAlbum() {
 			albumBadge(c, v)
 		}
-		ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Padding(60, 18, 16, 18).Gap(6).
+		ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Padding(60, 18, onOff[float32](previewing, 52, 16), 18).Gap(6).
 			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
-			ui.Text(c, byline(v)).FontSize(15).FontWeight(700).TextColor(white)
+			a.cardByline(c, p, v, 15, 700, ui.RGBA(255, 255, 255, 0.88), white)
 			ui.Text(c, v.Desc).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).MaxLines(2)
 		})
+		if previewing {
+			a.previewControls(c)
+		}
 	})
+	if b.Hovered() {
+		a.hoverPick(c, p, 0)
+	}
 	if b.Clicked() {
 		a.play(p, 0)
 	}
+}
+
+// pickPreview is which of 精选's covers plays (#210): one at a time, the big
+// card's until the pointer rests on another card for pickHoverDelay, and the
+// big card's again once it has left them that long. Moving on to another
+// releases the one before (fill). Silent until 声音 is turned on.
+type pickPreview struct {
+	idx    int       // the card playing
+	seen   int       // the card the last frame built hovered, -1 for none
+	hover  int       // the card the pointer is on, -1 for none
+	since  time.Time // when it came there
+	sound  bool
+	paused bool
+}
+
+// pickHoverDelay is how long the pointer rests on a card before it plays, so
+// passing over the grid opens no stream.
+const pickHoverDelay = 350 * time.Millisecond
+
+// previews reports whether p's card i plays as a preview: 精选's covers'
+// one, unless a 图文 post's, whose card shows its cover.
+func (a *app) previews(p *page, i int) bool {
+	return p == a.picks && !p.plays() && i == a.pickPrev.idx && i < len(p.list) && !p.list[i].v.IsAlbum()
+}
+
+// hoverPick notes that the pointer is over p's card i, built this frame, and
+// comes back once it may have rested there long enough.
+func (a *app) hoverPick(c *ui.Context, p *page, i int) {
+	pv := &a.pickPrev
+	if p != a.picks {
+		return
+	}
+	pv.seen = i
+	if i != pv.hover {
+		pv.hover, pv.since = i, c.Now()
+		c.After(pickHoverDelay)
+	}
+}
+
+// settlePickPreview plays the card the pointer rests on once it has rested
+// pickHoverDelay, and the big card's once it has left them that long. The
+// grid's rows are built after it (ui.List), so it goes by the frame before.
+func (a *app) settlePickPreview(c *ui.Context) {
+	pv := &a.pickPrev
+	if pv.seen < 0 && pv.hover >= 0 { // the pointer left the cards
+		pv.hover, pv.since = -1, c.Now()
+	}
+	pv.seen = -1
+	if pv.hover >= 0 {
+		c.After(pickHoverDelay) // to find it gone, as no card says so
+	}
+	want := max(0, pv.hover)
+	if want == pv.idx {
+		return
+	}
+	if wait := pickHoverDelay - c.Now().Sub(pv.since); wait > 0 {
+		c.After(wait)
+		return
+	}
+	pv.idx, pv.paused = want, false
+	a.fill()
+}
+
+// previewControls are the playing card's 暂停/播放 at its bottom left and
+// 声音 at its bottom right (#210).
+func (a *app) previewControls(c *ui.Context) {
+	pv := &a.pickPrev
+	ui.Row(c.Key("preview-controls")).Absolute().Left(6).Right(6).Bottom(6).AlignItems(ui.Center).Children(func() {
+		if iconButton(c.Key("preview-play"), onOff(pv.paused, iconPlay, iconPause), 14, white, onOff(pv.paused, "播放预览", "暂停预览")).
+			Background(ui.RGBA(0, 0, 0, 0.45)).Clicked() {
+			pv.paused = !pv.paused
+			a.sync()
+		}
+		ui.Box(c).Grow(1)
+		if iconButton(c.Key("preview-sound"), onOff(pv.sound, iconVolume, iconMuted), 14, white, onOff(pv.sound, "预览静音", "预览打开声音")).
+			Background(ui.RGBA(0, 0, 0, 0.45)).Clicked() {
+			pv.sound = !pv.sound
+			a.sync()
+		}
+	})
 }
 
 // controlsHideAfter is how long the bottom playback bar stays visible after
@@ -1205,7 +1344,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		autoHide := a.autoHideHUD || a.clear
 		pinned := !autoHide || a.paused || a.dragging || a.listen || a.pipOn ||
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.subtitleOpen || a.dmSettingsOpen || a.moreOpen || a.shareOpen ||
-			a.collectFolders != nil && a.collectFolders.open ||
+			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
 			c.Focused(a.dmBox) || overBar || overOverlay
 		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned, a.clear)
 		if hideIn > 0 {
@@ -1494,6 +1633,9 @@ func (s *slot) clearDanmaku() {
 // the fade keeps it readable over a bright frame. It fades with the controls
 // and reports whether an interactive button inside it is hovered.
 func (a *app) caption(c *ui.Context, p *page, s *slot, alpha float32, active bool) bool {
+	if isLocalVideo(s.v) {
+		return a.localCaption(c, s, alpha, active)
+	}
 	if alpha <= 0.01 && !active {
 		return false
 	}
@@ -1532,7 +1674,8 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, alpha float32, active boo
 			}
 			ui.Text(c, "· "+when).FontSize(onOff(a.portrait, float32(11.5), 12.5)).TextColor(ui.RGBA(255, 255, 255, 0.6)).SingleLine()
 		})
-		ui.Text(c, s.v.Desc).FontSize(descFont).TextColor(ui.RGBA(255, 255, 255, 0.88)).MaxLines(2).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).Selectable()
+		captionInk := ui.RGBA(255, 255, 255, 0.88)
+		a.descText(c, p, s, s.v.Desc, descFont, captionInk, white, &hovered)
 		if m := s.v.Mix; m.ID != "" {
 			text := "合集 · " + m.Name
 			if m.Episode > 0 {
@@ -1573,6 +1716,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 		return
 	}
 	live := s.v.Live != nil
+	local := isLocalVideo(s.v) // a file here: no bullet comments, definitions or 稍后再看
 	canSkipLive := live && len(a.pages) > 0 && !a.cur().isLiveOnly()
 	portrait := a.portrait
 	compactTime := portrait && w > 0 && w < 320
@@ -1607,7 +1751,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	}
 	col.Children(func() {
 		if !live {
-			a.progress(c, s, at, of)
+			a.progress(c, s, at, of, true)
 		}
 		ui.Row(c).Height(44).PaddingX(onOff(portrait, float32(8), 10)).Gap(onOff(portrait, float32(4), 6)).AlignItems(ui.Center).Children(func() {
 			icon, label := iconPause, "暂停"
@@ -1652,16 +1796,18 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					timeLabel = clock(shown)
 				}
 				ui.Text(c, timeLabel).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
-				if show[barDanmaku] && chip(c.Key("danmaku"), "弹幕", !a.dmOff).Clicked() {
-					a.dmOff = !a.dmOff
-				}
-				if show[barDanmakuSet] {
-					a.danmakuSettingsButton(c, "dm-set", &a.dmSettingsOpen, func() {
-						a.qualityOpen, a.speedOpen, a.volumeOpen = false, false, false
-					})
-				}
-				if show[barInput] {
-					danmakuField(c, "dm", &a.dmText, &a.dmBox, func() { a.sendBullet(s) })
+				if !local {
+					if show[barDanmaku] && chip(c.Key("danmaku"), "弹幕", !a.dmOff).Clicked() {
+						a.dmOff = !a.dmOff
+					}
+					if show[barDanmakuSet] {
+						a.danmakuSettingsButton(c, "dm-set", &a.dmSettingsOpen, func() {
+							a.qualityOpen, a.speedOpen, a.volumeOpen = false, false, false
+						})
+					}
+					if show[barInput] {
+						danmakuField(c, "dm", &a.dmText, &a.dmBox, func() { a.sendBullet(s) })
+					}
 				}
 			}
 			ui.Box(c).Grow(1)
@@ -1680,14 +1826,14 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 			if show[barClear] && toggleChip(c.Key("clear"), "清屏", a.clear).Clicked() {
 				a.setClear(!a.clear)
 			}
-			if show[barQuality] && (!live || len(s.v.Qualities) > 0) {
+			if show[barQuality] && !local && (!live || len(s.v.Qualities) > 0) {
 				a.qualityMenu(c, s)
 			}
 			a.subtitleMenu(c, s)
 			if !live && show[barSpeed] {
 				a.speedMenu(c)
 			}
-			if !live && show[barLater] {
+			if !live && show[barLater] && !local {
 				on := a.later[s.v.ID]
 				b := iconButton(c.Key("later"), onOff(on, iconLaterOn, iconLater), 17, onOff(on, vid.accent, white), onOff(on, "移出稍后再看", "稍后再看"))
 				if a.laterBusy[s.v.ID] {
@@ -1696,7 +1842,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 					a.toggleLater(s.v)
 				}
 			}
-			if !live && show[barSave] {
+			if !live && !local && show[barSave] {
 				a.saveButton(c, s)
 			}
 			if !portrait && show[barPip] && iconButton(c.Key("pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
@@ -1991,7 +2137,7 @@ func (a *app) pipView(c *ui.Context) {
 				if s.ap != nil && s.ap.Duration() > 0 {
 					of = s.ap.Duration()
 				}
-				progress = func() { a.progress(c, s, at, of) }
+				progress = func() { a.progress(c, s, at, of, false) }
 				a.loadDanmaku(s, at) // as the stage does, which a minimized window builds none of
 				fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
 					at := s.at() - time.Duration(float64(late)*a.rate())
@@ -2448,8 +2594,12 @@ const progressFPS = 30
 // progress is the line of how far the video played, over the bar, as
 // Douyin's: inset as the bar's buttons are, thicker under the pointer with a
 // knob, the stretch up to the pointer lighter and the time there above it.
-// A press or a drag moves the video there, at its release.
-func (a *app) progress(c *ui.Context, s *slot, at, of time.Duration) {
+// A press or a drag moves the video there, at its release. A video with
+// 章节 (chapter_list) has a white dot where each starts, as Douyin's app,
+// and the time above the pointer names the chapter there; one with frames
+// (big_thumbs) shows the frame there above it, where frames: not in the
+// picture-in-picture window, which may be lower than the frame.
+func (a *app) progress(c *ui.Context, s *slot, at, of time.Duration, frames bool) {
 	bar := ui.Box(c.Key("progress")).Height(18).Margin(0, 12).Cursor(ui.CursorPointer).Label("进度")
 	w := bar.Bounds().W
 	frac := func(x float32) float32 {
@@ -2510,6 +2660,19 @@ func (a *app) progress(c *ui.Context, s *slot, at, of time.Duration) {
 			p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * pointer, H: h}, ui.RGBA(255, 255, 255, 0.5), h/2)
 		}
 		p.Fill(ui.Rect{X: r.X, Y: y, W: r.W * f, H: h}, white, h/2)
+		// The chapters' dots: white, a dark ring keeping them seen on the
+		// played (white) stretch; none at 0, where the line begins anyway.
+		if of > 0 {
+			d := h + 2
+			for _, ch := range s.v.Chapters {
+				if ch.At <= 0 || ch.At >= of {
+					continue
+				}
+				cx := r.X + r.W*float32(ch.At)/float32(of)
+				p.Fill(ui.Rect{X: cx - d/2 - 1, Y: y + h/2 - d/2 - 1, W: d + 2, H: d + 2}, ui.RGBA(0, 0, 0, 0.35), d/2+1)
+				p.Fill(ui.Rect{X: cx - d/2, Y: y + h/2 - d/2, W: d, H: d}, white, d/2)
+			}
+		}
 		if hot {
 			const k = 13
 			p.Fill(ui.Rect{X: r.X + r.W*f - k/2, Y: y + h/2 - k/2, W: k, H: k}, white, k/2)
@@ -2517,11 +2680,41 @@ func (a *app) progress(c *ui.Context, s *slot, at, of time.Duration) {
 	})
 	if hot && of > 0 && w > 0 {
 		bar.Children(func() {
-			const tipW = 56
+			t := time.Duration(float64(of) * float64(pointer))
+			text, tipW := clock(t), float32(56)
+			if ch, ok := s.v.ChapterAt(t); ok {
+				text += " · " + ch.Title
+				tipW = min(max(90, float32(len([]rune(text))*11+20)), min(280, w))
+			}
 			x := max(0, min(w-tipW, w*pointer-tipW/2))
-			ui.Box(c.Key("tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(22).Radius(6).Center().
+			if url, fx, fy, fw, fh, ok := s.v.Thumbs.At(t); ok && frames {
+				// The sheet asked for at its whole size (680×1200 read), which
+				// decoding never scales, so the frame's box is in its pixels;
+				// a sheet cut short of the frame, as a last one may be, shows none.
+				sheet := s.v.Thumbs
+				bmp := a.img.getSized(url, max(sheet.Cols*sheet.W, sheet.Rows*sheet.H))
+				if bmp != nil {
+					if bw, bh := bmp.Size(); fx+fw > bw || fy+fh > bh {
+						bmp = nil
+					}
+				}
+				if bmp != nil {
+					src := ui.Rect{X: float32(fx), Y: float32(fy), W: float32(fw), H: float32(fh)}
+					th := float32(128)
+					tw := th * float32(fw) / float32(fh)
+					if tw > 200 { // a landscape video's frames
+						tw, th = 200, 200*float32(fh)/float32(fw)
+					}
+					tx := max(0, min(w-tw, w*pointer-tw/2))
+					ui.Box(c.Key("thumb")).Absolute().Bottom(46).Left(tx).Width(tw).Height(th).Radius(6).Clip().
+						Border(1, ui.RGBA(255, 255, 255, 0.6)).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
+						p.ImageRegion(bmp, src, r, ui.ImageOptions{})
+					})
+				}
+			}
+			ui.Box(c.Key("tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(22).PaddingX(8).Radius(6).Center().
 				Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-				ui.Text(c, clock(time.Duration(float64(of)*float64(pointer)))).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white)
+				ui.Text(c, text).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white).SingleLine()
 			})
 		})
 	}
@@ -2719,8 +2912,9 @@ func (a *app) volumeButton(c *ui.Context) {
 // rail is the column down the right of the video, as Douyin's: the author,
 // the likes, the comments, the saves, sharing, listening, and more. A like
 // or a save shows at once and goes to Douyin through the app's page, a
-// moment on (some seconds the first time); the button is dimmed till then. On a short stage the column shrinks
-// to fit. It fades with the controls and reports whether the column is hovered.
+// moment on (some seconds the first time); the star is dimmed till then, the
+// heart not (#282). On a short stage the column shrinks to fit. It fades
+// with the controls and reports whether the column is hovered.
 func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, active bool) bool {
 	if alpha <= 0.01 && !active {
 		return false
@@ -2735,7 +2929,9 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 	} else if height > 0 && height < 680 {
 		icon, gap = 28, 8
 	}
-	shadow := ui.RGBA(0, 0, 0, 0.45)
+	if isLocalVideo(s.v) {
+		return a.localRail(c, s, icon, gap, alpha, active)
+	}
 	col := ui.Column(c.Key("rail")).Absolute().Right(rightPad).Bottom(bottomPad).Gap(gap).AlignItems(ui.Center).Opacity(alpha)
 	if !active {
 		col.PassThrough()
@@ -2789,30 +2985,12 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 				a.toggleFollow(s.v.AuthorID, s.v.AuthorUID, s.v.Author, s.v.AuthorFollow)
 			}
 		})
-		under := func(text string) {
-			ui.Text(c, text).FontSize(underFont).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.9)).TextShadow(0, 1, 3, shadow).SingleLine()
-		}
-		// action is a button of the rail: its icon in a circle, and its count
-		// under it, which a press on takes too, as Douyin's.
 		action := func(key string, ic *ui.SVG, label, text string, color ui.Color) ui.Element {
-			b := ui.ButtonBase(c.Key(key)).Column().Gap(2).AlignItems(ui.Center).Label(label).TextColor(color).FocusRing(false)
-			bg := ui.Transparent
-			if b.Hovered() {
-				bg = ui.RGBA(128, 128, 128, 0.2)
-			}
-			bg = b.AnimateColor("bg", bg, ui.Animation{Duration: 120 * time.Millisecond})
-			return b.Children(func() {
-				ui.Box(c).Size(icon+avatarPad, icon+avatarPad).Center().Radius(999).Background(bg).Children(func() { pressedIcon(c, b, ic, icon) })
-				if text != "" {
-					under(text)
-				}
-			})
+			return railActionStyled(c, key, ic, icon, avatarPad, underFont, label, text, color)
 		}
 		shares := count(s.v.Shares)
 		if s.v.Live == nil { // a room has no counts, nor comments the client reads
-			if b := action("like", iconHeartFill, onOff(s.v.Liked, "取消点赞", "点赞"), count(s.v.Likes), onOff(s.v.Liked, vid.accent, white)); s.liking {
-				b.Opacity(0.55)
-			} else if b.Clicked() {
+			if action("like", iconHeartFill, onOff(s.v.Liked, "取消点赞", "点赞"), count(s.v.Likes), onOff(s.v.Liked, vid.accent, white)).Clicked() {
 				a.like(s)
 			}
 			if action("comments", iconComment, "评论", count(s.v.Comments), white).Clicked() {
@@ -2861,6 +3039,27 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 		a.moreMenu(c, more, s)
 	})
 	return col.Hovered()
+}
+
+// railAction is a button of the rail: its icon in a circle, and its count
+// under it, which a press on takes too, as Douyin's.
+func railAction(c *ui.Context, key string, ic *ui.SVG, icon float32, label, text string, color ui.Color) ui.Element {
+	return railActionStyled(c, key, ic, icon, 16, 14, label, text, color)
+}
+
+func railActionStyled(c *ui.Context, key string, ic *ui.SVG, icon, pad, font float32, label, text string, color ui.Color) ui.Element {
+	b := ui.ButtonBase(c.Key(key)).Column().Gap(2).AlignItems(ui.Center).Label(label).TextColor(color).FocusRing(false)
+	bg := ui.Transparent
+	if b.Hovered() {
+		bg = ui.RGBA(128, 128, 128, 0.2)
+	}
+	bg = b.AnimateColor("bg", bg, ui.Animation{Duration: 120 * time.Millisecond})
+	return b.Children(func() {
+		ui.Box(c).Size(icon+pad, icon+pad).Center().Radius(999).Background(bg).Children(func() { pressedIcon(c, b, ic, icon) })
+		if text != "" {
+			ui.Text(c, text).FontSize(font).FontWeight(600).TextColor(ui.RGBA(255, 255, 255, 0.9)).TextShadow(0, 1, 3, ui.RGBA(0, 0, 0, 0.45)).SingleLine()
+		}
+	})
 }
 
 // sharePanel opens beside the rail's 分享, as Douyin's: a search, the
@@ -3784,12 +3983,18 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 			a.moreFeed(sh, sheetTabAuthor)
 		}
 	}
+	a.locatePlaying(sh, f, vs, busy, done, msg)
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		listFoot(c)
 		ui.List(c.Key(sheetTabAuthor), &f.list, end+1, func(row int) {
 			switch row {
 			case 0:
-				a.worksHead(c, sh, f.profile)
+				ui.Column(c).Children(func() {
+					a.worksHead(c, sh, f.profile)
+					if f.startCursor > 0 {
+						a.worksNewerBar(c, sh, f)
+					}
+				})
 			case end:
 				ui.Column(c).Padding(0, 0, listFade, 0).Children(func() {
 					a.feedFoot(c, sh, sheetTabAuthor, len(vs), busy, done, msg)
@@ -3803,7 +4008,142 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 				})
 			}
 		}).Grow(1)
+		a.worksPlayingPill(c, sh, f, vs)
 	})
+}
+
+// worksPlayingPill floats 正在播放 over TA的作品, newest first as Douyin's
+// app lists an author's videos, while the video playing is not in sight:
+// scrolled away, or further down than the pages loaded. A press brings the
+// grid to it (locatePlaying), loading the pages before it first.
+func (a *app) worksPlayingPill(c *ui.Context, sh *sheet, f *sheetFeed, vs []dy.Video) {
+	if sh.v.ID == "" || sh.v.Live != nil || f.recenter > 0 || len(vs) == 0 {
+		return
+	}
+	first, last := f.list.Visible()
+	if last < first {
+		return // not laid out yet
+	}
+	if at := workIndex(vs, sh.v.ID); at >= 0 {
+		if row := 1 + at/3; row >= first && row <= last {
+			return
+		}
+	}
+	label := "正在播放"
+	ui.Row(c).Absolute().Left(0).Right(0).Bottom(18).ZIndex(2).Justify(ui.Center).PassThrough().Children(func() {
+		b := ui.ButtonBase(c.Key("works-playing")).Height(30).PaddingX(16).Radius(15).AlignItems(ui.Center).
+			Background(white).Shadow(0, 6, 18, -6, ui.RGBA(0, 0, 0, 0.5)).
+			FocusRing(false).Cursor(ui.CursorPointer).Label(label)
+		b.Children(func() {
+			ui.Text(c, label).FontSize(13).FontWeight(600).TextColor(ui.Hex("#161823")).SingleLine()
+		})
+		if b.Clicked() && !f.seeking {
+			f.seeking, f.seekPages = true, 0
+		}
+	})
+}
+
+// jumpWorks makes TA的作品 begin at the video playing, on Douyin, where one
+// page asked from its publish time reaches it (PostsFrom): paging down to
+// it from the newest took 15 s for one 324 videos back (17 pages). The grid
+// then goes on to older videos as it scrolls; worksNewerBar, atop it, goes
+// back to the newest. Not found, the grid stays as it was, and a page
+// playing it keeps it.
+func (a *app) jumpWorks(sh *sheet, f *sheetFeed) {
+	id := sh.v.ID
+	start := sh.v.Created.UnixMilli() + 1000 // the cursor is exclusive: the video itself comes first
+	next := a.feedPager(sh, sheetTabAuthor, start)
+	f.busy = true
+	go func() {
+		vs, err := next()
+		a.post(func() {
+			f.busy, f.seeking, f.seekPages = false, false, 0
+			switch {
+			case err != nil:
+				a.toast = err.Error()
+				return
+			case workIndex(vs, id) < 0:
+				a.toast = "TA的作品里没找到正在播放的视频"
+				return
+			}
+			// A page playing the old list keeps it and its own pager.
+			f.page, f.items, f.next, f.done, f.msg = nil, vs, next, false, ""
+			f.startCursor, f.recenter = start, 0
+			f.list.ScrollTo(0, ui.Start)
+		})
+	}()
+}
+
+// worksNewerBar, atop TA的作品 begun at the video playing (jumpWorks), goes
+// back to the author's newest videos.
+func (a *app) worksNewerBar(c *ui.Context, sh *sheet, f *sheetFeed) {
+	ui.Row(c).Padding(0, 12, 8, 12).Children(func() {
+		b := ui.ButtonBase(c.Key("works-newer")).Grow(1).Height(30).Radius(8).AlignItems(ui.Center).Justify(ui.Center).
+			Background(pal.press).FocusRing(false).Cursor(ui.CursorPointer).Label("↑ 回到最新作品")
+		b.Children(func() {
+			ui.Text(c, "↑ 回到最新作品").FontSize(12.5).FontWeight(600).TextColor(pal.faint).SingleLine()
+		})
+		if b.Clicked() && !f.busy {
+			f.page, f.items, f.next, f.done, f.msg, f.startCursor = nil, nil, nil, false, "", 0
+			f.list.ScrollTo(0, ui.Start)
+			a.moreFeed(sh, sheetTabAuthor)
+		}
+	})
+}
+
+// workIndex is where the video id is in vs, or -1.
+func workIndex(vs []dy.Video, id string) int {
+	for i, v := range vs {
+		if v.ID == id {
+			return i
+		}
+	}
+	return -1
+}
+
+// worksSeekPages caps how many pages 正在播放 fetches looking for the video
+// playing: a page is about 18, so some 500 videos back.
+const worksSeekPages = 30
+
+// locatePlaying, once 正在播放 is pressed, brings TA的作品 to the video
+// playing, centred. Loaded already, it scrolls to it; on Douyin it is
+// otherwise reached in one page (jumpWorks), newer than where a jump began
+// as well, as the next episode of a series is. Found on the page just loaded,
+// its row is near the grid's end, which a list cannot centre, so it is centred
+// again with the next page. It gives up at the end of the author's videos, on
+// an error, or after worksSeekPages, and says so.
+func (a *app) locatePlaying(sh *sheet, f *sheetFeed, vs []dy.Video, busy, done bool, msg string) {
+	if f.recenter > 0 && !busy && (3*f.recenter+3 < len(vs) || done) {
+		f.list.ScrollTo(f.recenter, ui.Center)
+		f.recenter = 0
+	}
+	if !f.seeking {
+		return
+	}
+	if at := workIndex(vs, sh.v.ID); at >= 0 {
+		row := 1 + at/3 // row 0 is the author (worksHead)
+		f.list.ScrollTo(row, ui.Center)
+		if at+6 >= len(vs) && !done {
+			f.recenter = row
+			a.moreFeed(sh, sheetTabAuthor)
+		}
+		f.seeking, f.seekPages = false, 0
+		return
+	}
+	if busy || f.busy { // f.busy: a jump on its way, while a page plays the grid
+		return
+	}
+	if a.c != nil && !sh.v.Created.IsZero() {
+		a.jumpWorks(sh, f)
+		return
+	}
+	if done || msg != "" || f.seekPages >= worksSeekPages {
+		f.seeking, f.seekPages = false, 0
+		a.toast = "TA的作品里没找到正在播放的视频"
+		return
+	}
+	f.seekPages++
+	a.moreFeed(sh, sheetTabAuthor)
 }
 
 // worksHead is the author atop TA的作品: their picture and name, a press
@@ -3924,15 +4264,6 @@ func sideRow(c *ui.Context, key, title string, hasCover bool, cover *ui.Bitmap, 
 		})
 	})
 	return btn
-}
-
-// byline is a card's author and when the video came out; a live room has
-// no date.
-func byline(v dy.Video) string {
-	if v.Live != nil {
-		return "@" + v.Author
-	}
-	return "@" + v.Author + " · " + ago(v.Created, time.Now())
 }
 
 // starColor is a saved video's star, as Douyin's.
