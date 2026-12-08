@@ -68,6 +68,34 @@ var safariUA = func() string {
 	return ""
 }()
 
+// Douyin's security SDK holds back the page's every request, fetches
+// included, until the document has seen a mousemove; held back, a read
+// times out as dy.ErrVerify (#363). On macOS the page never sees one by
+// itself: hidden, it is out of the pointer's way, and shown as the
+// verification panel, it sees one only once the user moves the mouse, so
+// the panel came up for a moment at every first read of the comments, and
+// stayed, with a captcha, for a user who did not touch the mouse.
+// Windows' surface sends the web view every move (SendMouseInput), so
+// both are "" there.
+//
+// pointerSeenJS, preloaded into each document, notes a move of the real
+// pointer. pointerWarmJS, run once the page's SDKs are ready (page), gives
+// a document that saw none one move at its middle and the SDK 0.3 s to let
+// its requests go; a document that saw one, real or given, gets none, so a
+// captcha the user solves sees only the user's moves.
+var pointerSeenJS, pointerWarmJS = func() (string, string) {
+	if runtime.GOOS != "darwin" {
+		return "", ""
+	}
+	return `addEventListener("mousemove", e => { if (e.isTrusted) window.__mdPointerSeen = true; }, { capture: true, passive: true });`,
+		`if (!window.__mdPointerSeen) {
+  window.__mdPointerSeen = true;
+  document.dispatchEvent(new MouseEvent("mousemove", { clientX: Math.round(innerWidth / 2), clientY: Math.round(innerHeight / 2), bubbles: true }));
+  await new Promise(r => setTimeout(r, 300));
+}
+return "";`
+}()
+
 // call runs fn on the UI goroutine and waits for it; not from there.
 // On a real window it uses RunOnMain so non-visual state updates (web busy/idle)
 // do not trigger redundant full UI frame redraws.
@@ -101,7 +129,7 @@ func (w *web) open(url string) error {
 		return errors.New("窗口还没打开")
 	}
 	wv2.PrepareRuntime()
-	v, err := w.a.win.NewWebView(mygo.WebViewOptions{URL: url, Page: mygo.PageOptions{UserAgentSuffix: safariUA, Session: w.session.Load()}})
+	v, err := w.a.win.NewWebView(mygo.WebViewOptions{URL: url, Page: mygo.PageOptions{UserAgentSuffix: safariUA, Session: w.session.Load(), PreloadScript: pointerSeenJS}})
 	if err != nil {
 		return err
 	}
@@ -246,6 +274,10 @@ func (w *web) page(ctx context.Context) (*mygo.Page, error) {
 		if err == nil {
 			switch state {
 			case "ready":
+				if pointerWarmJS != "" {
+					// Fails only with the document going, which the script after it finds.
+					_, _ = p.EvalContext(ctx, pointerWarmJS)
+				}
 				return p, nil
 			case "fallback":
 				if startedSign && ctx.Err() == nil {

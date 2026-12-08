@@ -222,6 +222,77 @@ func TestCloseToTray(t *testing.T) {
 	a.cancelTrayMemoryTrim()
 }
 
+// #362: 缩到托盘时继续播放 keeps the video playing as the window goes to
+// the tray, where 切走窗口时 no longer pauses it; 最小化窗口时缩到托盘 leaves
+// a window 小窗 minimized alone. Both are kept across a restart.
+func TestTrayKeepsPlaying(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{pages: []*page{stub("推荐", 3)}})
+	a.loadSettings(file)
+	tt := newTester(a)
+	tt.Frame()
+
+	a.setCloseAction(closeActionTray)
+	a.trayKeepsPlaying, a.blurAction = true, blurPause
+	if !a.onWindowCloseRequest() || !a.inTray || a.paused || a.trayHibernated {
+		t.Fatalf("closed to the tray, keeping on: inTray=%v paused=%v hibernated=%v", a.inTray, a.paused, a.trayHibernated)
+	}
+	a.leftApp()
+	if a.paused {
+		t.Fatal("in the tray, 切走窗口时 paused the video")
+	}
+	// In tray keep-playing mode, advancing to the next video must still fill/open it.
+	p := a.cur()
+	p.list[1].loading = false
+	p.idx = 1
+	a.fill()
+	if p.list[1].loadGen == 0 {
+		t.Fatal("in tray keep-playing mode, fill() did not open the next video")
+	}
+	a.release(p.list[1])
+	a.showFromTray()
+
+	a.minimizeToTray = true
+	a.pipOn = true
+	a.minimizedToTray() // 小窗 minimized the window
+	if a.inTray || a.paused {
+		t.Fatalf("小窗's minimize: in the tray %v, paused %v", a.inTray, a.paused)
+	}
+	a.pipOn = false
+	a.minimizedToTray()
+	if !a.inTray || a.paused || a.trayHibernated {
+		t.Fatalf("minimize to tray with keep playing: inTray=%v paused=%v hibernated=%v", a.inTray, a.paused, a.trayHibernated)
+	}
+	a.showFromTray()
+
+	a.saveSettings()
+	next := &app{}
+	next.loadSettings(file)
+	if !next.minimizeToTray || !next.trayKeepsPlaying {
+		t.Fatalf("read back: minimize to tray %v, keep playing %v", next.minimizeToTray, next.trayKeepsPlaying)
+	}
+
+	// Hibernated tray must stop followAway ticker and block fill().
+	a.followAway(true)
+	if a.awayStop == nil {
+		t.Fatal("expected awayStop ticker running before hibernation")
+	}
+	a.trayKeepsPlaying = false
+	if !a.onWindowCloseRequest() || !a.paused || !a.trayHibernated {
+		t.Fatalf("closed to the tray, keeping off: paused=%v hibernated=%v", a.paused, a.trayHibernated)
+	}
+	if a.awayStop != nil {
+		t.Fatal("hibernated tray leaked awayStop ticker goroutine")
+	}
+	p.list[2].loading = false
+	p.idx = 2
+	a.fill()
+	if p.list[2].loadGen != 0 {
+		t.Fatal("hibernated tray must block fill()")
+	}
+	a.cancelTrayMemoryTrim()
+}
+
 // ⌘= and ⌘- step 界面大小 up and down, ⌘0 puts it back, and the view lays
 // out in the zoomed size; the choice is kept across a restart (#37).
 func TestUIScale(t *testing.T) {

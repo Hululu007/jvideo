@@ -72,6 +72,7 @@ type flvReader struct {
 	r            io.Reader
 	pos          int64 // where the next tag starts
 	video, audio *InitTrackMeta
+	annexB       bool
 	meta         flvMeta
 	hdr          [11]byte
 }
@@ -222,22 +223,96 @@ func (d *flvReader) videoTag(data []byte, ts int64) (flvFrame, bool, error) {
 	switch packet {
 	case 0:
 		meta := &InitTrackMeta{Timescale: 1000}
-		parse := parseAVCC
-		if codec == "hevc" {
-			parse = parseHVCC
+		annexB := false
+		var err error
+		switch {
+		case codec != "hevc":
+			err = parseAVCC(body, meta)
+		case isAnnexB(body):
+			annexB = true
+			err = parseAnnexBHEVC(body, meta)
+		default:
+			err = parseHVCC(body, meta)
 		}
-		if err := parse(body, meta); err != nil {
+		if err != nil {
 			return flvFrame{}, false, err
 		}
-		d.video = meta
+		d.annexB, d.video = annexB, meta
 		return flvFrame{}, false, nil
 	case 1:
 		if d.video == nil || d.video.Codec != codec || len(body) == 0 {
 			return flvFrame{}, false, nil
 		}
+		if codec == "hevc" && d.annexB {
+			var ok bool
+			body, ok = annexBToLengthPrefixed(body)
+			if !ok {
+				return flvFrame{}, false, nil
+			}
+		}
 		return flvFrame{video: true, key: frameType == 1, dts: ts, pts: ts + cts, data: body}, true, nil
 	}
 	return flvFrame{}, false, nil
+}
+
+func isAnnexB(b []byte) bool {
+	return len(b) >= 4 && b[0] == 0 && b[1] == 0 && (b[2] == 1 || (b[2] == 0 && b[3] == 1))
+}
+
+func parseAnnexBHEVC(body []byte, meta *InitTrackMeta) error {
+	var vps, sps, pps []byte
+	for _, nalu := range splitAnnexBNALUs(body) {
+		if len(nalu) < 2 {
+			continue
+		}
+		switch (nalu[0] >> 1) & 0x3f {
+		case 32:
+			if vps == nil {
+				vps = nalu
+			}
+		case 33:
+			if sps == nil {
+				sps = nalu
+			}
+		case 34:
+			if pps == nil {
+				pps = nalu
+			}
+		}
+	}
+	if len(vps) == 0 || len(sps) == 0 || len(pps) == 0 {
+		return errors.New("media: missing HEVC parameter sets")
+	}
+	spsInfo, err := parseHEVCSPS(sps)
+	if err != nil {
+		return fmt.Errorf("media: parse HEVC SPS: %w", err)
+	}
+	return parseHVCC(buildHVCCRecord(vps, sps, pps, spsInfo), meta)
+}
+
+func annexBToLengthPrefixed(body []byte) ([]byte, bool) {
+	if !isAnnexB(body) {
+		return nil, false
+	}
+	nals := splitAnnexBNALUs(body)
+	var total int
+	for _, nal := range nals {
+		if len(nal) > 0 {
+			total += 4 + len(nal)
+		}
+	}
+	if total == 0 {
+		return nil, false
+	}
+	out := make([]byte, 0, total)
+	for _, nal := range nals {
+		if len(nal) == 0 {
+			continue
+		}
+		out = binary.BigEndian.AppendUint32(out, uint32(len(nal)))
+		out = append(out, nal...)
+	}
+	return out, true
 }
 
 var flvVideoCodecs = map[byte]string{2: "Sorenson H.263", 3: "Screen Video", 4: "VP6", 5: "VP6 with alpha", 6: "Screen Video 2"}
@@ -509,6 +584,7 @@ type flvPlan struct {
 	// A file's configs as its head gave them, for its segments' ranges,
 	// which have none.
 	video, audio *InitTrackMeta
+	annexB       bool
 	// hevcFMP4: HEVC goes to AVPlayer, which takes it in fMP4 and not in
 	// MPEG-TS, remuxed by remux, which the first segment makes.
 	hevcFMP4 bool
@@ -557,7 +633,7 @@ func newFLVPlan(ctx, routeCtx context.Context, client *http.Client, source strin
 	p.hevcFMP4 = enableHEVCToFMP4 && d.video.Codec == "hevc"
 	total, ranged := parseContentRangeTotal(resp.Header.Get("Content-Range"))
 	if vod && resp.StatusCode == http.StatusPartialContent && ranged && total > 0 {
-		p.total, p.video, p.audio = total, d.video, d.audio
+		p.total, p.video, p.audio, p.annexB = total, d.video, d.audio, d.annexB
 		p.source = resp.Request.URL.String() // the CDN a redirect went to
 		if p.indexByMeta(d.meta, pending[len(pending)-1].pos) {
 			body.Close()
@@ -1209,7 +1285,7 @@ func (p *flvPlan) fileSeg(ctx context.Context, seq int) ([]byte, error) {
 	if resp.StatusCode != http.StatusPartialContent {
 		return nil, fmt.Errorf("media: FLV range HTTP %d", resp.StatusCode)
 	}
-	d := &flvReader{r: io.LimitReader(resp.Body, seg.end-seg.start), pos: seg.start, video: p.video, audio: p.audio}
+	d := &flvReader{r: io.LimitReader(resp.Body, seg.end-seg.start), pos: seg.start, video: p.video, audio: p.audio, annexB: p.annexB}
 	ch := &flvChunk{video: p.video, audio: p.audio}
 	for {
 		f, err := d.next()

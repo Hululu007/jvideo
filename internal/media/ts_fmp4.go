@@ -26,8 +26,9 @@ const (
 )
 
 // enableHEVCToFMP4 controls whether the local proxy probes HLS TS playlists on
-// macOS to transparently remux HEVC-in-MPEG-TS into fMP4 for AVFoundation.
-var enableHEVCToFMP4 = runtime.GOOS == "darwin"
+// macOS and Windows to transparently remux HEVC-in-MPEG-TS into fMP4 for
+// AVFoundation and Media Foundation.
+var enableHEVCToFMP4 = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
 
 // aacSampleRates maps MPEG-4 ADTS sampling_frequency_index to Hz.
 var aacSampleRates = [...]uint32{
@@ -1364,7 +1365,7 @@ func buildFMP4Init(videoTrak []byte, audioCfg *fmp4AudioConfig) []byte {
 	return out
 }
 
-func buildHVCC(vps, sps, pps []byte, spsInfo hevcSPSInfo) []byte {
+func buildHVCCRecord(vps, sps, pps []byte, spsInfo hevcSPSInfo) []byte {
 	var buf bytes.Buffer
 	buf.WriteByte(1) // configurationVersion
 	buf.WriteByte((spsInfo.profileSpace << 6) | (spsInfo.tierFlag << 5) | (spsInfo.profileIDC & 0x1F))
@@ -1399,7 +1400,11 @@ func buildHVCC(vps, sps, pps []byte, spsInfo hevcSPSInfo) []byte {
 	}
 	cfg := buf.Bytes()
 	lowerHEVCLevel(cfg, int(spsInfo.width), int(spsInfo.height))
-	return buildMP4Box("hvcC", cfg)
+	return cfg
+}
+
+func buildHVCC(vps, sps, pps []byte, spsInfo hevcSPSInfo) []byte {
+	return buildMP4Box("hvcC", buildHVCCRecord(vps, sps, pps, spsInfo))
 }
 
 func buildESDS(asc [2]byte) []byte {

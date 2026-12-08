@@ -2147,6 +2147,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay ||
 			bp.sponsor.menuOpen || bp.sponsor.hovered
 		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned, a.clear) // 清屏: the next part shows no bars (#330)
+		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -2408,6 +2409,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 		biliBarDanmaku: 36, biliBarQuality: 82,
 		biliBarSpeed: 49, biliBarSubtitle: 49, biliBarDanmakuSet: 34, biliBarClear: 73,
 		biliBarSponsor: onOff(strings.TrimSpace(a.sponsor.server) != "", float32(49), 0),
+		biliBarStealth: onOff(portrait, float32(0), 36),
 	})
 	col := ui.Column(c.Key("bili-controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
@@ -2481,6 +2483,9 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			if !portrait && show[biliBarPip] && iconButton(c.Key("bili-pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 				a.biliSetPip(!a.pipOn)
 			}
+			if !portrait && show[biliBarStealth] && iconButton(c.Key("bili-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+				a.toggleStealth()
+			}
 			if portrait || show[biliBarPortrait] {
 				if a.portraitButton(c, "bili-portrait", pal.accent).Clicked() {
 					a.togglePortrait()
@@ -2528,6 +2533,7 @@ const (
 	biliBarDanmakuSet
 	biliBarClear
 	biliBarSponsor // 空降 (#278), once a server is set
+	biliBarStealth // 隐身模式 (#370)
 )
 
 // biliBarBase is what the bar always shows, the time as long as an hour's
@@ -3437,11 +3443,15 @@ func biliPipTitle(bp *biliPlayer) string {
 // biliPipContent renders the active Bilibili video or live room inside the
 // floating 小窗 window, keeping playback ticking, flying danmaku, and allowing
 // one-click return to the watch page while the user browses other Bilibili pages.
-func (a *app) biliPipContent(c *ui.Context, box ui.Element) {
+func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 	b := a.bili
 	accent := paletteFor(true, modeBili).accent
 	if b != nil && b.player != nil {
 		bp := b.player
+		_, _, hasMultiNav := bp.episodeNav()
+		if hasMultiNav {
+			nav = func(d int) { a.biliStepPart(d) }
+		}
 		if bp.pl.vp != nil {
 			a.pipVideo.video(c, bp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
 			a.fitPip(bp.pl.vp.Size())
@@ -3523,6 +3533,11 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) {
 					}
 					title := biliPipTitle(bp)
 					ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.88)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					a.pipShapeButton(c)
+					if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+						a.toggleStealth()
+						a.redraw()
+					}
 					if iconButton(c.Key("pip-restore"), iconPipReturn, 15, white, "回到播放页").Clicked() {
 						a.biliRestoreFromPip()
 					}
@@ -3533,7 +3548,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) {
 				})
 			})
 		}
-		return
+		return nav
 	}
 
 	if b != nil && b.live != nil {
@@ -3587,6 +3602,11 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) {
 				ui.Box(c).Size(6, 6).Radius(3).Background(accent)
 				title := biliFirstNonEmpty(lp.room.Title, lp.room.UName, fmt.Sprintf("直播间 %d", lp.room.RoomID))
 				ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.88)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				a.pipShapeButton(c)
+				if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+					a.toggleStealth()
+					a.redraw()
+				}
 				if iconButton(c.Key("pip-restore"), iconPipReturn, 15, white, "回到直播间").Clicked() {
 					a.biliRestoreFromPip()
 				}
@@ -3596,12 +3616,13 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) {
 				}
 			})
 		}
-		return
+		return nil
 	}
 
 	box.Center().Children(func() {
 		ui.Text(c, tl("在主窗口里选一个视频播放")).FontSize(13).TextColor(vid.muted)
 	})
+	return nil
 }
 
 func (a *app) biliPipProgress(c *ui.Context, bp *biliPlayer, at, dur time.Duration, accent ui.Color) {

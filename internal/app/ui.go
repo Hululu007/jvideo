@@ -83,6 +83,8 @@ func (a *app) view(c *ui.Context) {
 	}
 	c.SetZoom(a.fitZoom())
 	a.syncMinSize(c)
+	a.clearStage = false
+	defer a.syncWindowButtons()
 	var p *page
 	if a.isShortVideo() {
 		p = a.cur()
@@ -105,9 +107,9 @@ func (a *app) view(c *ui.Context) {
 	defer a.mainVideo.end()
 	switch a.mode {
 	case modeHongguo:
-		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.brandMenuOpen || a.hgModalOpen() || a.picViewer.open || a.dl.open
+		a.mainVideo.off = !a.hgPlaying() || a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.hgModalOpen() || a.picViewer.open || a.dl.open
 	case modeBili:
-		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.pipOn || a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.brandMenuOpen || a.biliModalOpen() || a.picViewer.open || a.dl.open
+		a.mainVideo.off = !(a.biliPlaying() || a.biliLivePlaying()) || a.pipOn || a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.biliModalOpen() || a.picViewer.open || a.dl.open
 	case modeNetease:
 		a.mainVideo.off = true
 	default:
@@ -186,7 +188,7 @@ func (a *app) view(c *ui.Context) {
 		onArrow(c, ui.KeyUp, false, func() { a.neteaseStepTrack(-1) })
 	}
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
-	a.playerKeys(c, modalOpen || textFocused)
+	a.playerKeys(c, modalOpen || textFocused, false)
 	// F5 reloads Bilibili's list showing (#351), after the player's keys so
 	// an action bound to F5 there keeps it.
 	if a.mode == modeBili && !modalOpen && !textFocused {
@@ -329,6 +331,9 @@ func (a *app) view(c *ui.Context) {
 			})
 		}
 		root.Children(func() {
+			if a.guestSigner.wv != nil {
+				ui.WebView(c.Key("guest-live-sign-web"), a.guestSigner.wv).Absolute().Top(0).Left(0).Size(2, 2).ZIndex(-3)
+			}
 			if a.split.on {
 				a.splitView(c, content)
 				return
@@ -1428,6 +1433,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
 			c.Focused(a.dmBox) || overBar || overOverlay
 		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned, a.clear)
+		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -1929,6 +1935,9 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 			if !portrait && show[barPip] && iconButton(c.Key("pip"), iconPip, 17, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 				a.setPip(!a.pipOn)
 			}
+			if !portrait && show[barStealth] && iconButton(c.Key("stealth"), iconEyeOff, 17, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+				a.toggleStealth()
+			}
 			a.volumeButton(c)
 			if portrait || show[barPortrait] {
 				if a.portraitButton(c, "portrait", vid.accent).Clicked() {
@@ -1967,6 +1976,7 @@ const (
 	barPip
 	barPortrait
 	barLater
+	barStealth // 隐身模式 (#370)
 	barDanmakuSet
 	barInput
 	barItems
@@ -1986,6 +1996,7 @@ var barWidth = [barItems]float32{
 	barPip:        39,
 	barPortrait:   39,
 	barLater:      39,
+	barStealth:    39,
 	barDanmakuSet: 36,
 	barInput:      270,
 }
@@ -2005,11 +2016,11 @@ func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered bool) 
 		if it == barReverse && (live || !ordered) {
 			continue
 		}
-		if portrait && (it == barPip || it == barPortrait || it == barInput) {
+		if portrait && (it == barPip || it == barPortrait || it == barStealth || it == barInput) {
 			continue
 		}
 		if live {
-			okLive := it == barQuality || it == barClear || it == barPip || it == barPortrait || it == barDanmakuSet ||
+			okLive := it == barQuality || it == barClear || it == barPip || it == barPortrait || it == barStealth || it == barDanmakuSet ||
 				(portrait && it == barDanmaku) || (canSkipLive && it == barSkipLive)
 			if !okLive {
 				continue
@@ -2118,22 +2129,15 @@ func (a *app) pipView(c *ui.Context) {
 			a.redraw()
 		})
 	}
-	if a.mode == modeBili {
-		if a.bili != nil && a.bili.player != nil {
-			for _, k := range a.bound(actSeekBack).combos {
-				c.OnShortcut(k.mods, k.key, func() { a.biliSeekRelative(-5 * time.Second); a.redraw() })
+	var nav func(d int) // 上一个 and 下一个's step, which the wheel and ↑/↓ take too (#371)
+	for key, d := range map[ui.Key]int{ui.KeyDown: 1, ui.KeyUp: -1} {
+		onArrow(c, key, true, func() {
+			if nav != nil {
+				a.pipStep(nav, d)
 			}
-			for _, k := range a.bound(actSeekForward).combos {
-				c.OnShortcut(k.mods, k.key, func() { a.biliSeekRelative(5 * time.Second); a.redraw() })
-			}
-		}
-		for _, k := range a.bound(actVolumeUp).combos {
-			c.OnShortcut(k.mods, k.key, func() { a.nudgeVolume(0.1); a.redraw() })
-		}
-		for _, k := range a.bound(actVolumeDown).combos {
-			c.OnShortcut(k.mods, k.key, func() { a.nudgeVolume(-0.1); a.redraw() })
-		}
+		})
 	}
+	a.playerKeys(c, false, true)
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1); a.redraw() })
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1); a.redraw() })
 	t := *ui.DarkTheme()
@@ -2144,11 +2148,27 @@ func (a *app) pipView(c *ui.Context) {
 	a.syncAwake() // paused here while the main window builds no frame
 	a.pipVideo.begin(a.pip)
 	defer a.pipVideo.end()
-	box := ui.Box(c).Fill().DragWindow()
+	box := ui.Box(c).Fill().DragWindow().HandleInput(func(ev ui.InputEvent) bool {
+		if nav == nil || ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
+			return false
+		}
+		if ev.Precise { // a trackpad's swipe: one step
+			same := ev.Time.Sub(a.swipeAt) < 200*time.Millisecond
+			a.swipeAt = ev.Time
+			if same {
+				return true
+			}
+		}
+		a.pipStep(nav, onOff(ev.DY > 0, 1, -1))
+		return true
+	})
 	box.Children(func() {
 		a.pipVideo.background(c, ui.RGB(0, 0, 0))
+		// Over the background, which takes the wheel: it comes up to box
+		// whatever shows, as the next video loads too.
+		ui.Box(c.Key("pip-wheel")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		if a.mode == modeBili {
-			a.biliPipContent(c, box)
+			nav = a.biliPipContent(c, box)
 			return
 		}
 		p := a.cur()
@@ -2172,6 +2192,11 @@ func (a *app) pipView(c *ui.Context) {
 			}
 			return flying, next
 		}
+		if s != nil && hp == nil {
+			step = func(d int) { a.stepVideo(p, d, time.Now()) }
+			canPrev, canNext = p.idx > 0, p.idx+1 < len(p.list)
+		}
+		defer func() { nav = step }() // set below for 红果
 		switch {
 		case hp != nil:
 			a.pipVideo.video(c, hp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
@@ -2226,10 +2251,6 @@ func (a *app) pipView(c *ui.Context) {
 				}
 			}
 		}
-		if s != nil && hp == nil {
-			step = func(d int) { a.stepVideo(p, d, time.Now()) }
-			canPrev, canNext = p.idx > 0, p.idx+1 < len(p.list)
-		}
 		if fly != nil && !a.clear {
 			a.danmakuLayer(c, "pip-danmaku", !paused, func(w, h float32, late time.Duration, _ dmPointer) ([]dmFlying, time.Duration) {
 				return fly(w, h, late)
@@ -2263,6 +2284,11 @@ func (a *app) pipView(c *ui.Context) {
 					stepButton("pip-next", iconNext, nextLabel, canNext, 1)
 				}
 				ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				a.pipShapeButton(c)
+				if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+					a.toggleStealth()
+					a.redraw()
+				}
 				if iconButton(c.Key("pip-back"), iconPipBack, 16, white, "回到主窗口").Clicked() {
 					a.leavePip()
 					a.redraw()
@@ -2277,6 +2303,28 @@ func (a *app) pipView(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// pipShapeButton is 小窗方向 in 小窗's bar (#371): 自动, 竖屏 or 横屏, a
+// click on it the next of them.
+func (a *app) pipShapeButton(c *ui.Context) {
+	i := 0
+	for j, p := range pipShapes {
+		if p.value == a.pipShape {
+			i = j
+		}
+	}
+	b := ui.ButtonBase(c.Key("pip-shape")).Height(22).PaddingX(7).Radius(6).Center().FocusRing(false).
+		Label(tl("小窗方向：" + pipShapes[i].label)).Tooltip(tl("小窗方向：自动跟随视频 / 固定竖屏 / 固定横屏，点一下切换"))
+	if b.Hovered() {
+		b.Background(ui.RGBA(255, 255, 255, 0.16))
+	}
+	b.Children(func() {
+		ui.Text(c, tl(pipShapes[i].label)).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
+	})
+	if b.Clicked() {
+		a.setPipShape(pipShapes[(i+1)%len(pipShapes)].value)
+	}
 }
 
 // redraw has both windows build again, after a change in the other one.
@@ -3836,6 +3884,11 @@ func (a *app) commentText(c *ui.Context, sh *sheet, cm dy.Comment, size float32,
 			a.openAuthor(a.cur(), name, id)
 		}
 	}
+	// byAuthor reports whether a commenter posted the video. An empty ID or
+	// handle never matches, so a comment missing them is never marked (#364).
+	byAuthor := func(id, handle string) bool {
+		return id != "" && id == sh.v.AuthorID || handle != "" && handle == sh.v.AuthorHandle
+	}
 	if cm.AuthorID == "" && cm.ReplyToID == "" {
 		who := cm.Author
 		if cm.ReplyTo != "" {
@@ -3845,9 +3898,15 @@ func (a *app) commentText(c *ui.Context, sh *sheet, cm dy.Comment, size float32,
 	} else {
 		ui.Row(c.Key("who")).Gap(4).AlignItems(ui.Center).Children(func() {
 			nameBtn("author:"+cm.ID, cm.Author, cm.AuthorID)
+			if byAuthor(cm.AuthorID, cm.AuthorHandle) {
+				biliTag(c, "作者", white, pal.accent)
+			}
 			if cm.ReplyTo != "" {
 				ui.Text(c, "▸").FontSize(nameSize).TextColor(pal.faint)
 				nameBtn("replyto:"+cm.ID, cm.ReplyTo, cm.ReplyToID)
+				if byAuthor(cm.ReplyToID, "") {
+					biliTag(c, "作者", white, pal.accent)
+				}
 			}
 		})
 	}
@@ -4945,5 +5004,6 @@ var (
 	iconFitVideo    = strokeIcon(`<path d="M3 4v16M21 4v16"/><path d="M7 12h4m-2-2 2 2-2 2"/><path d="M17 12h-4m2-2-2 2 2 2"/>`)
 	iconPin         = strokeIcon(pinHeadPath + `<path d="M12 17v5"/>`)
 	iconPinFilled   = fillIcon(pinHeadPath + `<rect x="11.1" y="16.5" width="1.8" height="5.5" rx="0.9"/>`)
+	iconEyeOff      = strokeIcon(`<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/>`)
 	iconWarning     = strokeIcon(`<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/><path d="M12 9v4"/><circle cx="12" cy="17" r=".8" fill="currentColor"/>`)
 )

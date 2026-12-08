@@ -558,8 +558,13 @@ func (l *Live) Pause() {
 	if l.restore != nil {
 		rvp = l.restore.vp
 	}
-	if l.split != nil && l.split.p != nil {
-		l.split.p.Pause()
+	if l.split != nil {
+		// Here, not in Sync: a window out of sight may build no frame
+		// till the video plays again.
+		l.split.resumed.pause(time.Now())
+		if l.split.p != nil {
+			l.split.p.Pause()
+		}
 	}
 	l.syncMeterLocked()
 	vp := l.unlockPinned()

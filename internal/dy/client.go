@@ -3,6 +3,7 @@
 package dy
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/rand"
@@ -17,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -57,6 +59,10 @@ type Client struct {
 	anonNextTry         atomic.Int64
 	anonCooldown        time.Duration
 	downloadIdleTimeout time.Duration
+
+	liveTTWIDMu  sync.Mutex
+	liveTTWID    string
+	liveTTWIDExp time.Time
 }
 
 const (
@@ -327,6 +333,7 @@ type LiveStream struct {
 	// FLV and BackupFLV are the same variant as HTTP-FLV, which comes a few
 	// seconds nearer the live edge than the HLS (#41).
 	FLV, BackupFLV string
+	Codec          string // normalized video codec ("h264", "hevc", or "")
 	H264           bool
 	Level          int
 }
@@ -357,9 +364,10 @@ type rawStreamURL struct {
 					SDKKey string `json:"sdk_key"`
 				} `json:"default_quality"`
 				Qualities []struct {
-					Name   string `json:"name"`
-					SDKKey string `json:"sdk_key"`
-					Level  int    `json:"level"`
+					Name    string `json:"name"`
+					SDKKey  string `json:"sdk_key"`
+					Level   int    `json:"level"`
+					Disable int    `json:"disable"`
 				} `json:"qualities"`
 			} `json:"options"`
 			Data string `json:"stream_data"`
@@ -443,9 +451,32 @@ func liveMapName(key string, res map[string]string) string {
 	}
 }
 
+func sdkParamsCodec(paramsJSON string) (codec string, isH264 bool) {
+	if paramsJSON == "" {
+		return "", false
+	}
+	var params struct {
+		VCodec string `json:"VCodec"`
+	}
+	if json.Unmarshal([]byte(paramsJSON), &params) != nil {
+		return "", false
+	}
+	vc := strings.ToLower(strings.TrimSpace(params.VCodec))
+	switch {
+	case vc == "":
+		return "", false
+	case strings.Contains(vc, "264") || strings.Contains(vc, "avc"):
+		return "h264", true
+	case strings.Contains(vc, "265") || strings.Contains(vc, "hevc") || strings.Contains(vc, "bytevc1"):
+		return "hevc", false
+	default:
+		return vc, false
+	}
+}
+
 func sdkParamsH264(paramsJSON string) bool {
-	var params struct{ VCodec string }
-	return json.Unmarshal([]byte(paramsJSON), &params) == nil && strings.EqualFold(params.VCodec, "h264")
+	_, ok := sdkParamsCodec(paramsJSON)
+	return ok
 }
 
 func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Quality, defaultQuality, hls, h264 string) {
@@ -479,14 +510,23 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 		if primary == "" && secondary == "" {
 			return LiveStream{}, false
 		}
-		isH264 := sdkParamsH264(main.Params)
+		codec, isH264 := sdkParamsCodec(main.Params)
 		if primary == "" {
 			primary, secondary = secondary, ""
-			if !isH264 {
-				isH264 = sdkParamsH264(backup.Params)
+			bakCodec, bakH264 := sdkParamsCodec(backup.Params)
+			if codec == "" {
+				codec = bakCodec
 			}
-		} else if secondary == primary {
-			secondary = ""
+			if !isH264 {
+				isH264 = bakH264
+			}
+		} else {
+			if codec == "" {
+				codec, _ = sdkParamsCodec(backup.Params)
+			}
+			if secondary == primary {
+				secondary = ""
+			}
 		}
 		flv, backupFLV := cmp.Or(httpsURL(main.FLV), flvOf(primary)), cmp.Or(httpsURL(backup.FLV), flvOf(secondary))
 		if flv == "" || flv == backupFLV {
@@ -499,6 +539,7 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 			BackupURL: secondary,
 			FLV:       flv,
 			BackupFLV: backupFLV,
+			Codec:     codec,
 			H264:      isH264,
 			Level:     level,
 		}, true
@@ -506,7 +547,7 @@ func parseLiveStreams(stream rawStreamURL) (streams []LiveStream, qualities []Qu
 
 	if len(stream.SDK.Pull.Options.Qualities) > 0 && len(sdk.Data) > 0 {
 		for _, q := range stream.SDK.Pull.Options.Qualities {
-			if strings.EqualFold(q.SDKKey, "ao") {
+			if strings.EqualFold(q.SDKKey, "ao") || q.Disable == 1 {
 				continue
 			}
 			d, ok := sdk.Data[q.SDKKey]
@@ -798,6 +839,15 @@ func cookieFile() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "cookies.json"), nil
+}
+
+// SignedIn reports whether the client holds a saved user login session.
+func (c *Client) SignedIn() bool {
+	if c == nil {
+		return false
+	}
+	l := c.login.Load()
+	return l != nil && l.cookie != ""
 }
 
 // ReloadCookies reads the login's cookies again, as SaveCookies leaves them.
@@ -1819,7 +1869,7 @@ func (c *Client) searchUsers(keyword string) ([]User, bool, error) {
 		} `json:"user_list"`
 	}
 	q := "search_channel=aweme_user_web&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=0&count=10&keyword=" + url.QueryEscape(keyword)
-	if err := c.getJSON("/aweme/v1/web/discover/search/", q, &r); err != nil {
+	if err := c.getJSONOrPage("/aweme/v1/web/discover/search/", q, &r); err != nil {
 		return nil, false, err
 	}
 	out := make([]User, len(r.List))
@@ -2724,34 +2774,157 @@ func (c *Client) History() Pager[Video] {
 	})
 }
 
+const (
+	liveACNonce   = "__ac_nonce=0123407cc00a9e438deb4"
+	liveTTWIDTTL  = 30 * time.Minute
+	liveMobileUA  = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1"
+	maxShareHops  = 8
+	maxShareBytes = 512 << 10
+)
+
+func hasLoggedInOrTicketGuardCookie(raw string) bool {
+	for part := range strings.SplitSeq(raw, ";") {
+		kv := strings.TrimSpace(part)
+		if kv == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(kv, "=")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if name == "sessionid" || name == "sessionid_ss" || name == "sid_tt" || name == "uid_tt" ||
+			strings.HasPrefix(name, "bd_ticket_guard_") || strings.HasPrefix(name, "passport_") {
+			return true
+		}
+	}
+	return false
+}
+
+func extractCookiePair(raw, wantName string) string {
+	for part := range strings.SplitSeq(raw, ";") {
+		kv := strings.TrimSpace(part)
+		name, val, ok := strings.Cut(kv, "=")
+		if ok && strings.EqualFold(strings.TrimSpace(name), wantName) && strings.TrimSpace(val) != "" {
+			return "ttwid=" + strings.TrimSpace(val)
+		}
+	}
+	return ""
+}
+
+func (c *Client) fetchFreshLiveTTWID(ctx context.Context) string {
+	if c == nil || c.http == nil {
+		return ""
+	}
+	tctx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+	defer cancel()
+
+	for _, method := range []string{http.MethodHead, http.MethodGet} {
+		req, err := http.NewRequestWithContext(tctx, method, "https://live.douyin.com/", nil)
+		if err != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", ua)
+		resp, err := c.http.Do(req)
+		if err != nil {
+			continue
+		}
+		var found string
+		for _, ck := range resp.Cookies() {
+			if ck.Name == "ttwid" && ck.Value != "" {
+				found = "ttwid=" + ck.Value
+				break
+			}
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		resp.Body.Close()
+		if found != "" {
+			return found
+		}
+	}
+	return ""
+}
+
+// liveAnonTTWID returns an anonymous "ttwid=..." cookie pair suitable for
+// live.douyin.com endpoints, never reusing cookies from a logged-in or
+// bd_ticket_guard-tainted session.
+func (c *Client) liveAnonTTWID(ctx context.Context, forceRefresh bool) string {
+	now := c.now()
+	c.liveTTWIDMu.Lock()
+	defer c.liveTTWIDMu.Unlock()
+
+	if !forceRefresh && c.liveTTWID != "" && now.Before(c.liveTTWIDExp) {
+		return c.liveTTWID
+	}
+	if !forceRefresh {
+		if raw := c.cookies().cookie; raw != "" && !hasLoggedInOrTicketGuardCookie(raw) {
+			if pair := extractCookiePair(raw, "ttwid"); pair != "" {
+				c.liveTTWID = pair
+				c.liveTTWIDExp = now.Add(liveTTWIDTTL)
+				return pair
+			}
+		}
+	}
+	if fresh := c.fetchFreshLiveTTWID(ctx); fresh != "" {
+		c.liveTTWID = fresh
+		c.liveTTWIDExp = c.now().Add(liveTTWIDTTL)
+		return fresh
+	}
+	return ""
+}
+
+func (c *Client) liveEnterCookie(ctx context.Context, forceRefresh bool) string {
+	if ttwid := c.liveAnonTTWID(ctx, forceRefresh); ttwid != "" {
+		return ttwid + "; " + liveACNonce
+	}
+	return liveACNonce
+}
+
 // LiveRoom fetches fresh live room details and H.264 HLS streams for webRID
 // from live.douyin.com/webcast/room/web/enter/.
 func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 	if webRID == "" {
 		return Video{}, errors.New("dy: empty live web_rid")
 	}
-	encoded := "aid=6383&app_name=douyin_web&live_id=1&device_platform=web&language=zh-CN&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=MacIntel&browser_name=Chrome&browser_version=131.0.0.0&web_rid=" + url.QueryEscape(webRID)
-	address := "https://live.douyin.com/webcast/room/web/enter/?" + encoded + "&a_bogus=" + url.QueryEscape(c.signer.Sign(encoded, ""))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+	encoded := "aid=6383&app_name=douyin_web&live_id=1&device_platform=web&language=zh-CN&enter_from=web_live&cookie_enabled=true&screen_width=1920&screen_height=1080&browser_language=zh-CN&browser_platform=Win32&browser_name=Chrome&browser_version=130.0.0.0&web_rid=" + url.QueryEscape(webRID)
+
+	doEnter := func(forceRefresh bool) ([]byte, error) {
+		sig := ""
+		if c.signer != nil {
+			sig = c.signer.Sign(encoded, "")
+		}
+		address := "https://live.douyin.com/webcast/room/web/enter/?" + encoded
+		if sig != "" {
+			address += "&a_bogus=" + url.QueryEscape(sig)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", ua)
+		req.Header.Set("Referer", "https://live.douyin.com/"+webRID)
+		req.Header.Set("Cookie", c.liveEnterCookie(ctx, forceRefresh))
+		resp, err := c.http.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("dy: /webcast/room/web/enter/ %s", resp.Status)
+		}
+		return bytes.TrimSpace(b), nil
+	}
+
+	b, err := doEnter(false)
 	if err != nil {
 		return Video{}, err
 	}
-	req.Header.Set("User-Agent", ua)
-	req.Header.Set("Referer", "https://live.douyin.com/"+webRID)
-	if ck := c.requestCookies().cookie; ck != "" {
-		req.Header.Set("Cookie", ck)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return Video{}, err
-	}
-	defer resp.Body.Close()
-	b, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return Video{}, err
-	}
-	if resp.StatusCode != http.StatusOK {
-		return Video{}, fmt.Errorf("dy: /webcast/room/web/enter/ %s", resp.Status)
+	if len(b) == 0 {
+		b, err = doEnter(true)
+		if err != nil {
+			return Video{}, err
+		}
 	}
 	if len(b) == 0 {
 		return Video{}, errors.New("dy: /webcast/room/web/enter/: empty reply")
@@ -2792,6 +2965,165 @@ func (c *Client) LiveRoom(ctx context.Context, webRID string) (Video, error) {
 		v.Live.WebRID = webRID
 	}
 	return v, nil
+}
+
+var (
+	dyShareURLRe        = regexp.MustCompile(`https?://[^\s"'<>]+`)
+	dyShareTitleRe      = regexp.MustCompile(`【([^】]+)】`)
+	dyLiveWebRIDPathRe  = regexp.MustCompile(`(?i)live\.douyin\.com/(\d+)`)
+	dyLiveWebRIDQueryRe = regexp.MustCompile(`(?i)[?&]web_rid=(\d+)`)
+	dyLiveReflowPathRe  = regexp.MustCompile(`(?i)/(?:reflow|share/live)/(\d+)`)
+	dyLiveRoomIDQueryRe = regexp.MustCompile(`(?i)[?&]room_id=(\d+)`)
+	dyLiveHTMLWebRIDRe  = regexp.MustCompile(`"web_rid"\s*:\s*"(\d+)"|web_rid=(\d+)`)
+)
+
+// ResolveLiveShare resolves a Douyin live share link or short URL (including
+// offline rooms that redirect through /reflow/{room_id} to live.douyin.com/)
+// into a canonical web_rid and streamer nickname.
+func ResolveLiveShare(ctx context.Context, rawURL string) (webRID, nickname string, err error) {
+	return resolveLiveShareWithClient(ctx, http.DefaultClient, rawURL)
+}
+
+// ResolveLiveShare resolves a Douyin live share link or short URL using c's HTTP transport.
+func (c *Client) ResolveLiveShare(ctx context.Context, rawURL string) (webRID, nickname string, err error) {
+	hc := http.DefaultClient
+	if c != nil && c.http != nil {
+		hc = c.http
+	}
+	return resolveLiveShareWithClient(ctx, hc, rawURL)
+}
+
+func resolveLiveShareWithClient(ctx context.Context, baseHC *http.Client, rawInput string) (string, string, error) {
+	s := strings.TrimSpace(rawInput)
+	if s == "" {
+		return "", "", errors.New("dy: empty live share URL")
+	}
+	var fallbackNick string
+	if m := dyShareTitleRe.FindStringSubmatch(s); len(m) == 2 {
+		fallbackNick = strings.TrimSpace(m[1])
+	}
+	startURL := dyShareURLRe.FindString(s)
+	if startURL == "" {
+		if strings.HasPrefix(strings.ToLower(s), "live.douyin.com/") || strings.HasPrefix(strings.ToLower(s), "v.douyin.com/") {
+			startURL = "https://" + s
+		} else {
+			return "", "", errors.New("dy: no URL in live share input")
+		}
+	}
+	startURL = strings.TrimRight(startURL, ".,;，。！!）)]】")
+
+	if m := dyLiveWebRIDPathRe.FindStringSubmatch(startURL); len(m) == 2 &&
+		!dyLiveReflowPathRe.MatchString(startURL) && !dyLiveRoomIDQueryRe.MatchString(startURL) {
+		return m[1], fallbackNick, nil
+	}
+
+	if baseHC == nil {
+		baseHC = http.DefaultClient
+	}
+	noRedirectHC := *baseHC
+	noRedirectHC.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
+
+	visited := []string{startURL}
+	curURL := startURL
+	var htmlBody string
+	for range maxShareHops {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, curURL, nil)
+		if err != nil {
+			break
+		}
+		req.Header.Set("User-Agent", liveMobileUA)
+		req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+		resp, err := noRedirectHC.Do(req)
+		if err != nil {
+			if len(visited) == 1 {
+				return "", "", err
+			}
+			break
+		}
+		loc := strings.TrimSpace(resp.Header.Get("Location"))
+		if resp.StatusCode >= 300 && resp.StatusCode < 400 && loc != "" {
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+			base, perr := url.Parse(curURL)
+			if perr != nil {
+				break
+			}
+			next, perr := base.Parse(loc)
+			if perr != nil {
+				break
+			}
+			curURL = next.String()
+			visited = append(visited, curURL)
+			continue
+		}
+		rawHTML, _ := io.ReadAll(io.LimitReader(resp.Body, maxShareBytes))
+		resp.Body.Close()
+		htmlBody = string(rawHTML)
+		break
+	}
+
+	var webRID, roomID string
+	// Scan visited URLs (reverse order prefers most specific room URL while ignoring live.douyin.com/ plaza root).
+	for i := len(visited) - 1; i >= 0; i-- {
+		u := visited[i]
+		if webRID == "" {
+			if m := dyLiveWebRIDQueryRe.FindStringSubmatch(u); len(m) == 2 {
+				webRID = m[1]
+			} else if m := dyLiveWebRIDPathRe.FindStringSubmatch(u); len(m) == 2 {
+				webRID = m[1]
+			}
+		}
+		if roomID == "" {
+			if m := dyLiveReflowPathRe.FindStringSubmatch(u); len(m) == 2 {
+				roomID = m[1]
+			} else if m := dyLiveRoomIDQueryRe.FindStringSubmatch(u); len(m) == 2 {
+				roomID = m[1]
+			}
+		}
+	}
+
+	nickname := fallbackNick
+	if roomID != "" {
+		reflowURL := "https://webcast.amemv.com/webcast/room/reflow/info/?type_id=0&live_id=1&room_id=" + url.QueryEscape(roomID) + "&app_id=1128"
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reflowURL, nil)
+		if err == nil {
+			req.Header.Set("User-Agent", liveMobileUA)
+			if resp, derr := baseHC.Do(req); derr == nil {
+				rawInfo, _ := io.ReadAll(io.LimitReader(resp.Body, maxShareBytes))
+				resp.Body.Close()
+				var info struct {
+					Data struct {
+						Room struct {
+							Owner struct {
+								WebRID   json.RawMessage `json:"web_rid"`
+								Nickname string          `json:"nickname"`
+							} `json:"owner"`
+						} `json:"room"`
+					} `json:"data"`
+				}
+				if json.Unmarshal(rawInfo, &info) == nil {
+					if wr := strings.Trim(strings.TrimSpace(string(info.Data.Room.Owner.WebRID)), `"`); wr != "" && wr != "null" && wr != "0" {
+						webRID = wr
+					}
+					if nn := strings.TrimSpace(info.Data.Room.Owner.Nickname); nn != "" {
+						nickname = nn
+					}
+				}
+			}
+		}
+	}
+
+	if webRID == "" && htmlBody != "" {
+		if m := dyLiveHTMLWebRIDRe.FindStringSubmatch(htmlBody); len(m) >= 3 {
+			webRID = cmp.Or(m[1], m[2])
+		}
+	}
+	if webRID == "" {
+		return "", "", errors.New("dy: unable to resolve live web_rid from share link")
+	}
+	return webRID, nickname, nil
 }
 
 // FollowLive returns the live room previews shown above the followed feed.
