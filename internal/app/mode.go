@@ -385,6 +385,7 @@ func (a *app) setModeEnabled(m appMode, on bool) bool {
 	if a.mode == m {
 		a.switchMode(nextList[0])
 	}
+	a.splitDropDisabled(m)
 	switch m {
 	case modeDouyin:
 		a.douyinDisableCleanup()
@@ -399,7 +400,7 @@ func (a *app) setModeEnabled(m appMode, on bool) bool {
 		a.hubUI.filter = ""
 	}
 	if !a.isSettingsPageVisible(a.settingsPage) {
-		a.settingsPage = settingsModules
+		a.settingsPage = settingsChannels
 	}
 	a.saveSettings()
 	a.toast = "已停用 " + modeTitle(m) + "（可随时重新添加）"
@@ -595,8 +596,7 @@ func (a *app) hgSuspend() {
 		}
 		a.hg.img.clear()
 	}
-	a.mainVideo.hide()
-	a.mainVideo.player = nil
+	a.dropPicture(modeHongguo)
 }
 
 // hgClose cleans up Hongguo resources on window close.
@@ -669,10 +669,11 @@ func (a *app) biliSuspend() {
 		}
 		a.bili.img.clear()
 	}
-	a.mainVideo.hide()
-	a.mainVideo.player = nil
-	a.pipVideo.hide()
-	a.pipVideo.player = nil
+	a.dropPicture(modeBili)
+	if a.mode == modeBili {
+		a.pipVideo.hide()
+		a.pipVideo.player = nil
+	}
 }
 
 // biliClose cleans up Bilibili resources on window close.
@@ -765,7 +766,45 @@ func (a *app) switchMode(next appMode) {
 		a.setFullScreen(false)
 	}
 
-	switch a.mode {
+	out := a.mode
+	if a.split.on && next == a.split.side { // 分屏: the side's mode comes here, this one goes beside it
+		a.split.setSide(onOff(sideable(out), out, modeNone))
+		a.muted, a.split.sideMuted = a.split.sideMuted, a.muted // each pane's sound goes with what it plays
+		a.volume, a.split.sideVolume, a.split.sideVolumeSet = a.sideVolume(), a.volume, true
+	}
+	if !a.split.on || out != a.split.side {
+		a.suspendMode(out)
+	}
+	if a.split.on { // the players changed panes: each surface places its own afresh, hiding none
+		a.mainVideo.player, a.splitVideo.player = nil, nil
+	}
+	a.clearDanmakuCanvases()
+	a.clearPictureClicks()
+
+	a.split.prev = out
+	a.mode = next
+	a.muteAtStart()
+	if a.win != nil {
+		a.win.SetTitle(a.windowTitle())
+	}
+	a.enterMode(next)
+	if a.isShortVideo() && len(a.pages) > 0 {
+		a.paused = a.cur().paused
+		a.fill()
+	}
+	a.applyRate() // the decoders' speed follows the mode showing (#217)
+	if a.split.on {
+		a.applyVolume(a.volume, a.muted) // each player to the sound of the pane it is in now
+		a.redrawerMode(next)
+	}
+	a.saveSettings()
+	a.redraw()
+}
+
+// suspendMode lets m's players and streams go as it leaves the window,
+// keeping where each got to for when it comes back.
+func (a *app) suspendMode(m appMode) {
+	switch m {
 	case modeDouyin:
 		wasLogin := a.loginOpen || a.web.layout || a.login.stop != nil
 		if a.cancelLogin() {
@@ -795,23 +834,24 @@ func (a *app) switchMode(next appMode) {
 		a.mainVideo.hide()
 		a.mainVideo.player = nil
 	case modeHongguo:
-		a.setPip(false)
+		if m == a.mode { // 小窗 shows the main pane's episode, not the side's
+			a.setPip(false)
+		}
 		a.hgSuspend()
 	case modeBili:
-		a.setPip(false)
+		if m == a.mode {
+			a.setPip(false)
+		}
 		a.biliSuspend()
 	case modeNetease:
 		a.neteaseSuspend()
 	}
-	a.clearDanmakuCanvases()
-	a.clearPictureClicks()
+}
 
-	a.mode = next
-	a.muteAtStart()
-	if a.win != nil {
-		a.win.SetTitle(a.windowTitle())
-	}
-	switch next {
+// enterMode makes m ready to show: its service made once, what it shows
+// loaded, its player opened again where it was left.
+func (a *app) enterMode(m appMode) {
+	switch m {
 	case modeHongguo:
 		a.ensureHG()
 		a.hgEnsureActiveLoaded()
@@ -827,13 +867,6 @@ func (a *app) switchMode(next appMode) {
 		}
 		a.startDouyinServices()
 	}
-	if a.isShortVideo() && len(a.pages) > 0 {
-		a.paused = a.cur().paused
-		a.fill()
-	}
-	a.applyRate() // the decoders' speed follows the mode showing (#217)
-	a.saveSettings()
-	a.redraw()
 }
 
 func brandBarLeftFor(goos string) float32 {
@@ -856,7 +889,11 @@ func (a *app) windowButtonsInset(c *ui.Context, pad float32) (left, right float3
 		return pad, pad
 	}
 	bar := c.TitleBar()
-	return bar.Left + pad, bar.Right + pad
+	rightInset := bar.Right
+	if a.splitHorizontal() {
+		rightInset = 0
+	}
+	return bar.Left + pad, rightInset + pad
 }
 
 func (a *app) brandMenuLeft() float32 {
@@ -868,7 +905,7 @@ func (a *app) brandMenuLeft() float32 {
 // instead of being swallowed by a parent DragWindow region.
 func (a *app) brandSwitcher(c *ui.Context) {
 	b := ui.ButtonBase(c.Key("brand-switcher")).Row().Height(34).Padding(0, 10, 0, 6).Gap(7).Radius(10).
-		AlignItems(ui.Center).FocusRing(false).Label("切换模式")
+		AlignItems(ui.Center).FocusRing(false).Label(tl("切换模式"))
 	switch {
 	case a.brandMenuOpen:
 		b.Background(pal.press).Border(1, pal.hairline)
@@ -877,7 +914,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 	}
 	b.Children(func() {
 		ui.Image(c, a.brandLogo()).Size(22, 22)
-		ui.Text(c, a.windowTitle()).FontSize(16).FontWeight(700).TextColor(pal.text).SingleLine()
+		ui.Text(c, tl(a.windowTitle())).FontSize(16).FontWeight(700).TextColor(pal.text).SingleLine()
 		ui.Icon(c, iconChevronDown).Size(13, 13).TextColor(onOff(a.brandMenuOpen || b.Hovered(), pal.text, pal.muted))
 	})
 	if b.Clicked() {
@@ -900,43 +937,14 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			return false
 		})
 
-	type modeItem struct {
-		mode  appMode
-		icon  *ui.Bitmap
-		title string
-	}
-	items := []modeItem{
-		{
-			mode:  modeDouyin,
-			icon:  logo,
-			title: "抖音",
-		},
-		{
-			mode:  modeHongguo,
-			icon:  hongguoLogo,
-			title: "红果短剧",
-		},
-		{
-			mode:  modeBili,
-			icon:  biliLogo,
-			title: "哔哩哔哩",
-		},
-		{
-			mode:  modeNetease,
-			icon:  neteaseLogo,
-			title: "网易云音乐",
-		},
-	}
-
-	ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(220).Padding(6).Gap(4).Radius(14).
+	ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(248).Padding(6).Gap(4).Radius(14).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75).Children(func() {
-		for _, it := range items {
-			if !a.isModeEnabled(it.mode) {
-				continue
-			}
-			active := a.mode == it.mode
-			b := ui.ButtonBase(c.Key("mode:"+it.mode.String())).Row().Padding(8, 10).Gap(10).Radius(10).
-				AlignItems(ui.Center).FocusRing(false).Label("切换到 " + it.title)
+		for _, m := range a.visibleModes() {
+			active := a.mode == m
+			beside := a.split.on && m == a.split.side
+			title := modeTitle(m)
+			b := ui.ButtonBase(c.Key("mode:"+m.String())).Row().Padding(8, 10).Gap(10).Radius(10).
+				AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 " + title)).Drag(modeDrag{mode: m})
 			switch {
 			case b.Hovered():
 				b.Background(pal.hover)
@@ -944,9 +952,14 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 				b.Background(pal.press)
 			}
 			b.Children(func() {
-				ui.Image(c, it.icon).Size(24, 24)
-				ui.Text(c, it.title).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
-					TextColor(onOff(active, pal.strong, pal.text)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				ui.Image(c, modeLogo(m)).Size(24, 24)
+				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, tl(title)).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
+						TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
+					if beside {
+						ui.Text(c, tl("在副栏播放 · 点这里换到主栏")).FontSize(11).TextColor(pal.muted).SingleLine()
+					}
+				})
 				ui.Box(c).Size(14, 14).Center().Children(func() {
 					if active {
 						ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
@@ -954,10 +967,14 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 				})
 			})
 			if b.Clicked() {
-				a.switchMode(it.mode)
+				a.switchMode(m)
+			}
+			if b.Dragging() { // the menu and its backdrop go, for the drop targets under them
+				a.brandMenuOpen = false
 			}
 		}
 
+		a.brandMenuSplitActions(c)
 		ui.Box(c.Key("mode-manage-sep")).Height(1).Margin(2, 6).Background(pal.hairline)
 		disabledCount := len(a.disabledModeList())
 		manageLabel := "管理功能模块"
@@ -965,14 +982,14 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			manageLabel = "添加更多功能"
 		}
 		mb := ui.ButtonBase(c.Key("mode:manage-modules")).Row().Padding(8, 10).Gap(8).Radius(10).
-			AlignItems(ui.Center).FocusRing(false).Label(manageLabel)
+			AlignItems(ui.Center).FocusRing(false).Label(tl(manageLabel))
 		if mb.Hovered() {
 			mb.Background(pal.hover)
 		}
 		mb.Children(func() {
 			ui.Icon(c, onOff(disabledCount > 0, iconPlus, iconSettings)).Size(15, 15).
 				TextColor(onOff(disabledCount > 0, pal.accent, pal.muted))
-			ui.Text(c, manageLabel).FontSize(13).FontWeight(onOff(disabledCount > 0, 600, 500)).
+			ui.Text(c, tl(manageLabel)).FontSize(13).FontWeight(onOff(disabledCount > 0, 600, 500)).
 				TextColor(onOff(disabledCount > 0, pal.accent, pal.muted)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if disabledCount > 0 {
 				ui.Text(c, fmt.Sprintf("+%d", disabledCount)).FontSize(11.5).FontWeight(600).
@@ -981,7 +998,23 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 		})
 		if mb.Clicked() {
 			a.brandMenuOpen = false
-			a.openSettings(settingsModules)
+			a.openSettings(settingsChannels)
+		}
+
+		// 退出 Jvideo (#261): shares the same quit path as the tray's 退出.
+		qb := ui.ButtonBase(c.Key("mode:quit")).Row().Padding(8, 10).Gap(8).Radius(10).
+			AlignItems(ui.Center).FocusRing(false).Label(tl("退出 Jvideo"))
+		if qb.Hovered() {
+			qb.Background(pal.hover)
+		}
+		qb.Children(func() {
+			ui.Icon(c, iconLogout).Size(15, 15).TextColor(pal.muted)
+			ui.Text(c, tl("退出 Jvideo")).FontSize(13).FontWeight(500).
+				TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		})
+		if qb.Clicked() {
+			a.brandMenuOpen = false
+			a.quit()
 		}
 	})
 }

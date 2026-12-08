@@ -1003,6 +1003,7 @@ func mapSeriesDetail(m *model.Series) Series {
 		Finished:      finished,
 		ReleaseStatus: releaseStatus,
 		ContentType:   int(m.ContentType),
+		FollowCount:   m.FollowCount,
 	}
 
 	var actors []string

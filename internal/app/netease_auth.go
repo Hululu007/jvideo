@@ -248,7 +248,7 @@ func (a *app) neteaseAvatar(c *ui.Context, n *neteaseApp, rawURL, name string, s
 			initial = string(r)
 			break
 		}
-		ui.Text(c, initial).FontSize(size * 0.45).FontWeight(700).TextColor(pal.muted)
+		ui.Text(c, tl(initial)).FontSize(size * 0.45).FontWeight(700).TextColor(pal.muted)
 	})
 }
 
@@ -263,12 +263,12 @@ func (a *app) neteaseAccountCapsule(c *ui.Context, nameW float32) {
 			label = "网易云账号"
 		}
 		btn := ui.ButtonBase(c.Key("netease-account")).Height(32).Padding(0, 11, 0, 5).Gap(7).Radius(16).
-			AlignItems(ui.Center).FocusRing(false).Label(label)
+			AlignItems(ui.Center).FocusRing(false).Label(tl(label))
 		on := n.accountOpen
 		btn.Background(onOff(on || btn.Hovered(), pal.pillHoverBg, pal.pillBg)).
 			Border(1, onOff(on || n.account.IsVIP(), pal.accent.Alpha(0.5), pal.pillBorder)).Children(func() {
 			a.neteaseAvatar(c, n, n.account.AvatarURL, label, 22)
-			ui.Text(c, label).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
+			ui.Text(c, tl(label)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(pal.text).SingleLine().MaxWidth(nameW)
 		})
 		if btn.Clicked() {
 			n.accountOpen = !n.accountOpen
@@ -277,10 +277,10 @@ func (a *app) neteaseAccountCapsule(c *ui.Context, nameW float32) {
 	}
 	if n.svc != nil {
 		btn := ui.ButtonBase(c.Key("netease-login")).Height(32).PaddingX(12).Gap(6).Radius(16).
-			AlignItems(ui.Center).FocusRing(false).Label("登录")
+			AlignItems(ui.Center).FocusRing(false).Label(tl("登录"))
 		btn.Background(onOff(btn.Hovered(), pal.pillHoverBg, pal.pillBg)).Border(1, pal.pillBorder).Children(func() {
 			ui.Icon(c, iconUser).Size(14, 14).TextColor(pal.text)
-			ui.Text(c, "登录").FontSize(12.5).FontWeight(500).TextColor(pal.text)
+			ui.Text(c, tl("登录")).FontSize(12.5).FontWeight(500).TextColor(pal.text)
 		})
 		if btn.Clicked() {
 			a.neteaseOpenLogin()
@@ -297,31 +297,31 @@ func (a *app) neteaseLoginDialog(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.56))
 		panel.Width(356).Padding(22, 24).Gap(14).Radius(18).
 			AlignItems(ui.Center).Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 20, 48, -12, pal.cardShadow).Label("扫码登录网易云音乐")
+			Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("扫码登录网易云音乐"))
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Children(func() {
 				if neteaseLogo != nil {
 					ui.Image(c, neteaseLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
 				}
-				ui.Text(c, "扫码登录网易云音乐").FontSize(15.5).FontWeight(700).TextColor(pal.strong)
+				ui.Text(c, tl("扫码登录网易云音乐")).FontSize(15.5).FontWeight(700).TextColor(pal.strong)
 			})
 			if iconButton(c.Key("netease-login-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				a.neteaseCloseLogin()
 			}
 		})
 
-		ui.Text(c, "登录后同步我喜欢的音乐、自建/收藏歌单、每日推荐与会员高音质").
+		ui.Text(c, tl("登录后同步我喜欢的音乐、自建/收藏歌单、每日推荐与会员高音质")).
 			FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
 
 		ui.Box(c.Key("netease-qr-frame")).Size(216, 216).Padding(12).Radius(14).
 			Background(white).Border(1, pal.hairline).Center().Children(func() {
 			switch {
 			case n.qrLoading:
-				ui.Text(c, "正在生成二维码…").FontSize(12.5).TextColor(ui.Hex("#555a66"))
+				ui.Text(c, tl("正在生成二维码…")).FontSize(12.5).TextColor(ui.Hex("#555a66"))
 			case n.qrErr != "":
 				ui.Column(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, n.qrErr).FontSize(12).TextColor(neteaseAccent).TextAlign(ui.Center).MaxLines(3)
-					if ui.Button(c.Key("netease-qr-retry"), "重新获取").Clicked() {
+					ui.Text(c, tl(n.qrErr)).FontSize(12).TextColor(neteaseAccent).TextAlign(ui.Center).MaxLines(3)
+					if ui.Button(c.Key("netease-qr-retry"), tl("重新获取")).Clicked() {
 						a.neteaseStartQR()
 					}
 				})
@@ -330,14 +330,14 @@ func (a *app) neteaseLoginDialog(c *ui.Context) {
 				if n.qrStatus == netease.QRExpired {
 					ui.Column(c.Key("netease-qr-expired")).Absolute().Top(0).Left(0).Right(0).Bottom(0).
 						Background(ui.RGBA(0, 0, 0, 0.74)).Center().Gap(10).Children(func() {
-						ui.Text(c, "二维码已过期").FontSize(13).FontWeight(600).TextColor(white)
-						if ui.Button(c.Key("netease-qr-refresh"), "点击刷新").Clicked() {
+						ui.Text(c, tl("二维码已过期")).FontSize(13).FontWeight(600).TextColor(white)
+						if ui.Button(c.Key("netease-qr-refresh"), tl("点击刷新")).Clicked() {
 							a.neteaseStartQR()
 						}
 					})
 				}
 			default:
-				ui.Text(c, "二维码准备中…").FontSize(12.5).TextColor(ui.Hex("#555a66"))
+				ui.Text(c, tl("二维码准备中…")).FontSize(12.5).TextColor(ui.Hex("#555a66"))
 			}
 		})
 
@@ -351,14 +351,14 @@ func (a *app) neteaseLoginDialog(c *ui.Context) {
 			case netease.QRExpired:
 				col = ui.Hex("#ff9f43")
 			}
-			ui.Text(c, n.qrMsg).FontSize(13).FontWeight(weight).TextColor(col).TextAlign(ui.Center)
+			ui.Text(c, tl(n.qrMsg)).FontSize(13).FontWeight(weight).TextColor(col).TextAlign(ui.Center)
 		}
 
 		ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("netease-qr-reload"), "刷新二维码").Disabled(n.qrLoading).Clicked() {
+			if ui.Button(c.Key("netease-qr-reload"), tl("刷新二维码")).Disabled(n.qrLoading).Clicked() {
 				a.neteaseStartQR()
 			}
-			if ui.Button(c.Key("netease-qr-cancel"), "取消").Clicked() {
+			if ui.Button(c.Key("netease-qr-cancel"), tl("取消")).Clicked() {
 				a.neteaseCloseLogin()
 			}
 		})
@@ -378,7 +378,7 @@ func (a *app) neteaseAccountDialog(c *ui.Context) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(320).Padding(20, 22).Gap(14).Radius(16).
 			AlignItems(ui.Stretch).Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 18, 44, -10, pal.cardShadow).Label("网易云音乐账号")
+			Shadow(0, 18, 44, -10, pal.cardShadow).Label(tl("网易云音乐账号"))
 		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 			name := strings.TrimSpace(acc.Nickname)
 			if name == "" {
@@ -386,14 +386,14 @@ func (a *app) neteaseAccountDialog(c *ui.Context) {
 			}
 			a.neteaseAvatar(c, n, acc.AvatarURL, name, 48)
 			ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, name).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
+				ui.Text(c, tl(name)).FontSize(15.5).FontWeight(700).TextColor(pal.strong).SingleLine()
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					if acc.IsVIP() {
 						ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(pal.accent.Alpha(0.16)).Children(func() {
-							ui.Text(c, "黑胶 VIP").FontSize(10.5).FontWeight(600).TextColor(pal.accent)
+							ui.Text(c, tl("黑胶 VIP")).FontSize(10.5).FontWeight(600).TextColor(pal.accent)
 						})
 					} else {
-						ui.Text(c, "普通会员").FontSize(11.5).TextColor(pal.muted)
+						ui.Text(c, tl("普通会员")).FontSize(11.5).TextColor(pal.muted)
 					}
 				})
 			})
@@ -403,7 +403,7 @@ func (a *app) neteaseAccountDialog(c *ui.Context) {
 		})
 
 		if acc.Signature != "" {
-			ui.Text(c, acc.Signature).FontSize(12).TextColor(pal.muted).MaxLines(2)
+			ui.Text(c, tl(acc.Signature)).FontSize(12).TextColor(pal.muted).MaxLines(2)
 		}
 
 		ui.Box(c).Height(1).Background(pal.hairline)
@@ -413,11 +413,11 @@ func (a *app) neteaseAccountDialog(c *ui.Context) {
 				ui.Text(c, fmt.Sprintf("UID %d", acc.UserID)).FontSize(12).TextColor(pal.faint)
 			}
 			ui.Spacer(c)
-			ui.Text(c, fmt.Sprintf("红心 %d 首", len(n.likedIDs))).FontSize(12).TextColor(pal.muted)
+			ui.Text(c, tl(fmt.Sprintf("红心 %d 首", len(n.likedIDs)))).FontSize(12).TextColor(pal.muted)
 		})
 
 		ui.Row(c).Gap(10).Justify(ui.End).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("netease-acc-logout"), onOff(n.logoutBusy, "退出中…", "退出登录")).Disabled(n.logoutBusy).Clicked() {
+			if ui.Button(c.Key("netease-acc-logout"), tl(onOff(n.logoutBusy, "退出中…", "退出登录"))).Disabled(n.logoutBusy).Clicked() {
 				a.neteaseLogout()
 			}
 		})

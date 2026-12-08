@@ -128,17 +128,17 @@ func (a *app) picViewerDialog(c *ui.Context) {
 		if dialogLabel == "" {
 			dialogLabel = "查看评论图片"
 		}
-		panel.Gap(10).Padding(12, 16, 16, 16).Radius(14).Background(ui.RGBA(18, 20, 28, 0.94)).Label(dialogLabel)
+		panel.Gap(10).Padding(12, 16, 16, 16).Radius(14).Background(ui.RGBA(18, 20, 28, 0.94)).Label(tl(dialogLabel))
 
 		ui.Row(c.Key("bar")).Gap(8).AlignItems(ui.Center).Children(func() {
 			title := "图片预览"
 			if len(v.pics) > 1 {
 				title = fmt.Sprintf("%d / %d", v.idx+1, len(v.pics))
 			}
-			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(vid.text).Grow(1)
+			ui.Text(c, tl(title)).FontSize(13).FontWeight(600).TextColor(vid.text).Grow(1)
 
 			toolBtn := func(key string, icon *ui.SVG, label string) bool {
-				b := ui.ButtonBase(c.Key(key)).Size(28, 28).Radius(7).Center().FocusRing(false).Label(label)
+				b := ui.ButtonBase(c.Key(key)).Size(28, 28).Radius(7).Center().FocusRing(false).Label(tl(label))
 				if b.Hovered() {
 					b.Background(ui.RGBA(255, 255, 255, 0.12))
 				}
@@ -150,7 +150,7 @@ func (a *app) picViewerDialog(c *ui.Context) {
 			if toolBtn("zoom-out", iconZoomOut, "缩小") {
 				v.setZoom(v.zoom - 0.25)
 			}
-			pct := ui.ButtonBase(c.Key("zoom-reset")).Padding(4, 6).Radius(6).FocusRing(false).Label("重置缩放")
+			pct := ui.ButtonBase(c.Key("zoom-reset")).Padding(4, 6).Radius(6).FocusRing(false).Label(tl("重置缩放"))
 			if pct.Hovered() {
 				pct.Background(ui.RGBA(255, 255, 255, 0.12))
 			}
@@ -176,7 +176,7 @@ func (a *app) picViewerDialog(c *ui.Context) {
 
 		ui.Row(c.Key("stage-row")).Gap(10).AlignItems(ui.Center).Children(func() {
 			if len(v.pics) > 1 {
-				nav := ui.ButtonBase(c.Key("prev-pic")).Size(34, 34).Radius(17).Center().FocusRing(false).Label("上一张")
+				nav := ui.ButtonBase(c.Key("prev-pic")).Size(34, 34).Radius(17).Center().FocusRing(false).Label(tl("上一张"))
 				nav.Background(onOff(nav.Hovered(), ui.RGBA(255, 255, 255, 0.22), ui.RGBA(255, 255, 255, 0.1)))
 				nav.Children(func() { ui.Icon(c, iconBack).Size(16, 16).TextColor(white) })
 				if nav.Clicked() {
@@ -200,7 +200,7 @@ func (a *app) picViewerDialog(c *ui.Context) {
 			boxW := min(stageW, max(float32(240), drawW))
 			boxH := min(stageH, max(float32(200), drawH))
 
-			canvas := ui.ButtonBase(c.Key("pic-canvas")).Size(boxW, boxH).Padding(0).Radius(8).Clip().Center().FocusRing(false).Label("切换图片缩放")
+			canvas := ui.ButtonBase(c.Key("pic-canvas")).Size(boxW, boxH).Padding(0).Radius(8).Clip().Center().FocusRing(false).Label(tl("切换图片缩放"))
 			canvas.HandleInput(func(ev ui.InputEvent) bool {
 				oldZoom := v.zoom
 				switch ev.Kind {
@@ -232,7 +232,7 @@ func (a *app) picViewerDialog(c *ui.Context) {
 			v.panY = max(-limitY, min(v.panY, limitY))
 			canvas.Children(func() {
 				if bmp == nil {
-					ui.Text(c, "图片载入中…").FontSize(13).TextColor(vid.muted)
+					ui.Text(c, tl("图片载入中…")).FontSize(13).TextColor(vid.muted)
 					return
 				}
 				if player != nil {
@@ -247,7 +247,7 @@ func (a *app) picViewerDialog(c *ui.Context) {
 			}
 
 			if len(v.pics) > 1 {
-				nav := ui.ButtonBase(c.Key("next-pic")).Size(34, 34).Radius(17).Center().FocusRing(false).Label("下一张")
+				nav := ui.ButtonBase(c.Key("next-pic")).Size(34, 34).Radius(17).Center().FocusRing(false).Label(tl("下一张"))
 				nav.Background(onOff(nav.Hovered(), ui.RGBA(255, 255, 255, 0.22), ui.RGBA(255, 255, 255, 0.1)))
 				nav.Children(func() { ui.Icon(c, iconNext).Size(16, 16).TextColor(white) })
 				if nav.Clicked() {
@@ -394,7 +394,7 @@ func (a *app) saveCommentPic(rawURL string) {
 		ext := guessImageExt(rawURL, data)
 		dest, err := mygo.Dialog.Save(mygo.SaveDialogOptions{
 			Parent:      win,
-			Title:       saveTitle,
+			Title:       tl(saveTitle),
 			DefaultPath: saveBase + ext,
 		})
 		if err != nil || dest == "" {

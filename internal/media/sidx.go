@@ -559,7 +559,7 @@ func parseInitStsd(payload []byte, meta *InitTrackMeta) error {
 			}
 		default:
 			if name, ok := tsUncarriedCodecs[entry.typ]; ok {
-				return fmt.Errorf("media: the remux bridge cannot carry %s; pick an H.264/HEVC + AAC track", name)
+				return fmt.Errorf("media: the remux bridge cannot carry %s; pick an H.264/HEVC + AAC track: %w", name, errNotMuxable)
 			}
 		}
 	}

@@ -377,7 +377,7 @@ func (s *seekWait) spinning(c *ui.Context, playing bool, pos time.Duration) bool
 func seekSpinner(c *ui.Context, key string) {
 	ui.Column(c.Key(key)).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().ZIndex(13).Children(func() {
 		ui.Box(c).Size(56, 56).Radius(28).Background(ui.RGBA(0, 0, 0, 0.55)).Center().PassThrough().Children(func() {
-			ui.Spinner(c).Size(26, 26).TextColor(white).Label("正在缓冲")
+			ui.Spinner(c).Size(26, 26).TextColor(white).Label(tl("正在缓冲"))
 		})
 	})
 }

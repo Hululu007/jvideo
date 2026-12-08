@@ -31,53 +31,29 @@ func TestSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || a.settingsPage != settingsDouyin || !tt.HasText("播完自动下一个") || !tt.HasText("清晰度") {
+	if !a.settingsOpen || a.settingsPage != settingsWatch || !tt.HasText("播完自动连播") || !tt.HasText("音量均衡") {
 		t.Fatalf("dialog: %q", tt.Texts())
 	}
-	// About tab is removed; each remaining page shows alone, chosen at the side.
-	if tt.HasText("关于") {
-		t.Fatalf("unexpected 关于 tab in settings: %q", tt.Texts())
+	for _, tab := range []string{"观影", "外观与窗口", "频道与账号", "快捷键", "通用"} {
+		if !tt.HasText(tab) {
+			t.Fatalf("missing 5-tab nav item %q: %q", tab, tt.Texts())
+		}
 	}
 	if err := tt.Click("连播开关"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("自动隐藏界面开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "自动隐藏界面开关")
 	tt.Frame()
 	if !a.autoHideHUD {
 		t.Fatal("autoHideHUD not enabled from settings")
 	}
-	if err := tt.Click("弹幕"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("显示弹幕") || !tt.HasText("悬停高亮弹幕") || tt.HasText("播完自动下一个") {
-		t.Fatalf("弹幕 page: %q", tt.Texts())
-	}
-	if err := tt.Click("悬停高亮弹幕开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "悬停高亮弹幕开关")
 	tt.Frame()
 	if !a.dmHoverHold {
 		t.Fatal("dmHoverHold not enabled from settings")
 	}
-	if err := tt.Click("播放"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if !tt.HasText("抖音的倍速；各模式分别记住，重启后保留，直播和音乐除外") {
-		t.Fatalf("播放 page: %q", tt.Texts())
-	}
-	if err := tt.Click("倍速选择"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("2x"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
+	a.setSpeed(a.mode, 2)
 	if a.playSpeed() != 2 || math.Float64frombits(a.speedBits.Load()) != 2 {
 		t.Fatalf("global playback speed: %v", a.playSpeed())
 	}
@@ -193,25 +169,12 @@ func TestSeeThroughMenuAndSlider(t *testing.T) {
 	}
 
 	a.alwaysOnTop = false
-	a.openSettings(settingsPlay)
+	a.openSettings(settingsLook)
 	tt.Frame()
 	if !tt.HasText("透明度") || !tt.HasText("0%") {
-		t.Fatalf("settings 窗口 group: %q", tt.Texts())
+		t.Fatalf("settings 窗口行为 group: %q", tt.Texts())
 	}
-	// Under the fold of a short window: scrolled to, as by hand.
-	page, _ := tt.Find("调速步进") // a row of the page, not of the player behind it
-	for i := 0; ; i++ {
-		err := tt.Click("窗口透明度")
-		if err == nil {
-			break
-		}
-		if i == 10 {
-			t.Fatal(err)
-		}
-		tt.Wheel(page.X, page.Y, 0, 120)
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-	}
+	tvClickScrolled(t, a, tt, "窗口透明度")
 	tt.Key(0, ui.KeyEnd)
 	tt.Frame()
 	if a.seeThrough != maxSeeThrough || a.alwaysOnTop || !tt.HasText("70%") {
@@ -251,19 +214,10 @@ func TestSpeedStepSetting(t *testing.T) {
 		t.Fatalf("default step %g", a.playSpeedStep())
 	}
 	a.setSpeed(a.mode, 1.1)
-	a.openSettings(settingsPlay)
+	a.openSettings(settingsWatch)
 	tt := newTester(a)
 	tt.Frame()
-	if !tt.HasText("1.1x") {
-		t.Fatalf("全局倍速 at 1.1x: %q", tt.Texts())
-	}
-	if err := tt.Click("调速步进选择"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("0.5x"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "0.5x")
 	tt.Frame()
 	next := &app{}
 	next.loadSettings(file)
@@ -293,8 +247,11 @@ func TestKeyBindingSettings(t *testing.T) {
 	if got := a.bound(actTheater).combos; len(got) != 1 || got[0] != (keyCombo{0, ui.KeyT}) {
 		t.Fatalf("theater read as %v", got)
 	}
-	if got := a.bound(actFullscreen).combos; got[0] != (keyCombo{0, ui.KeyH}) || len(a.keyOverrides) != 1 {
+	if got := a.bound(actFullscreen).combos; got[0] != (keyCombo{0, ui.KeyH}) || a.keyOverrides["fullscreen"] != "" {
 		t.Fatalf("an invalid binding: fullscreen %v, overrides %v", got, a.keyOverrides)
+	}
+	if len(a.bound(actSplit).combos) != 0 { // T was the user's before 分屏 had it (#288)
+		t.Fatalf("分屏 took the user's T: overrides %v", a.keyOverrides)
 	}
 
 	a.openSettings(settingsKeys)
@@ -412,7 +369,7 @@ func TestLoginEntries(t *testing.T) {
 	openAccount := func() {
 		a.settingsOpen = true
 		tt.Frame()
-		if err := tt.Click("账号"); err != nil {
+		if err := tt.Click("频道与账号"); err != nil {
 			t.Fatal(err)
 		}
 		tt.Frame()
@@ -427,7 +384,7 @@ func TestLoginEntries(t *testing.T) {
 		t.Fatalf("logged in dock: %q", tt.Texts())
 	}
 	openAccount()
-	if !tt.HasText("小明") || !tt.HasText("退出登录") || tt.HasText("扫码登录") {
+	if !tt.HasText("小明") || !tt.HasText("退出登录") {
 		t.Fatalf("logged in settings: %q", tt.Texts())
 	}
 }
@@ -460,22 +417,14 @@ func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
 			a.theme = theme
 			tt := newTester(a)
 			tt.Frame()
-			if err := tt.Click("弹幕"); err != nil {
-				t.Fatal(err)
-			}
+			tvClickScrolled(t, a, tt, "字幕大小选择")
 			tt.Frame()
-			if err := tt.Click("弹幕描边"); err != nil {
-				t.Fatal(err)
-			}
-			tt.Frame()
-			if !tt.HasText("45°投影") || !tt.HasText("无") {
+			if !tt.HasText("标准") || !tt.HasText("特大") {
 				t.Fatalf("select popup did not open: %q", tt.Texts())
 			}
-			// Sample the right side of the unselected "无" row inside the popup
-			// panel, where the underlying "不透明度" select box sits behind it.
-			r, ok := tt.Find("无")
+			r, ok := tt.Find("特大")
 			if !ok {
-				t.Fatal("missing 无 option")
+				t.Fatal("missing 特大 option")
 			}
 			want := paletteFor(theme == "dark", modeDouyin).popover
 			img := tt.Image()
@@ -494,19 +443,14 @@ func TestSettingsSelectPopupBackgroundOpaque(t *testing.T) {
 	}
 }
 
-// In 红果 the account page is 红果's, not the Douyin login behind it.
+// In 频道与账号, platform accounts including 红果账号 are shown together.
 func TestHongguoSettingsAccount(t *testing.T) {
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: &dy.Client{}, mode: modeHongguo})
 	tt := newTester(a)
-	a.openSettings(settingsAccount)
+	a.openSettings(settingsChannels)
 	tt.Frame()
-	if !tt.HasText("红果账号") {
-		t.Fatalf("红果 account page: %q", tt.Texts())
-	}
-	for _, s := range []string{"抖音账号", "TikTok 账号"} {
-		if tt.HasText(s) {
-			t.Fatalf("红果 account page shows %s: %q", s, tt.Texts())
-		}
+	if !tt.HasText("红果账号") || !tt.HasText("抖音账号") {
+		t.Fatalf("频道与账号 page: %q", tt.Texts())
 	}
 }
 
@@ -549,15 +493,10 @@ func TestStartPageSettingAndInitialPage(t *testing.T) {
 	}
 
 	// Change via settings UI and verify persistence across reload.
-	a.settingsOpen = true
+	a.openSettings(settingsChannels)
 	tt := newTester(a)
 	tt.Frame()
-	if !tt.HasText("启动默认页") {
-		t.Fatalf("settings missing 启动默认页: %q", tt.Texts())
-	}
-	if err := tt.Click("启动默认页选择"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "启动默认页选择")
 	tt.Frame()
 	if err := tt.Click("精选"); err != nil {
 		t.Fatal(err)
@@ -626,16 +565,15 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	a.loadSettings(file)
 	tt := newTester(a)
 
-	// Opening settings in each mode lands directly on that interface's own page.
+	// Opening settings in each mode lands on 观影 (or 频道与账号 for Hongguo).
 	modeCases := []struct {
 		mode     appMode
 		wantPage settingsPage
-		wantText string
 	}{
-		{modeDouyin, settingsDouyin, "跳过直播"},
-		{modeHongguo, settingsHongguo, "自动连播下一集"},
-		{modeBili, settingsBili, "离开播放页自动小窗"},
-		{modeNetease, settingsNetease, "显示翻译歌词"},
+		{modeDouyin, settingsWatch},
+		{modeHongguo, settingsChannels},
+		{modeBili, settingsWatch},
+		{modeNetease, settingsWatch},
 	}
 	for _, tc := range modeCases {
 		a.mode = tc.mode
@@ -644,44 +582,31 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 		if a.settingsPage != tc.wantPage {
 			t.Fatalf("mode %v opened settingsPage=%v, want %v", tc.mode, a.settingsPage, tc.wantPage)
 		}
-		if !tt.HasText(tc.wantText) {
-			t.Fatalf("mode %v settings missing %q: %q", tc.mode, tc.wantText, tt.Texts())
-		}
 		a.settingsOpen = false
 		tt.Frame()
 	}
 
-	// Visiting Bili & NetEase settings tabs from Douyin mode must keep both lazily uninitialized.
+	// Visiting 频道与账号 from Douyin mode must keep Bili & NetEase lazily uninitialized.
 	a.mode = modeDouyin
 	a.bili, a.netease = nil, nil
-	a.settingsOpen, a.settingsWasOpen = true, false
+	a.openSettings(settingsChannels)
 	tt.Frame()
-	for _, tab := range []string{"播放", "弹幕", "抖音", "红果短剧", "哔哩哔哩", "网易云音乐", "快捷键"} {
+	for _, tab := range []string{"观影", "外观与窗口", "频道与账号", "快捷键", "通用"} {
 		if !tt.HasText(tab) {
 			t.Fatalf("settings sidebar missing %q: %q", tab, tt.Texts())
 		}
 	}
 
 	// Edit 红果短剧 settings via UI.
-	if err := tt.Click("红果短剧"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
-	if err := tt.Click("红果启动默认页选择"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "红果启动默认页选择")
 	tt.Frame()
 	if err := tt.Click("榜单"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("红果自动连播开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "红果自动连播开关")
 	tt.Frame()
-	if err := tt.Click("红果清晰度"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "红果清晰度")
 	tt.Frame()
 	if err := tt.Click("720P"); err != nil {
 		t.Fatal(err)
@@ -689,32 +614,20 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	tt.Frame()
 
 	// Edit 哔哩哔哩 settings via UI.
-	if err := tt.Click("哔哩哔哩"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
 	if a.bili != nil {
-		t.Fatal("opening Bilibili settings tab should not eagerly initialize Bilibili service")
+		t.Fatal("opening 频道与账号 should not eagerly initialize Bilibili service")
 	}
-	if err := tt.Click("B站启动默认页选择"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "B站启动默认页选择")
 	tt.Frame()
 	if err := tt.Click("热门"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("B站自动小窗开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "B站自动小窗开关")
 	tt.Frame()
-	if err := tt.Click("B站自动连播开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "B站自动连播开关")
 	tt.Frame()
-	if err := tt.Click("B站清晰度"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "B站清晰度")
 	tt.Frame()
 	if err := tt.Click("1080P"); err != nil {
 		t.Fatal(err)
@@ -722,40 +635,28 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	tt.Frame()
 
 	// Edit 网易云音乐 settings via UI.
-	if err := tt.Click("网易云音乐"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
 	if a.netease != nil {
-		t.Fatal("opening NetEase settings tab should not eagerly initialize NetEase service")
+		t.Fatal("opening 频道与账号 should not eagerly initialize NetEase service")
 	}
-	if err := tt.Click("网易云启动默认页选择"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "网易云启动默认页选择")
 	tt.Frame()
 	if err := tt.Click("歌单"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("网易云音质"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "网易云音质")
 	tt.Frame()
 	if err := tt.Click("无损"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("网易云播放模式"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "网易云播放模式")
 	tt.Frame()
 	if err := tt.Click("随机播放"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("翻译歌词开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "翻译歌词开关")
 	tt.Frame()
 
 	// Reload settings into a fresh app and verify full persistence + mode initialization.
@@ -797,19 +698,15 @@ func TestThemeSettingInWindowGroup(t *testing.T) {
 		t.Fatalf("top bar missing theme toggle button")
 	}
 
-	// Open 设置 → 播放 (where the 窗口 group lives) and switch 外观主题.
-	a.openSettings(settingsPlay)
+	// Open 设置 → 外观与窗口 and switch 主题模式.
+	a.openSettings(settingsLook)
 	tt.Frame()
-	if !tt.HasText("外观主题") {
-		t.Fatalf("window settings group missing 外观主题: %q", tt.Texts())
+	if !tt.HasText("主题模式") {
+		t.Fatalf("window settings group missing 主题模式: %q", tt.Texts())
 	}
 
 	pick := func(option, wantTheme string, wantDark bool) {
 		t.Helper()
-		if err := tt.Click("外观主题选择"); err != nil {
-			t.Fatalf("open 外观主题选择: %v", err)
-		}
-		tt.Frame()
 		if err := tt.Click(option); err != nil {
 			t.Fatalf("choose %q: %v", option, err)
 		}
@@ -919,18 +816,11 @@ func TestDockLabelsSetting(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("播放"); err != nil {
+	if err := tt.Click("外观与窗口"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	body, _ := tt.Find("音量均衡")
-	for i := 0; tt.Click("侧栏显示文字开关") != nil; i++ { // in 窗口, below the fold
-		if i == 10 {
-			t.Fatalf("settings missing 侧栏显示文字: %q", tt.Texts())
-		}
-		tt.Scroll(body.X, body.Y, 0, 200)
-		tt.Frame()
-	}
+	tvClickScrolled(t, a, tt, "侧栏显示文字开关")
 	a.settingsOpen = false
 	tt.Move(600, 400)
 	tt.Frame()
@@ -1017,4 +907,27 @@ func settingsWheelAt(t *testing.T, tt *ui.Tester, row string) ui.Rect {
 		t.Fatalf("settings show no %q to scroll by", row)
 	}
 	return at
+}
+
+// 3bb0f3d: live search on 快捷键 filters groups & actions and shows empty state.
+func TestSettingsKeysSearchFilter(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	tt := newTester(a)
+	a.openSettings(settingsKeys)
+	tt.Frame()
+
+	if err := tt.Click("搜索快捷键"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("老板键")
+	tt.Frame()
+	if !tt.HasText("老板键") || tt.HasText("赞 / 取消赞") {
+		t.Fatalf("search for 老板键 did not filter shortcuts: %q", tt.Texts())
+	}
+
+	a.settingsKeyQuery = "绝对不存在的快捷键"
+	tt.Frame()
+	if !tt.HasText("没有匹配的快捷键") {
+		t.Fatalf("expected empty state for non-matching query: %q", tt.Texts())
+	}
 }

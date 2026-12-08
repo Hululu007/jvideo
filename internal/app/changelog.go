@@ -178,11 +178,11 @@ func renderReleaseNoteItems(c *ui.Context, items []releaseNoteItem) {
 			ui.Box(c).Size(5, 5).Radius(3).Background(pal.accent).Margin(6, 0, 0, 0)
 			if item.Lead != "" {
 				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, item.Lead).FontSize(12.5).FontWeight(600).TextColor(pal.strong)
-					ui.Text(c, item.Text).FontSize(12.5).TextColor(pal.text)
+					ui.Text(c, tl(item.Lead)).FontSize(12.5).FontWeight(600).TextColor(pal.strong)
+					ui.Text(c, tl(item.Text)).FontSize(12.5).TextColor(pal.text)
 				})
 			} else {
-				ui.Text(c, item.Text).FontSize(12.5).TextColor(pal.text).Grow(1).Shrink(1).MinWidth(0)
+				ui.Text(c, tl(item.Text)).FontSize(12.5).TextColor(pal.text).Grow(1).Shrink(1).MinWidth(0)
 			}
 		})
 	}

@@ -329,16 +329,14 @@ func TestUpdateSettingsAndManualCheck(t *testing.T) {
 	}
 
 	a.upd.check = func(context.Context) (*release, error) { return nil, nil }
-	a.openSettings(settingsUpdate)
+	a.openSettings(settingsGeneral)
 	tt.Frame()
-	if !tt.HasText("版本与更新") || !tt.HasText("自动检查更新") {
+	if !tt.HasText("关于与更新") || !tt.HasText("自动检查更新") {
 		t.Fatalf("missing update settings rows: %q", tt.Texts())
 	}
 
 	// Toggle off automatic checks and verify persistence.
-	if err := tt.Click("自动检查更新开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "自动检查更新开关")
 	tt.Frame()
 	if a.upd.auto {
 		t.Fatalf("expected autoCheckUpdate switch to turn off")
@@ -350,9 +348,10 @@ func TestUpdateSettingsAndManualCheck(t *testing.T) {
 	}
 
 	// Manual check -> up to date.
-	if err := tt.Click("检查更新"); err != nil {
-		t.Fatal(err)
-	}
+	tt.Scroll(550, 200, 0, -400)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "检查更新")
 	tt.Frame()
 	pump("up to date check")
 	if !tt.HasText("已是最新版本") {
@@ -367,9 +366,7 @@ func TestUpdateSettingsAndManualCheck(t *testing.T) {
 			install: func(context.Context, func(int64, int64)) error { return nil },
 		}, nil
 	}
-	if err := tt.Click("检查更新"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "检查更新")
 	tt.Frame()
 	pump("found update check")
 	if !tt.HasText("发现新版本 v0.3.0") || !tt.HasText("查看更新") {
@@ -535,7 +532,7 @@ func TestUpdateSettingsChangelogAndExpand(t *testing.T) {
 	}
 
 	tt := newTester(a)
-	a.openSettings(settingsUpdate)
+	a.openSettings(settingsGeneral)
 	tt.Frame()
 
 	if !tt.HasText("新版本 v0.3.0 更新内容") || !tt.HasText("更新日志展示") {
@@ -633,7 +630,7 @@ func TestWhatsNewDialogAfterUpgrade(t *testing.T) {
 		t.Fatal("downgrade should not open whatsNewDialog")
 	}
 
-	// 5. Upgrade to 0.2.3 -> opens and "查看历史更新" jumps to settingsUpdate.
+	// 5. Upgrade to 0.2.3 -> opens and "查看历史更新" jumps to settingsGeneral.
 	next := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
 	next.upd.appVersion = func() string { return "0.2.3" }
 	next.upd.changelog = changelog
@@ -650,8 +647,8 @@ func TestWhatsNewDialogAfterUpgrade(t *testing.T) {
 		t.Fatal(err)
 	}
 	ttNext.Frame()
-	if next.upd.whatsNewOpen || !next.settingsOpen || next.settingsPage != settingsUpdate {
-		t.Fatalf("expected jump to settingsUpdate: whatsNew=%v settings=%v page=%v", next.upd.whatsNewOpen, next.settingsOpen, next.settingsPage)
+	if next.upd.whatsNewOpen || !next.settingsOpen || next.settingsPage != settingsGeneral {
+		t.Fatalf("expected jump to settingsGeneral: whatsNew=%v settings=%v page=%v", next.upd.whatsNewOpen, next.settingsOpen, next.settingsPage)
 	}
 }
 

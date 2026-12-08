@@ -243,6 +243,7 @@ func newLive(vp *ui.VideoPlayer, release func(), vod bool, opts StreamOptions) *
 	if l.normEnabled {
 		vp.SetVolume(l.volumeLocked()) // l is not shared yet
 	}
+	noteLiveOpen()
 	VideoDiagf("player open vod=%v", vod)
 	return l
 }
@@ -430,6 +431,11 @@ func (l *Live) Sync() {
 			diff = -diff
 		}
 		if diff < 1500*time.Millisecond || now.Sub(l.seekSince) > 1500*time.Millisecond {
+			if diff >= 1500*time.Millisecond {
+				// A seek the picture never followed reads as a bar that does
+				// nothing (#310): app.log tells it apart from one that landed.
+				log.Printf("player: a seek to %v had not landed after 1.5 s: the picture at %v, %s", l.seekTarget.Round(time.Millisecond), pos.Round(time.Millisecond), l.playsAs())
+			}
 			l.seeking = false
 		}
 	}
@@ -867,6 +873,7 @@ func (l *Live) Close() error {
 		return nil
 	}
 	l.closed = true
+	noteLiveClose()
 	l.syncMeterLocked()
 	// Detach under mu so concurrent setup/control calls immediately become no-ops.
 	vp, split, rel := l.vp, l.split, l.release

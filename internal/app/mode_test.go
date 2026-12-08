@@ -341,19 +341,22 @@ func TestHGSettingsReconfigureAndReset(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
-	// Open settings from Hongguo top-right controls.
+	// Open settings from Hongguo top-right controls (opens on 频道与账号).
 	if err := tt.Click("设置"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || !tt.HasText("绕过系统代理") || !tt.HasText("留空使用内置签名") || !tt.HasText("安全警告：仅限自建或可信签名服务") {
-		t.Fatalf("settings did not open on the Hongguo page with signer warning: %q", tt.Texts())
+	if !a.settingsOpen || a.settingsPage != settingsChannels {
+		t.Fatalf("settings did not open on 频道与账号: %q", tt.Texts())
+	}
+	tvClickScrolled(t, a, tt, "高级 · 红果签名与设备")
+	tt.Frame()
+	if !tt.HasText("红果绕过系统代理") || !tt.HasText("留空使用内置签名") || !tt.HasText("安全警告：仅限自建或可信签名服务") {
+		t.Fatalf("Hongguo advanced settings missing: %q", tt.Texts())
 	}
 
 	// Toggling direct switch immediately calls Reconfigure.
-	if err := tt.Click("红果直连开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "红果直连开关")
 	tt.Frame()
 	fake.mu.Lock()
 	if len(fake.reconfigs) != 1 || fake.reconfigs[0].Direct {
@@ -379,7 +382,7 @@ func TestHGSettingsReconfigureAndReset(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	clickScrolledTo(t, tt, settingsWheelAt(t, tt, "清晰度"), "重置")
+	tvClickScrolled(t, a, tt, "重置")
 	deadline := time.After(2 * time.Second)
 	for a.hgResetBusy {
 		select {
@@ -601,31 +604,27 @@ func TestOptionalModulesBrandMenuSettingsAndAddLater(t *testing.T) {
 		t.Fatalf("brand menu leaked disabled modules: %q", tt.Texts())
 	}
 
-	// Click "添加更多功能" -> opens Settings on 功能模块 page; disabled platform tabs hidden in nav.
+	// Click "添加更多功能" -> opens Settings on 频道与账号 page.
 	if err := tt.Click("添加更多功能"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || a.settingsPage != settingsModules {
-		t.Fatalf("expected settingsModules open, open=%v page=%v", a.settingsOpen, a.settingsPage)
+	if !a.settingsOpen || a.settingsPage != settingsChannels {
+		t.Fatalf("expected settingsChannels open, open=%v page=%v", a.settingsOpen, a.settingsPage)
 	}
-	if a.isSettingsPageVisible(settingsDouyin) || a.isSettingsPageVisible(settingsHongguo) || !a.isSettingsPageVisible(settingsBili) {
-		t.Fatalf("unexpected settings tab visibility")
+	if a.isModeEnabled(modeDouyin) || a.isModeEnabled(modeHongguo) || !a.isModeEnabled(modeBili) {
+		t.Fatalf("unexpected enabled mode state")
 	}
 
 	// Add Hongguo from the module manager.
-	if err := tt.Click("添加红果短剧"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "添加红果短剧")
 	tt.Frame()
-	if !a.isModeEnabled(modeHongguo) || !a.isSettingsPageVisible(settingsHongguo) {
+	if !a.isModeEnabled(modeHongguo) {
 		t.Fatalf("Hongguo was not enabled after clicking 添加红果短剧")
 	}
 
 	// Open Hongguo directly from the module manager.
-	if err := tt.Click("打开红果短剧"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "打开红果短剧")
 	tt.Frame()
 	if a.settingsOpen || a.mode != modeHongguo || hgCalls != 1 {
 		t.Fatalf("after clicking 打开红果短剧: settingsOpen=%v mode=%v hgCalls=%d", a.settingsOpen, a.mode, hgCalls)
@@ -702,7 +701,7 @@ func TestOptionalModuleAddAutoInstallsMissingResources(t *testing.T) {
 	})
 	a.loadSettings(file)
 	a.ensureNetease()
-	a.openSettings(settingsModules)
+	a.openSettings(settingsChannels)
 
 	tt := newTester(a)
 	if !tt.HasText("缺少 WebView2 运行时（登录必需，添加后自动安装）") {
@@ -713,9 +712,7 @@ func TestOptionalModuleAddAutoInstallsMissingResources(t *testing.T) {
 	}
 
 	// Add Hongguo -> must auto-start HEVC install and report readiness.
-	if err := tt.Click("添加红果短剧"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "添加红果短剧")
 	tt.Frame()
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
@@ -752,5 +749,105 @@ func TestOptionalModuleAddAutoInstallsMissingResources(t *testing.T) {
 	}
 	if !a.hasWebView2Runtime() || wv2Calls != 1 {
 		t.Fatalf("expected auto WebView2 install on adding Douyin, installed=%v calls=%d", a.hasWebView2Runtime(), wv2Calls)
+	}
+}
+
+// #194: 循环切换模式 (M) cycles through all 4 Jvideo modes including Netease Music.
+func TestCycleModeKey(t *testing.T) {
+	a := withRoots(&app{
+		pages:             []*page{stub("推荐", 1)},
+		posted:            make(chan func(), 16),
+		newHGService:      func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil },
+		newBiliService:    func(bili.Config) bili.Service { return &stubBiliService{} },
+		newNeteaseService: func(netease.Config) netease.Service { return &stubNeteaseService{} },
+	})
+	tt := newTester(a)
+	tt.Frame()
+	want := []appMode{modeHongguo, modeBili, modeNetease, modeDouyin}
+	for _, w := range want {
+		tt.Key(0, ui.KeyM)
+		tt.Frame()
+		if a.mode != w {
+			t.Fatalf("M went to %v, want %v", a.mode, w)
+		}
+	}
+}
+
+// #197: mode ordering and hiding persist in settings.json, govern brand menu,
+// edge dock, and mode cycling, and keep at least one mode visible.
+func TestModeLayoutSettingsAndEdgeDock(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{
+		pages:             []*page{stub("推荐", 1)},
+		posted:            make(chan func(), 16),
+		newHGService:      func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil },
+		newBiliService:    func(bili.Config) bili.Service { return &stubBiliService{} },
+		newNeteaseService: func(netease.Config) netease.Service { return &stubNeteaseService{} },
+	})
+	a.loadSettings(file)
+	tt := newTester(a)
+	a.openSettings(settingsChannels)
+	tt.Frame()
+
+	// Move 红果短剧 up to first and hide 网易云音乐.
+	tvClickScrolled(t, a, tt, "红果短剧 上移")
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "显示 网易云音乐")
+	tt.Frame()
+	if got := a.modes.ordered()[0]; got != modeHongguo {
+		t.Fatalf("first mode = %v, want modeHongguo", got)
+	}
+	if slices.Contains(a.visibleModes(), modeNetease) {
+		t.Fatalf("hidden modeNetease still in visibleModes: %v", a.visibleModes())
+	}
+
+	a.saveSettings()
+	reloaded := &app{}
+	reloaded.loadSettings(file)
+	if reloaded.modes.ordered()[0] != modeHongguo || !reloaded.modes.hidden[modeNetease] {
+		t.Fatalf("reloaded layout mismatch: order=%v hidden=%v", reloaded.modes.ordered(), reloaded.modes.hidden)
+	}
+
+	// Edge dock appears while playing after dwelling at the left edge and switches mode on click.
+	a.settingsOpen = false
+	tt.Frame()
+	tt.Move(2, 300)
+	tt.Frame()
+	tt.Advance(dockDwell + 20*time.Millisecond)
+	tt.Frame()
+	if !a.edge.open {
+		t.Fatal("edge mode dock did not open after dwelling at left edge")
+	}
+	if err := tt.Click("切换到 红果短剧"); err != nil {
+		t.Fatalf("click mode in edge dock: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if a.mode != modeHongguo || a.edge.open {
+		t.Fatalf("after edge dock click: mode=%v open=%v", a.mode, a.edge.open)
+	}
+}
+
+// #261: 退出 Jvideo at the bottom of the top-left brand menu runs the shared quit path.
+func TestBrandMenuQuits(t *testing.T) {
+	quitCalled := 0
+	a := withRoots(&app{
+		pages:  []*page{stub("推荐", 1)},
+		quitFn: func() { quitCalled++ },
+	})
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("切换模式"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("退出 Jvideo") {
+		t.Fatalf("brand menu missing 退出 Jvideo: %q", tt.Texts())
+	}
+	if err := tt.Click("退出 Jvideo"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if quitCalled != 1 || a.brandMenuOpen {
+		t.Fatalf("after 退出 Jvideo: quitCalled=%d brandMenuOpen=%v", quitCalled, a.brandMenuOpen)
 	}
 }

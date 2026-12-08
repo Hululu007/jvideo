@@ -31,10 +31,12 @@ const (
 	scopeDouyin                     // 抖音 short videos
 	scopeDouyinOnly                 // 抖音 recommend/feedback only
 	scopeHG                         // 红果短剧's episodes
+	scopeWindow                     // the window, whatever it shows: 分屏 / 循环切换模式
+	scopeBili                       // Bilibili's videos and live rooms
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
-	return s == o || s == scopePlayer || o == scopePlayer ||
+	return s == o || s == scopePlayer || o == scopePlayer || s == scopeWindow || o == scopeWindow ||
 		s == scopeDouyin && o == scopeDouyinOnly || s == scopeDouyinOnly && o == scopeDouyin
 }
 
@@ -67,6 +69,16 @@ const (
 	actRotateVideo
 	actResetRotation
 	actDownload
+	actHGDownload
+	actLocalCategory
+	actLocalTrash
+	actSplit
+	actBiliDrawer
+	actHGNextDrama
+	actHGFavorite
+	actHGEpisodes
+	actHGSeason
+	actCycleMode
 	actCount
 	actNone keyActionID = -1
 )
@@ -99,7 +111,7 @@ var keyActions = [actCount]keyAction{
 	actSpeedReset:  {"speedReset", scopePlayer, "恢复 1 倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
 
 	actLike: {"like", scopeDouyin, "点赞", key1(ui.KeyZ), func(a *app, s *slot) {
-		if s.v.Live == nil && !s.liking {
+		if s.v.Live == nil {
 			a.like(s)
 		}
 	}},
@@ -129,6 +141,13 @@ var keyActions = [actCount]keyAction{
 	}},
 	actLater:    {"later", scopeDouyin, "稍后再看", key1(ui.KeyL), func(a *app, s *slot) { a.toggleLater(s.v) }},
 	actDownload: {"download", scopeDouyin, "下载当前视频/图文", []keyCombo{{ui.Shift, ui.KeyD}}, func(a *app, s *slot) { a.downloadKey(s) }},
+	actLocalCategory: {"localCategory", scopeDouyin, "本地视频：打开/关闭分类菜单，打开时按 1～9 勾选分类", key1(ui.KeyE), func(a *app, _ *slot) {
+		if a.clear { // the menu is beside the rail
+			a.setClear(false)
+		}
+		a.lv.catOpen = !a.lv.catOpen
+	}},
+	actLocalTrash: {"localTrash", scopeDouyin, "本地视频：移入废纸篓/回收站（再按一次确认）", []keyCombo{{0, ui.KeyDelete}, {ui.Cmd, ui.KeyBackspace}}, func(a *app, s *slot) { a.askTrashLocal(s) }},
 	actAutoNext: {"autoNext", scopeDouyin, "自动连播", key1(ui.KeyK), func(a *app, _ *slot) {
 		a.autoNext = !a.autoNext
 		a.toast = onOff(a.autoNext, "已开启连播", "已关闭连播")
@@ -148,7 +167,20 @@ var keyActions = [actCount]keyAction{
 	actRotateVideo:   {"rotateVideo", scopePlayer, "顺时针旋转画面 90°", key1(ui.KeyR), func(a *app, _ *slot) { a.videoRotation.rotate(false) }},
 	actResetRotation: {"resetRotation", scopePlayer, "画面回正", []keyCombo{{ui.Shift, ui.KeyR}}, func(a *app, _ *slot) { a.videoRotation.rotate(true) }},
 
-	actHGComments: {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
+	actHGComments:  {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
+	actHGDownload:  {"hgDownload", scopeHG, "下载这一集到「下载」", []keyCombo{{ui.Shift, ui.KeyD}}, func(a *app, _ *slot) { a.hgDownload(a.hg.player, a.hg.player.epIdx) }},
+	actHGNextDrama: {"hgNextDrama", scopeHG, "换一部（切到发现里的下一部剧）", key1(ui.KeyN), func(a *app, _ *slot) { a.hgNextDrama() }},
+	actHGFavorite: {"hgFavorite", scopeHG, "追剧/取消追剧", key1(ui.KeyC), func(a *app, _ *slot) {
+		if s := a.hg.player.series; s.ID != "" {
+			a.hgToggleFavorite(s)
+		}
+	}},
+	actHGEpisodes: {"hgEpisodes", scopeHG, "选集：方向键挑、回车播放、Esc 关闭", key1(ui.KeyE), func(a *app, _ *slot) { a.hg.player.togglePicker() }},
+	actHGSeason:   {"hgSeason", scopeHG, "选季：换到下一季", []keyCombo{{ui.Shift, ui.KeyE}}, func(a *app, _ *slot) { a.hgNextSeason(a.hg.player) }},
+
+	actBiliDrawer: {"biliDrawer", scopeBili, "打开/收起侧栏（评论、选集等）", key1(ui.KeyX), func(a *app, _ *slot) { a.biliToggleDrawer() }},
+	actSplit:      {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
+	actCycleMode:  {"cycleMode", scopeWindow, "循环切换模式", key1(ui.KeyM), nil},
 }
 
 // fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
@@ -187,12 +219,14 @@ var keyGroups = []struct {
 		{"?", "快捷键列表"},
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
-	{"红果短剧", nil, []keyActionID{actHGComments}},
+	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
+	{"红果短剧", nil, []keyActionID{actHGComments, actHGDownload, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason}},
+	{"哔哩哔哩", []fixedKey{{"F5", "刷新首页、动态等当前列表或搜索结果"}}, []keyActionID{actBiliDrawer}},
 	{"窗口", []fixedKey{
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, nil},
+	}, []keyActionID{actSplit, actCycleMode}},
 }
 
 // keyName is a key a shortcut can be bound to: id as settings save it,
@@ -207,11 +241,13 @@ var keyNames = func() []keyName {
 		{ui.KeySpace, "Space", "空格"}, {ui.KeyEnter, "Enter", "回车"},
 		{ui.KeyLeft, "Left", "←"}, {ui.KeyRight, "Right", "→"}, {ui.KeyUp, "Up", "↑"}, {ui.KeyDown, "Down", "↓"},
 		{ui.KeyHome, "Home", "Home"}, {ui.KeyEnd, "End", "End"}, {ui.KeyPageUp, "PageUp", "PageUp"}, {ui.KeyPageDown, "PageDown", "PageDown"},
-		{ui.KeyDelete, "Delete", "Delete"}, {ui.KeyInsert, "Insert", "Insert"},
+		{ui.KeyDelete, "Delete", "Delete"}, {ui.KeyInsert, "Insert", "Insert"}, {ui.KeyBackspace, "Backspace", onOff(runtime.GOOS == "darwin", "⌫", "Backspace")},
 		{ui.KeyMinus, "Minus", "-"}, {ui.KeyEqual, "Equal", "="}, {ui.KeyComma, "Comma", ","}, {ui.KeyPeriod, "Period", "."},
 		{ui.KeySlash, "Slash", "/"}, {ui.KeySemicolon, "Semicolon", ";"}, {ui.KeyQuote, "Quote", "'"},
 		{ui.KeyBracketLeft, "BracketLeft", "["}, {ui.KeyBracketRight, "BracketRight", "]"},
 		{ui.KeyBackslash, "Backslash", "\\"}, {ui.KeyBackquote, "Backquote", "`"},
+		// A mouse's side buttons, which mygo sends as Back and Forward (#331).
+		{ui.KeyBack, "MouseBack", "鼠标侧键（后退）"}, {ui.KeyForward, "MouseForward", "鼠标侧键（前进）"},
 	}
 	for k := ui.KeyA; k <= ui.KeyZ; k++ {
 		s := string(rune('A' + k - ui.KeyA))
@@ -338,7 +374,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		b[id] = bind(combos)
 	}
 	// Existing custom bindings take precedence over defaults added later.
-	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload} {
+	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload, actHGDownload, actLocalCategory, actLocalTrash, actSplit, actBiliDrawer, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actCycleMode} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})
@@ -491,7 +527,7 @@ var accelPunct = map[ui.Key]string{
 // accelerator formats k as a mygo.GlobalShortcut accelerator string (e.g.
 // "Ctrl+Alt+B", "Alt+`", "F9").
 func (k keyCombo) accelerator() (string, bool) {
-	if k.key == 0 {
+	if k.key == 0 || k.key == ui.KeyBack || k.key == ui.KeyForward {
 		return "", false
 	}
 	keyName, ok := accelPunct[k.key]
@@ -805,6 +841,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	case a.hgPlaying() && a.hg.player != nil:
 		scope = scopeHG
 	case a.biliPlaying() || a.biliLivePlaying():
+		scope = scopeBili
 	case a.mode == modeNetease && a.neteaseHasTrack():
 	case s != nil:
 		scope = scopeDouyin
@@ -829,6 +866,11 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 			active = a.canRecommend(s)
 		case actRotateVideo, actResetRotation:
 			active = a.videoRotation.player != nil
+		case actLocalCategory, actLocalTrash:
+			active = false // over a local video alone, below
+		}
+		if s != nil && isLocalVideo(s.v) && (in == scopeDouyin || in == scopeDouyinOnly) {
+			active = localKeys[id]
 		}
 		if run == nil || !active {
 			continue
@@ -895,7 +937,7 @@ func (a *app) boostBadge(c *ui.Context) {
 	}
 	ui.Row(c.Key("boost")).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
 		ui.Row(c).Height(30).PaddingX(14).Radius(15).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
-			ui.Text(c, fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate))).FontSize(13).FontWeight(600).TextColor(white)
+			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate)))).FontSize(13).FontWeight(600).TextColor(white)
 		})
 	})
 }
@@ -1007,11 +1049,11 @@ func (a *app) stageIndicator(c *ui.Context) {
 			Background(ui.RGBA(0, 0, 0, 0.65)).Border(1, white.Alpha(0.2)). // over a white picture, 4.8:1 for the label
 			Opacity(1-p).Scale(0.97+0.06*p, 0.97+0.06*p).TransformOrigin(0, 0.5).Children(func() {
 			if in.value == "" {
-				ui.Text(c, in.label).FontSize(13).FontWeight(600).TextColor(white)
+				ui.Text(c, tl(in.label)).FontSize(13).FontWeight(600).TextColor(white)
 				return
 			}
-			ui.Text(c, in.label).FontSize(12).TextColor(white.Alpha(0.75))
-			ui.Text(c, in.value).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(white)
+			ui.Text(c, tl(in.label)).FontSize(12).TextColor(white.Alpha(0.75))
+			ui.Text(c, tl(in.value)).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(white)
 		})
 	})
 }
@@ -1021,7 +1063,7 @@ func (a *app) stageIndicator(c *ui.Context) {
 func (a *app) indicatorElsewhere(c *ui.Context) {
 	in := &a.indicator
 	if in.fresh && !in.drawn {
-		c.AddToast(ui.Toast{ID: "indicator", Title: strings.TrimSpace(in.label + " " + in.value)})
+		c.AddToast(ui.Toast{ID: "indicator", Title: tl(strings.TrimSpace(in.label + " " + in.value))})
 		*in = indicator{}
 	}
 	in.fresh, in.drawn = false, false

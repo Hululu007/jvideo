@@ -256,8 +256,8 @@ func (a *app) hgNotifyRelease(svc hg.Service, e hg.ReservationEntry) {
 		}
 		n := mygo.NewNotification(mygo.NotificationOptions{
 			ID:    hgReleaseNotice + e.SeriesID,
-			Title: "红果短剧：预约的剧上线了",
-			Body:  hgReleaseText(e),
+			Title: tl("红果短剧：预约的剧上线了"),
+			Body:  tl(hgReleaseText(e)),
 			Image: cover,
 		})
 		if err := n.Show(); err != nil && !errors.Is(err, mygo.ErrNotificationsDenied) {
@@ -346,32 +346,33 @@ func (a *app) hgReleaseTick() {
 }
 
 // hgReservationsView is 追剧's 我的预约, this device's and the signed-in
-// account's: what is out first, to watch, then what is to come, with 检查上线
-// to ask now.
-func (a *app) hgReservationsView(c *ui.Context, h *hgApp, items []hgReservation) {
+// account's, split under 全部 / 待上线 / 已上线 pills (#344): what is out
+// first, to watch, then what is to come, with 检查上线 to ask now.
+func (a *app) hgReservationsView(c *ui.Context, h *hgApp, split [3][]hgReservation) {
 	au := &h.auth
 	cloud := au.api != nil && au.signedIn
-	upcoming := 0
-	for _, it := range items {
-		if !it.Online {
-			upcoming++
-		}
-	}
+	upcoming := len(split[1])
 	checking := h.resChecking || (cloud && au.resvLoading)
-	ui.Row(c.Key("hg-res-head")).Padding(4, 24+barGutter, 4, 24).Gap(12).AlignItems(ui.Center).Children(func() {
-		summary := fmt.Sprintf("%d 部待上线 · %d 部已上线", upcoming, len(items)-upcoming)
+	ui.Row(c.Key("hg-res-head")).Padding(4, 24+barGutter, 4, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+		if len(split[0]) > 0 {
+			if f := hgSplitPills(a, c, "hg-res-filter", hgResPills, split, h.resFilter); f != h.resFilter {
+				h.resFilter = f
+				h.resList = ui.ListState{}
+			}
+		}
+		status := ""
 		switch {
 		case checking:
-			summary += " · 正在检查…"
+			status = "正在检查…"
 		case h.resErr != "":
-			summary += " · 检查失败：" + h.resErr
+			status = "检查失败：" + h.resErr
 		case cloud && au.resvErr != "":
-			summary += " · 账号预约同步失败：" + au.resvErr
+			status = "账号预约同步失败：" + au.resvErr
 		case !h.resCheckedAt.IsZero():
-			summary += " · " + ago(h.resCheckedAt, time.Now()) + "检查过"
+			status = ago(h.resCheckedAt, time.Now()) + "检查过"
 		}
-		ui.Text(c, summary).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-		check := ui.Button(c.Key("hg-res-check"), onOff(checking, "检查中…", "检查上线"))
+		ui.Text(c, tl(status)).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0).PaddingX(4)
+		check := ui.Button(c.Key("hg-res-check"), tl(onOff(checking, "检查中…", "检查上线")))
 		if checking || upcoming == 0 {
 			check.Disabled(true)
 		} else if check.Clicked() {
@@ -381,10 +382,15 @@ func (a *app) hgReservationsView(c *ui.Context, h *hgApp, items []hgReservation)
 			a.hgRefreshCloud()
 		}
 	})
+	items := split[h.resFilter]
 	if len(items) == 0 {
+		empty := "还没有预约，在待上线剧集的详情页点「预约上线提醒」即可加入"
+		if len(split[0]) > 0 {
+			empty = onOff(h.resFilter == 1, "没有待上线的预约", "还没有已上线的预约")
+		}
 		ui.Column(c.Key("hg-res-empty")).Grow(1).Center().Padding(24).Gap(8).Children(func() {
 			ui.Icon(c, iconBell).Size(36, 36).TextColor(pal.faint)
-			ui.Text(c, "还没有预约，在待上线剧集的详情页点「预约上线提醒」即可加入").FontSize(13.5).TextColor(pal.muted)
+			ui.Text(c, tl(empty)).FontSize(13.5).TextColor(pal.muted)
 		})
 		return
 	}
@@ -394,7 +400,7 @@ func (a *app) hgReservationsView(c *ui.Context, h *hgApp, items []hgReservation)
 		}
 		return row
 	}
-	ui.List(c.Key("hg-res-list"), &h.resList, len(items), func(row int) {
+	ui.List(c.Key(fmt.Sprintf("hg-res-list:%d", h.resFilter)), &h.resList, len(items), func(row int) {
 		it := items[row]
 		s := it.Series
 		title := s.Title
@@ -408,29 +414,29 @@ func (a *app) hgReservationsView(c *ui.Context, h *hgApp, items []hgReservation)
 				hgTag(c, "待上线", ui.Hex("#e08b36"))
 			}
 			if it.Unread {
-				ui.Box(c).Size(8, 8).Radius(4).Background(pal.accent).Label("新上线")
+				ui.Box(c).Size(8, 8).Radius(4).Background(pal.accent).Label(tl("新上线"))
 			}
 			if !it.Online && it.When != "" {
-				ui.Text(c, it.When).FontSize(12).TextColor(pal.muted).SingleLine()
+				ui.Text(c, tl(it.When)).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
 		}
 		actions := func() {
 			switch {
 			case !it.Playable:
-				ui.Text(c, "待上线").FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl("待上线")).FontSize(12.5).TextColor(pal.faint)
 				return
 			case it.Online:
-				if ui.Button(c.Key("res-watch:"+s.ID), "立即观看").Clicked() {
+				if ui.Button(c.Key("res-watch:"+s.ID), tl("立即观看")).Clicked() {
 					a.hgSeenRelease(s.ID)
 					a.hgOpenPlayer(s, nil, 0)
 				}
 			case !it.InLocal:
-				if ui.Button(c.Key("res-local:"+s.ID), "开启本机提醒").Clicked() {
+				if ui.Button(c.Key("res-local:"+s.ID), tl("开启本机提醒")).Clicked() {
 					s.PublishAt, s.StatusText, s.ReleaseStatus = it.publish, it.When, hg.ReleaseUpcoming
 					a.hgToggleReservation(s, it.SeasonLabel)
 				}
 			}
-			if it.InLocal && ui.Button(c.Key("res-drop:"+s.ID), onOff(it.Online, "移除", onOff(it.InCloud, "取消提醒", "取消预约"))).Clicked() {
+			if it.InLocal && ui.Button(c.Key("res-drop:"+s.ID), tl(onOff(it.Online, "移除", onOff(it.InCloud, "取消提醒", "取消预约")))).Clicked() {
 				a.hgToggleReservation(s, "")
 			}
 		}

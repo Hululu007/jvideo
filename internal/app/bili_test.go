@@ -1,14 +1,18 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"log"
 	"net/http"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -34,7 +38,8 @@ type stubBiliService struct {
 	danmakuFn   func(ctx context.Context, cid int64, duration time.Duration) ([]bili.Danmaku, error)
 	commentsFn  func(ctx context.Context, aid int64, offset string, sortMode int) (bili.CommentPage, error)
 	repliesFn   func(ctx context.Context, aid, rootRPID int64, page int) (bili.CommentPage, error)
-	resolveFn   func(ctx context.Context, rawURL string) (string, error)
+	resolveFn    func(ctx context.Context, rawURL string) (string, error)
+	fetchImageFn func(url string) ([]byte, error)
 
 	// Phase 2 auth, subtitles/chapters, and interaction hooks
 	loggedIn        bool
@@ -57,10 +62,11 @@ type stubBiliService struct {
 	postCommentFn   func(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (bili.Comment, error)
 	likeCommentFn   func(ctx context.Context, aid, rpid int64, like bool) error
 	sendDanmakuFn   func(ctx context.Context, aid, cid int64, at time.Duration, text string, color uint32, mode int) (int64, error)
-	reportProgFn    func(ctx context.Context, aid, cid int64, progress time.Duration) error
+	reportProgFn    func(ctx context.Context, w bili.WatchProgress) error
 
 	// Phase 3 hooks
-	dynamicFn       func(ctx context.Context, offset string) (bili.DynamicPage, error)
+	dynamicFn       func(ctx context.Context, q bili.DynamicQuery) (bili.DynamicPage, error)
+	dynamicUpsFn    func(ctx context.Context) ([]bili.DynamicUp, error)
 	historyFn       func(ctx context.Context, cursor bili.HistoryCursor) (bili.HistoryPage, error)
 	favResourcesFn  func(ctx context.Context, folderID int64, page int) ([]bili.Video, bool, error)
 	watchLaterFn    func(ctx context.Context) ([]bili.Video, error)
@@ -79,6 +85,9 @@ type stubBiliService struct {
 	sendLiveDMFn    func(ctx context.Context, roomID int64, msg string) error
 	pgcIndexFn      func(ctx context.Context, seasonType int, page int) ([]bili.PGCSeason, bool, error)
 	pgcDetailFn     func(ctx context.Context, seasonID, epID int64) (bili.PGCSeason, error)
+	pgcStatusFn     func(ctx context.Context, seasonID int64) (bili.PGCUserStatus, error)
+	pgcFollowsFn    func(ctx context.Context, list, page int) ([]bili.PGCSeason, bool, error)
+	followPGCFn     func(ctx context.Context, seasonID int64, follow bool) error
 	pgcPlayURLFn    func(ctx context.Context, epID, cid int64, qn int) (bili.Playback, error)
 
 	recommendFresh []int
@@ -227,7 +236,15 @@ func (s *stubBiliService) Replies(ctx context.Context, aid, rootRPID int64, page
 	return bili.CommentPage{}, nil
 }
 
-func (s *stubBiliService) FetchImage(context.Context, string) ([]byte, error) { return nil, nil }
+func (s *stubBiliService) FetchImage(_ context.Context, u string) ([]byte, error) {
+	s.mu.Lock()
+	fn := s.fetchImageFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(u)
+	}
+	return nil, nil
+}
 func (s *stubBiliService) ResolveShortLink(ctx context.Context, rawURL string) (string, error) {
 	s.mu.Lock()
 	fn := s.resolveFn
@@ -433,24 +450,34 @@ func (s *stubBiliService) SendDanmaku(ctx context.Context, aid, cid int64, at ti
 	return 1, nil
 }
 
-func (s *stubBiliService) ReportProgress(ctx context.Context, aid, cid int64, progress time.Duration) error {
+func (s *stubBiliService) ReportProgress(ctx context.Context, w bili.WatchProgress) error {
 	s.mu.Lock()
 	fn := s.reportProgFn
 	s.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, aid, cid, progress)
+		return fn(ctx, w)
 	}
 	return nil
 }
 
-func (s *stubBiliService) DynamicVideos(ctx context.Context, offset string) (bili.DynamicPage, error) {
+func (s *stubBiliService) DynamicVideos(ctx context.Context, q bili.DynamicQuery) (bili.DynamicPage, error) {
 	s.mu.Lock()
 	fn := s.dynamicFn
 	s.mu.Unlock()
 	if fn != nil {
-		return fn(ctx, offset)
+		return fn(ctx, q)
 	}
 	return bili.DynamicPage{}, nil
+}
+
+func (s *stubBiliService) DynamicUps(ctx context.Context) ([]bili.DynamicUp, error) {
+	s.mu.Lock()
+	fn := s.dynamicUpsFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	return nil, nil
 }
 
 func (s *stubBiliService) History(ctx context.Context, cursor bili.HistoryCursor) (bili.HistoryPage, error) {
@@ -638,6 +665,36 @@ func (s *stubBiliService) PGCSeasonDetail(ctx context.Context, seasonID, epID in
 		return fn(ctx, seasonID, epID)
 	}
 	return bili.PGCSeason{SeasonID: seasonID}, nil
+}
+
+func (s *stubBiliService) PGCUserStatus(ctx context.Context, seasonID int64) (bili.PGCUserStatus, error) {
+	s.mu.Lock()
+	fn := s.pgcStatusFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, seasonID)
+	}
+	return bili.PGCUserStatus{}, nil
+}
+
+func (s *stubBiliService) PGCFollows(ctx context.Context, list, page int) ([]bili.PGCSeason, bool, error) {
+	s.mu.Lock()
+	fn := s.pgcFollowsFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, list, page)
+	}
+	return nil, false, nil
+}
+
+func (s *stubBiliService) FollowPGC(ctx context.Context, seasonID int64, follow bool) error {
+	s.mu.Lock()
+	fn := s.followPGCFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, seasonID, follow)
+	}
+	return nil
 }
 
 func (s *stubBiliService) PGCPlayURL(ctx context.Context, epID, cid int64, qn int) (bili.Playback, error) {
@@ -1271,7 +1328,7 @@ func TestBiliPhase3DynamicMineSpacePGCAndLive(t *testing.T) {
 		loggedIn: true,
 		account:  bili.Account{MID: 77, Name: "小明", Level: 6, VIPType: 2},
 	}
-	svc.dynamicFn = func(context.Context, string) (bili.DynamicPage, error) {
+	svc.dynamicFn = func(context.Context, bili.DynamicQuery) (bili.DynamicPage, error) {
 		return bili.DynamicPage{Items: []bili.Video{{BVID: "BV1dyn000001", CID: 11, Title: "动态新片", Owner: bili.Author{MID: 99, Name: "影视飓风"}}}}, nil
 	}
 	svc.historyFn = func(context.Context, bili.HistoryCursor) (bili.HistoryPage, error) {
@@ -3131,4 +3188,262 @@ func TestBiliFullScreenPreservedAcrossNavigation(t *testing.T) {
 			}
 		}
 	})
+}
+
+// F5 loads the Bilibili list showing anew (#351); over a video it leaves the
+// video playing.
+func TestBiliF5RefreshesList(t *testing.T) {
+	t.Parallel()
+	var pressed atomic.Bool // the grid loads no more on its own until F5
+	svc := &stubBiliService{
+		recommendFn: func(_ context.Context, freshIdx int) ([]bili.Video, error) {
+			if freshIdx > 1 && !pressed.Load() {
+				return nil, nil
+			}
+			return []bili.Video{{AID: int64(freshIdx), BVID: fmt.Sprintf("BV1f5batch%02d", freshIdx), CID: 1, Title: fmt.Sprintf("第 %d 批推荐", freshIdx)}}, nil
+		},
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	a.switchMode(modeBili)
+	tt.Frame()
+	waitUntil(t, a, tt, "home loaded", func() bool { return a.bili != nil && a.bili.homeList(0).loaded })
+	if !tt.HasText("第 1 批推荐") {
+		t.Fatalf("first batch missing: %q", tt.Texts())
+	}
+
+	pressed.Store(true)
+	tt.Key(0, ui.KeyF5)
+	tt.Frame()
+	waitUntil(t, a, tt, "F5 loaded a new batch", func() bool { return tt.HasText("第 2 批推荐") })
+	if tt.HasText("第 1 批推荐") {
+		t.Fatalf("F5 kept the old batch: %q", tt.Texts())
+	}
+
+	a.biliSearch("https://www.bilibili.com/video/BV1nVs16tESg/")
+	tt.Frame()
+	p := a.bili.player
+	tt.Key(0, ui.KeyF5)
+	tt.Frame()
+	if !a.biliPlaying() || a.bili.player != p {
+		t.Fatalf("F5 over a video replaced it: playing=%v", a.biliPlaying())
+	}
+}
+
+// A right click on the picture does what 设置 chose (#361): at once without
+// a double-click action, after a pause with one, and a double click its
+// own action alone; with neither, nothing.
+func TestBiliRightClickActions(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	tt.SetSize(1400, 860)
+	tt.Frame()
+	bp := a.bili.player
+	full, ok := tt.Find("全屏")
+	if !ok {
+		t.Fatalf("no 全屏 button: %q", tt.Texts())
+	}
+	x, y := full.X-200, full.Y-150 // on the picture, above the bar
+	rightClick := func() {
+		tt.RightClickAt(x, y)
+		tt.Frame()
+	}
+
+	bp.drawerOpen = false
+	rightClick()
+	if bp.drawerOpen || !a.biliPlaying() {
+		t.Fatal("a right click acted with no action set")
+	}
+
+	a.biliRight = [2]biliRightAction{biliRightComments, biliRightNone}
+	tt.Frame()
+	rightClick()
+	if !bp.drawerOpen || bp.drawerTab != biliDrawerTabComments {
+		t.Fatalf("开关评论区 left the panel open=%v tab=%d", bp.drawerOpen, bp.drawerTab)
+	}
+	tt.Advance(time.Second) // not a double click with the next
+	rightClick()
+	if bp.drawerOpen {
+		t.Fatal("开关评论区 again left the comments open")
+	}
+
+	// With a double-click action the single waits, and a double click
+	// does that action alone.
+	a.biliRight = [2]biliRightAction{biliRightBack, biliRightComments}
+	tt.Advance(time.Second)
+	rightClick()
+	rightClick()
+	if !bp.drawerOpen {
+		t.Fatal("the double click did not open the comments")
+	}
+	time.Sleep(biliRightDoubleWait + 100*time.Millisecond)
+	tt.Frame()
+	if !a.biliPlaying() {
+		t.Fatal("the double click's first click went back as well")
+	}
+	tt.Advance(time.Second)
+	rightClick()
+	if !a.biliPlaying() {
+		t.Fatal("the single acted before the double click's time was up")
+	}
+	waitUntil(t, a, tt, "返回上一页 after its wait", func() bool { return !a.biliPlaying() && a.bili.top() == nil })
+}
+
+// 首页's covers stay decoded while a video plays over it: back from the
+// video they show at once, none fetched or decoded again (#349).
+func TestBiliHomeCoversOutliveAVideo(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 672, 378))); err != nil {
+		t.Fatal(err)
+	}
+	var fetches atomic.Int32
+	var home []bili.Video
+	for i := range 30 {
+		home = append(home, bili.Video{AID: int64(i + 1), BVID: fmt.Sprintf("BV1cover%04d", i), CID: int64(100 + i), Title: fmt.Sprintf("封面视频 %d", i), Cover: fmt.Sprintf("https://i0.hdslb.com/bfs/archive/cover%d.jpg", i)})
+	}
+	svc := &stubBiliService{
+		recommendFn: func(_ context.Context, page int) ([]bili.Video, error) {
+			if page > 1 {
+				return nil, nil
+			}
+			return home, nil
+		},
+		fetchImageFn: func(string) ([]byte, error) { fetches.Add(1); return buf.Bytes(), nil },
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	tt.SetSize(2400, 1800) // the whole grid on screen
+	a.switchMode(modeBili)
+	tt.Frame()
+	waitUntil(t, a, tt, "home covers loaded", func() bool {
+		n := 0
+		for k, p := range a.bili.img.m {
+			if !strings.Contains(k, "@672w") {
+				continue
+			}
+			if p.bmp == nil {
+				return false
+			}
+			n++
+		}
+		return n >= 12 // more than the default budget's worth
+	})
+	before := fetches.Load()
+
+	a.biliOpenVideo(home[0])
+	for range 5 {
+		tt.Frame()
+	}
+	kept := 0
+	a.biliPop()
+	tt.Frame()
+	for k, p := range a.bili.img.m {
+		if strings.Contains(k, "@672w") {
+			kept++
+		}
+		if strings.Contains(k, "@672w") && p.bmp == nil {
+			t.Fatalf("cover %s not kept over the video", k)
+		}
+	}
+	if n := fetches.Load() - before; n > 1 || kept < 12 { // the video's own cover, at its size
+		t.Fatalf("%d pictures fetched again, %d covers kept", n, kept)
+	}
+}
+
+// B 站's side panel: X opens and closes it (#349), and its left edge drags
+// it wider, kept apart from 抖音's comments' width; a double click puts
+// back the default.
+func TestBiliDrawerKeyAndWidth(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.settingsFile = t.TempDir() + "/settings.json"
+	tt.SetSize(1500, 900)
+	a.setFullScreen(true) // 网页全屏: the panel beside the video, at the window's right
+	tt.Frame()
+	bp := a.bili.player
+	open := bp.drawerOpen
+	tt.Key(0, ui.KeyX)
+	tt.Frame()
+	if bp.drawerOpen == open {
+		t.Fatal("X left the side panel as it was")
+	}
+	if !bp.drawerOpen {
+		tt.Key(0, ui.KeyX)
+		tt.Frame()
+	}
+	edgeX := func() float32 {
+		t.Helper()
+		edge, ok := tt.Access("侧栏宽度分隔条")
+		if !ok {
+			t.Fatalf("no edge to drag: %q", tt.Texts())
+		}
+		return edge.Bounds.X
+	}
+	x0 := edgeX() // inside the panel's 1 px border
+	if got := 1500 - 16 - x0 + 1; got != sideW(1500) {
+		t.Fatalf("the panel opens %v wide, want sideW's %v", got, sideW(1500))
+	}
+	tt.Press(x0+4, 400)
+	tt.Move(x0-60, 400)
+	tt.Move(x0-150, 400)
+	tt.Release(x0-150, 400)
+	tt.Frame()
+	if got := 1500 - 16 - edgeX() + 1; (got < sideW(1500)+140 || got > sideW(1500)+155) || a.biliDrawerW != got || a.commentsW != 0 {
+		t.Fatalf("dragged 150 px left: the panel %v wide, kept %v (抖音's %v)", got, a.biliDrawerW, a.commentsW)
+	}
+	a.saveSettings()
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if next.biliDrawerW != a.biliDrawerW {
+		t.Fatalf("read back width %v, want %v", next.biliDrawerW, a.biliDrawerW)
+	}
+	x := edgeX() + 4
+	tt.ClickAt(x, 400)
+	tt.ClickAt(x, 400)
+	tt.Frame()
+	if a.biliDrawerW != 0 || edgeX() != x0 {
+		t.Fatalf("double click: kept %v, the edge at %v, want %v", a.biliDrawerW, edgeX(), x0)
+	}
+}
+
+// #285: 全屏 puts the B 站 player's side panel away, as it hides the dock,
+// and leaving it brings the panel back as it was: open again when it was
+// open, still closed when the user had closed it.
+func TestBiliFullScreenHidesTheSidePanel(t *testing.T) {
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	bp := a.bili.player
+	tt.Frame()
+	if !bp.drawerOpen {
+		t.Fatal("the side panel should start open at 1100 px")
+	}
+	full := func(on bool, what string) {
+		t.Helper()
+		if on {
+			a.toggleFullScreen()
+		} else {
+			a.setFullScreen(false)
+		}
+		tt.Frame()
+		if a.theater != on {
+			t.Fatalf("%s: 全屏 %v", what, a.theater)
+		}
+	}
+	full(true, "into 全屏")
+	if bp.drawerOpen {
+		t.Fatal("全屏 left the side panel open")
+	}
+	if _, ok := tt.Find("历史"); ok {
+		t.Fatal("全屏 left the dock showing")
+	}
+	full(false, "out of 全屏")
+	if !bp.drawerOpen {
+		t.Fatal("leaving 全屏 left the side panel closed")
+	}
+
+	bp.drawerOpen = false
+	tt.Frame()
+	full(true, "into 全屏 again")
+	full(false, "out again")
+	if bp.drawerOpen {
+		t.Fatal("leaving 全屏 opened the side panel the user had closed")
+	}
 }

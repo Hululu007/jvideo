@@ -208,6 +208,17 @@ func TestSABRProxyFMP4AndSeek(t *testing.T) {
 	}))
 	defer srv.Close()
 
+	// Muxed as asked, and as ExposeProxy hands any SABR video to an
+	// external player (#201), its caller's source left as it was.
+	for _, external := range []bool{false, true} {
+		t.Run(map[bool]string{false: "forced", true: "external"}[external], func(t *testing.T) {
+			edgeCalls.Store(0)
+			testSABRMuxedAndSeek(t, srv, &edgeCalls, external)
+		})
+	}
+}
+
+func testSABRMuxedAndSeek(t *testing.T, srv *httptest.Server, edgeCalls *atomic.Int32, external bool) {
 	src := &SABRSource{
 		VideoID:         "vid1",
 		StreamingURL:    srv.URL + "/initial",
@@ -216,10 +227,14 @@ func TestSABRProxyFMP4AndSeek(t *testing.T) {
 		Video:           SABRTrack{Itag: 136, Width: 1280, Height: 720, FPS: 30, Bitrate: 1_500_000, Codecs: "avc1.4D401F"},
 		Audio:           &SABRTrack{Itag: 140, Bitrate: 128_000, AudioChannels: 2, Codecs: "mp4a.40.2"},
 		Duration:        3 * time.Second,
-		ForceMuxedFMP4:  true,
+		ForceMuxedFMP4:  !external,
 	}
 
-	proxyURL, release, err := localProxy.registerOptions(context.Background(), "", StreamOptions{
+	register := localProxy.registerOptions
+	if external {
+		register = ExposeProxy
+	}
+	proxyURL, release, err := register(context.Background(), "", StreamOptions{
 		SABR:   src,
 		Client: srv.Client(),
 	}, true)
@@ -227,6 +242,9 @@ func TestSABRProxyFMP4AndSeek(t *testing.T) {
 		t.Fatalf("registerOptions SABR: %v", err)
 	}
 	defer release()
+	if external && src.ForceMuxedFMP4 {
+		t.Fatal("ExposeProxy changed the caller's SABRSource")
+	}
 
 	base := strings.TrimSuffix(proxyURL, "stream.m3u8")
 	get := func(leaf string) []byte {

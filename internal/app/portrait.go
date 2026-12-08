@@ -456,7 +456,7 @@ func (a *app) portraitButton(c *ui.Context, key string, accent ui.Color) ui.Elem
 		tip += " (" + k + ")"
 	}
 	b := iconButton(c.Key(key), iconPortrait, 16, onOff(a.portrait, accent, white), label)
-	b.Tooltip(tip)
+	b.Tooltip(tl(tip))
 	return b
 }
 
@@ -468,7 +468,7 @@ func (a *app) portraitPinButton(c *ui.Context, key string, accent ui.Color) ui.E
 	icon := onOff(pinned, iconPinFilled, iconPin)
 	color := onOff(pinned, accent, white)
 	b := ui.ButtonBase(c.Key(key)).Size(28, 28).Center().Radius(999).
-		Label(label).TextColor(color).FocusRing(false)
+		Label(tl(label)).TextColor(color).FocusRing(false)
 	bg := ui.Transparent
 	if pinned {
 		bg = onOff(b.Hovered(), accent.Alpha(0.28), accent.Alpha(0.18))
@@ -478,12 +478,12 @@ func (a *app) portraitPinButton(c *ui.Context, key string, accent ui.Color) ui.E
 	b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 120 * time.Millisecond}))
 	a.contextMenu(b, func(m *ui.Menu) {
 		for _, v := range seeThroughSteps {
-			if m.Item(seeThroughLabel(v)).Radio(a.seeThrough == v).Chosen() {
+			if m.Item(tl(seeThroughLabel(v))).Radio(a.seeThrough == v).Chosen() {
 				a.pickSeeThrough(v)
 			}
 		}
 	})
-	return b.Children(func() { pressedIcon(c, b, icon, 15) }).Tooltip(label + " (" + pinKeyName + ")，右键调透明度")
+	return b.Children(func() { pressedIcon(c, b, icon, 15) }).Tooltip(tl(label + " (" + pinKeyName + ")，右键调透明度"))
 }
 
 // portraitTopOverlay draws a compact draggable hover bar along the top of the
@@ -505,7 +505,7 @@ func (a *app) portraitTopOverlay(c *ui.Context, key, title, badge string, alpha 
 	hovered := false
 	row.Children(func() {
 		back := iconButton(c.Key(key+"-back"), iconBack, 17, white, "退出小竖屏")
-		back.Tooltip("退出小竖屏 (Esc)")
+		back.Tooltip(tl("退出小竖屏 (Esc)"))
 		if back.Hovered() {
 			hovered = true
 		}
@@ -514,11 +514,11 @@ func (a *app) portraitTopOverlay(c *ui.Context, key, title, badge string, alpha 
 		}
 		if badge != "" {
 			ui.Row(c).Height(20).PaddingX(7).Radius(10).AlignItems(ui.Center).Background(pal.accent).Children(func() {
-				ui.Text(c, badge).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
+				ui.Text(c, tl(badge)).FontSize(10.5).FontWeight(700).TextColor(white).SingleLine()
 			})
 		}
 		if title != "" {
-			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			ui.Text(c, tl(title)).FontSize(13).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		} else {
 			ui.Box(c).Grow(1)
 		}
@@ -536,17 +536,17 @@ func (a *app) portraitTopOverlay(c *ui.Context, key, title, badge string, alpha 
 // addPortraitContextItems appends 小竖屏模式 toggle and side-docking shortcuts
 // to a player stage right-click menu.
 func (a *app) addPortraitContextItems(m *ui.Menu) {
-	if m.Item(onOff(a.portrait, "退出小竖屏", "小竖屏模式")).Chosen() {
+	if m.Item(tl(onOff(a.portrait, "退出小竖屏", "小竖屏模式"))).Chosen() {
 		a.togglePortrait()
 	}
 	if a.portrait {
-		if m.Item("贴靠屏幕左侧").Chosen() {
+		if m.Item(tl("贴靠屏幕左侧")).Chosen() {
 			a.dockPortraitSide(true)
 		}
-		if m.Item("贴靠屏幕右侧").Chosen() {
+		if m.Item(tl("贴靠屏幕右侧")).Chosen() {
 			a.dockPortraitSide(false)
 		}
-		if m.Item("恢复推荐大小").Chosen() {
+		if m.Item(tl("恢复推荐大小")).Chosen() {
 			a.resetPortraitSize()
 		}
 	}

@@ -150,7 +150,7 @@ func (a *app) chooseDownloadDir(defaultPath string, onPicked func(string)) {
 		} else {
 			paths, derr := mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Parent:            win,
-				Title:             "选择抖音下载目录",
+				Title:             tl("选择抖音下载目录"),
 				DefaultPath:       startPath,
 				ButtonLabel:       "选择此文件夹",
 				Directory:         true,
@@ -711,13 +711,13 @@ func (a *app) downloadConfirmDialog(c *ui.Context) {
 	ui.DialogBase(c.Key("download-confirm"), &open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(panelW).Padding(20, 22, 20, 22).Gap(14).Radius(14).Background(pal.popover).
-			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label(title)
+			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl(title))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).Background(ui.Transparent).Gap(14).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.Icon(c, iconDownload).Size(17, 17).TextColor(pal.accent)
-				ui.Text(c, title).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+				ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
 				if iconButton(c.Key("dl-confirm-x"), iconClose, 16, pal.muted, "取消下载").Clicked() {
 					open = false
 				}
@@ -729,34 +729,34 @@ func (a *app) downloadConfirmDialog(c *ui.Context) {
 				if author != "" || desc != "" {
 					ui.Column(c).Gap(3).Children(func() {
 						if author != "" {
-							ui.Text(c, "@"+author+" · "+detail).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
+							ui.Text(c, tl("@"+author+" · "+detail)).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
 						} else {
-							ui.Text(c, detail).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
+							ui.Text(c, tl(detail)).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
 						}
 						if desc != "" {
-							ui.Text(c, desc).FontSize(12).TextColor(pal.muted).MaxLines(2)
+							ui.Text(c, tl(desc)).FontSize(12).TextColor(pal.muted).MaxLines(2)
 						}
 					})
 				} else {
-					ui.Text(c, detail).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
+					ui.Text(c, tl(detail)).FontSize(13).FontWeight(600).TextColor(pal.strong).SingleLine()
 				}
 
 				ui.Box(c).Height(1).Background(pal.hairline)
 
 				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, targetLabel).FontSize(11.5).TextColor(pal.faint)
-					ui.Text(c, targetValue).FontSize(12.5).FontWeight(500).TextColor(pal.text).MaxLines(2)
+					ui.Text(c, tl(targetLabel)).FontSize(11.5).TextColor(pal.faint)
+					ui.Text(c, tl(targetValue)).FontSize(12.5).FontWeight(500).TextColor(pal.text).MaxLines(2)
 				})
 
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-						ui.Text(c, "保存位置").FontSize(11.5).TextColor(pal.faint)
-						ui.Text(c, dc.dir).FontSize(12.5).TextColor(pal.text).MaxLines(2)
+						ui.Text(c, tl("保存位置")).FontSize(11.5).TextColor(pal.faint)
+						ui.Text(c, tl(dc.dir)).FontSize(12.5).TextColor(pal.text).MaxLines(2)
 					})
 					changeBtn := ui.ButtonBase(c.Key("dl-confirm-dir")).Height(28).PaddingX(10).Radius(7).
-						Center().FocusRing(false).Label("更改保存目录").Disabled(a.pickingDownloadDir)
+						Center().FocusRing(false).Label(tl("更改保存目录")).Disabled(a.pickingDownloadDir)
 					changeBtn.Background(onOff(changeBtn.Hovered(), pal.press, pal.raised)).Border(1, pal.hairline).Children(func() {
-						ui.Text(c, onOff(a.pickingDownloadDir, "选择中…", "更改目录")).FontSize(12).TextColor(pal.text).SingleLine()
+						ui.Text(c, tl(onOff(a.pickingDownloadDir, "选择中…", "更改目录"))).FontSize(12).TextColor(pal.text).SingleLine()
 					})
 					if changeBtn.Clicked() {
 						a.chooseDownloadDir(dc.dir, func(picked string) {
@@ -769,24 +769,24 @@ func (a *app) downloadConfirmDialog(c *ui.Context) {
 			})
 
 			if filepath.Clean(dc.dir) != filepath.Clean(dc.defaultDir) {
-				ui.Checkbox(c.Key("dl-confirm-default"), &dc.setAsDefault, "同时设为默认下载目录").
-					Label("同时设为默认下载目录")
+				ui.Checkbox(c.Key("dl-confirm-default"), &dc.setAsDefault, tl("同时设为默认下载目录")).
+					Label(tl("同时设为默认下载目录"))
 			}
 
 			ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Margin(2, 0, 0, 0).Children(func() {
 				cancelBtn := ui.ButtonBase(c.Key("dl-confirm-cancel")).Height(32).PaddingX(14).Radius(8).
-					Center().FocusRing(false).Label("取消")
+					Center().FocusRing(false).Label(tl("取消"))
 				cancelBtn.Background(onOff(cancelBtn.Hovered(), pal.press, pal.hover)).Children(func() {
-					ui.Text(c, "取消").FontSize(13).TextColor(pal.text).SingleLine()
+					ui.Text(c, tl("取消")).FontSize(13).TextColor(pal.text).SingleLine()
 				})
 				if cancelBtn.Clicked() {
 					open = false
 				}
 
 				startBtn := ui.ButtonBase(c.Key("dl-confirm-ok")).Height(32).PaddingX(16).Radius(8).
-					Center().FocusRing(false).Label("开始下载")
+					Center().FocusRing(false).Label(tl("开始下载"))
 				startBtn.Background(onOff(startBtn.Hovered(), pal.accent.Alpha(0.9), pal.accent)).Children(func() {
-					ui.Text(c, "开始下载").FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+					ui.Text(c, tl("开始下载")).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
 				})
 				if startBtn.Clicked() {
 					chosenDir := dc.dir
@@ -881,24 +881,24 @@ func (a *app) downloadProgressOverlay(c *ui.Context) {
 					}
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, iconDownload).Size(14, 14).TextColor(pal.accent)
-						ui.Text(c, heading).FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
+						ui.Text(c, tl(heading)).FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
 						if known {
 							ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(frac*100)))).
 								FontSize(12.5).FontWeight(700).TextColor(pal.strong).SingleLine()
 						}
 						cancelBtn := ui.ButtonBase(c.Key(fmt.Sprintf("dl-cancel-%d", t.id))).Height(22).PaddingX(7).
-							Radius(6).Center().FocusRing(false).Label("取消下载")
+							Radius(6).Center().FocusRing(false).Label(tl("取消下载"))
 						if cancelBtn.Hovered() {
 							cancelBtn.Background(pal.hover)
 						}
 						cancelBtn.Children(func() {
-							ui.Text(c, "取消").FontSize(11.5).TextColor(pal.muted).SingleLine()
+							ui.Text(c, tl("取消")).FontSize(11.5).TextColor(pal.muted).SingleLine()
 						})
 						if cancelBtn.Clicked() && t.cancel != nil {
 							t.cancel()
 						}
 					})
-					ui.Text(c, t.title).FontSize(12).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl(t.title)).FontSize(12).TextColor(pal.muted).SingleLine()
 					ui.Box(c).Width(trackW).Height(6).Radius(3).Clip().Background(pal.hover).Children(func() {
 						if known {
 							fillW := max(float32(0), min(trackW, trackW*float32(frac)))
@@ -914,20 +914,20 @@ func (a *app) downloadProgressOverlay(c *ui.Context) {
 					})
 					left, right := t.summaryLine(now)
 					ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-						ui.Text(c, left).FontSize(11.5).TextColor(pal.faint).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c, tl(left)).FontSize(11.5).TextColor(pal.faint).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 						if right != "" {
-							ui.Text(c, right).FontSize(11.5).FontWeight(600).TextColor(pal.accent).SingleLine()
+							ui.Text(c, tl(right)).FontSize(11.5).FontWeight(600).TextColor(pal.accent).SingleLine()
 						}
 					})
 
 				case dlDone:
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
-						ui.Text(c, "下载完成").FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
+						ui.Text(c, tl("下载完成")).FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
 						openBtn := ui.ButtonBase(c.Key(fmt.Sprintf("dl-open-%d", t.id))).Height(22).PaddingX(8).
-							Radius(6).Center().FocusRing(false).Label("打开文件夹")
+							Radius(6).Center().FocusRing(false).Label(tl("打开文件夹"))
 						openBtn.Background(onOff(openBtn.Hovered(), pal.press, pal.hover)).Children(func() {
-							ui.Text(c, "打开文件夹").FontSize(11.5).TextColor(pal.text).SingleLine()
+							ui.Text(c, tl("打开文件夹")).FontSize(11.5).TextColor(pal.text).SingleLine()
 						})
 						if openBtn.Clicked() {
 							a.openDownloadPath(t.destPath, t.revealFile)
@@ -936,17 +936,17 @@ func (a *app) downloadProgressOverlay(c *ui.Context) {
 							a.removeDownloadTask(t)
 						}
 					})
-					ui.Text(c, t.title+" · "+t.dirLabel).FontSize(11.5).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl(t.title+" · "+t.dirLabel)).FontSize(11.5).TextColor(pal.muted).SingleLine()
 
 				case dlFailed:
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						ui.Icon(c, iconWarning).Size(14, 14).TextColor(pal.accent)
-						ui.Text(c, "下载失败").FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
+						ui.Text(c, tl("下载失败")).FontSize(12.5).FontWeight(600).TextColor(pal.strong).Grow(1)
 						if t.job != nil || t.slot != nil {
 							retryBtn := ui.ButtonBase(c.Key(fmt.Sprintf("dl-retry-%d", t.id))).Height(22).PaddingX(8).
-								Radius(6).Center().FocusRing(false).Label("重试下载")
+								Radius(6).Center().FocusRing(false).Label(tl("重试下载"))
 							retryBtn.Background(onOff(retryBtn.Hovered(), pal.press, pal.hover)).Children(func() {
-								ui.Text(c, "重试").FontSize(11.5).TextColor(pal.text).SingleLine()
+								ui.Text(c, tl("重试")).FontSize(11.5).TextColor(pal.text).SingleLine()
 							})
 							if retryBtn.Clicked() {
 								job, slot, kind, dir, idx := t.job, t.slot, t.kind, t.dir, t.photoIdx
@@ -963,7 +963,7 @@ func (a *app) downloadProgressOverlay(c *ui.Context) {
 							a.removeDownloadTask(t)
 						}
 					})
-					ui.Text(c, t.errText).FontSize(11.5).TextColor(pal.muted).MaxLines(2)
+					ui.Text(c, tl(t.errText)).FontSize(11.5).TextColor(pal.muted).MaxLines(2)
 				}
 			})
 		}

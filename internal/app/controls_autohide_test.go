@@ -271,28 +271,13 @@ func TestClearScreenPurePictureAndSetting(t *testing.T) {
 	a.autoHideHUD = false // even with 自动隐藏界面 off, 清屏模式 must hide overlays
 	tt := newTester(a)
 
-	// Open settings and toggle 清屏模式 on.
-	a.openSettings(settingsPlay)
+	// Toggle 清屏模式 on with J (清屏 now lives on the player bar and J shortcut).
 	tt.Frame()
-	anchor, _ := tt.Find("调速步进")
-	for i := 0; ; i++ {
-		err := tt.Click("清屏模式开关")
-		if err == nil {
-			break
-		}
-		if i == 10 {
-			t.Fatalf("清屏模式开关 not found: %v", err)
-		}
-		tt.Wheel(anchor.X, anchor.Y, 0, 120)
-		tt.Advance(300 * time.Millisecond)
-		tt.Frame()
-	}
+	tt.Key(0, ui.KeyJ)
 	tt.Frame()
 	if !a.clear {
-		t.Fatal("清屏模式开关 did not enable clear screen")
+		t.Fatal("J did not enable clear screen")
 	}
-	a.settingsOpen = false
-	tt.Frame()
 	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
 	for _, name := range []string{"进度", "@作者", "纯画面第一条", "听抖音"} {

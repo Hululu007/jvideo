@@ -90,21 +90,21 @@ func (a *app) stageContextMenu(m *ui.Menu, p *page, s *slot) {
 	if s == nil {
 		return
 	}
-	if m.Item(onOff(a.paused, "播放", "暂停")).Chosen() {
+	if m.Item(tl(onOff(a.paused, "播放", "暂停"))).Chosen() {
 		a.toggle()
 	}
-	if m.Item(onOff(a.muted || a.volume == 0, "取消静音", "静音")).Chosen() {
+	if m.Item(tl(onOff(a.muted || a.volume == 0, "取消静音", "静音"))).Chosen() {
 		a.toggleMute()
 	}
 	m.Separator()
 	a.addPortraitContextItems(m)
-	if m.Item(onOff(a.theater, "退出网页全屏", "网页全屏")).Chosen() {
+	if m.Item(tl(onOff(a.theater, "退出网页全屏", "网页全屏"))).Chosen() {
 		a.toggleTheater()
 	}
-	if m.Item(onOff(a.fullScreen(), "退出全屏", "全屏")).Chosen() {
+	if m.Item(tl(onOff(a.fullScreen(), "退出全屏", "全屏"))).Chosen() {
 		a.toggleFullScreen()
 	}
-	if m.Item(onOff(a.clear, "退出清屏模式", "清屏模式")).Chosen() {
+	if m.Item(tl(onOff(a.clear, "退出清屏模式", "清屏模式"))).Chosen() {
 		a.setClear(!a.clear)
 	}
 	if s.v.Live == nil {
@@ -116,15 +116,15 @@ func (a *app) stageContextMenu(m *ui.Menu, p *page, s *slot) {
 		case strings.HasPrefix(s.saved, "已存到"):
 			saveLabel = "已下载"
 		}
-		if m.Item(saveLabel).Disabled(!canSave(s)).Chosen() {
+		if m.Item(tl(saveLabel)).Disabled(!canSave(s)).Chosen() {
 			a.requestDownload(s, downloadVideo)
 		}
 	}
 	m.Separator()
-	if m.Item("复制链接").Chosen() {
+	if m.Item(tl("复制链接")).Chosen() {
 		a.copyLink(s.v)
 	}
-	if m.Item("在浏览器中打开").Chosen() {
+	if m.Item(tl("在浏览器中打开")).Chosen() {
 		a.openURL(videoURL(s.v))
 	}
 }
@@ -133,30 +133,30 @@ func (a *app) hgStageContextMenu(m *ui.Menu, hp *hgPlayer) {
 	if hp == nil {
 		return
 	}
-	if m.Item(onOff(hp.paused, "播放", "暂停")).Chosen() {
+	if m.Item(tl(onOff(hp.paused, "播放", "暂停"))).Chosen() {
 		a.hgTogglePlay()
 	}
-	if m.Item(onOff(a.muted || a.volume == 0, "取消静音", "静音")).Chosen() {
+	if m.Item(tl(onOff(a.muted || a.volume == 0, "取消静音", "静音"))).Chosen() {
 		a.toggleMute()
 	}
 	if len(hp.episodes) > 1 {
 		m.Separator()
-		if m.Item("上一集").Disabled(hp.epIdx <= 0).Chosen() {
+		if m.Item(tl("上一集")).Disabled(hp.epIdx <= 0).Chosen() {
 			a.hgStepEpisode(-1)
 		}
-		if m.Item("下一集").Disabled(hp.epIdx >= len(hp.episodes)-1).Chosen() {
+		if m.Item(tl("下一集")).Disabled(hp.epIdx >= len(hp.episodes)-1).Chosen() {
 			a.hgStepEpisode(1)
 		}
 	}
 	m.Separator()
 	a.addPortraitContextItems(m)
-	if m.Item(onOff(a.theater, "退出网页全屏", "网页全屏")).Chosen() {
+	if m.Item(tl(onOff(a.theater, "退出网页全屏", "网页全屏"))).Chosen() {
 		a.toggleTheater()
 	}
-	if m.Item(onOff(a.fullScreen(), "退出全屏", "全屏")).Chosen() {
+	if m.Item(tl(onOff(a.fullScreen(), "退出全屏", "全屏"))).Chosen() {
 		a.toggleFullScreen()
 	}
-	if m.Item(onOff(a.clear, "退出清屏模式", "清屏模式")).Chosen() {
+	if m.Item(tl(onOff(a.clear, "退出清屏模式", "清屏模式"))).Chosen() {
 		a.setClear(!a.clear)
 	}
 }
@@ -184,29 +184,29 @@ func (a *app) biliStageContextMenu(m *ui.Menu, bp *biliPlayer) {
 	if bp == nil {
 		return
 	}
-	if m.Item(onOff(bp.paused, "播放", "暂停")).Chosen() {
+	if m.Item(tl(onOff(bp.paused, "播放", "暂停"))).Chosen() {
 		a.biliTogglePlay()
 	}
-	if m.Item(onOff(a.muted || a.volume == 0, "取消静音", "静音")).Chosen() {
+	if m.Item(tl(onOff(a.muted || a.volume == 0, "取消静音", "静音"))).Chosen() {
 		a.toggleMute()
 	}
 	m.Separator()
 	a.addPortraitContextItems(m)
-	if m.Item(onOff(a.theater, "退出网页全屏", "网页全屏")).Chosen() {
+	if m.Item(tl(onOff(a.theater, "退出网页全屏", "网页全屏"))).Chosen() {
 		a.toggleTheater()
 	}
-	if m.Item(onOff(a.fullScreen(), "退出全屏", "全屏")).Chosen() {
+	if m.Item(tl(onOff(a.fullScreen(), "退出全屏", "全屏"))).Chosen() {
 		a.toggleFullScreen()
 	}
-	if m.Item(onOff(a.clear, "退出清屏模式", "清屏模式")).Chosen() {
+	if m.Item(tl(onOff(a.clear, "退出清屏模式", "清屏模式"))).Chosen() {
 		a.setClear(!a.clear)
 	}
 	if u := biliPlayerURL(bp); u != "" {
 		m.Separator()
-		if m.Item("复制视频链接").Chosen() {
+		if m.Item(tl("复制视频链接")).Chosen() {
 			a.copyURL(u, "已复制视频链接")
 		}
-		if m.Item("在浏览器中打开").Chosen() {
+		if m.Item(tl("在浏览器中打开")).Chosen() {
 			a.openURL(u)
 		}
 	}
@@ -216,30 +216,30 @@ func (a *app) biliLiveStageContextMenu(m *ui.Menu, lp *biliLivePlayer) {
 	if lp == nil {
 		return
 	}
-	if m.Item(onOff(lp.paused, "播放", "暂停")).Chosen() {
+	if m.Item(tl(onOff(lp.paused, "播放", "暂停"))).Chosen() {
 		a.biliToggleLivePlay()
 	}
-	if m.Item(onOff(a.muted || a.volume == 0, "取消静音", "静音")).Chosen() {
+	if m.Item(tl(onOff(a.muted || a.volume == 0, "取消静音", "静音"))).Chosen() {
 		a.toggleMute()
 	}
 	m.Separator()
 	a.addPortraitContextItems(m)
-	if m.Item(onOff(a.theater, "退出网页全屏", "网页全屏")).Chosen() {
+	if m.Item(tl(onOff(a.theater, "退出网页全屏", "网页全屏"))).Chosen() {
 		a.toggleTheater()
 	}
-	if m.Item(onOff(a.fullScreen(), "退出全屏", "全屏")).Chosen() {
+	if m.Item(tl(onOff(a.fullScreen(), "退出全屏", "全屏"))).Chosen() {
 		a.toggleFullScreen()
 	}
-	if m.Item(onOff(a.clear, "退出清屏模式", "清屏模式")).Chosen() {
+	if m.Item(tl(onOff(a.clear, "退出清屏模式", "清屏模式"))).Chosen() {
 		a.setClear(!a.clear)
 	}
 	if lp.room.RoomID > 0 {
 		u := fmt.Sprintf("https://live.bilibili.com/%d", lp.room.RoomID)
 		m.Separator()
-		if m.Item("复制直播间链接").Chosen() {
+		if m.Item(tl("复制直播间链接")).Chosen() {
 			a.copyURL(u, "已复制直播间链接")
 		}
-		if m.Item("在浏览器中打开").Chosen() {
+		if m.Item(tl("在浏览器中打开")).Chosen() {
 			a.openURL(u)
 		}
 	}
@@ -276,7 +276,7 @@ func (a *app) attachWebContextMenu(page *mygo.Page) {
 			items = append(items, mygo.Separator())
 		}
 		items = append(items, &mygo.MenuItem{
-			Label: "重新加载",
+			Label: tl("重新加载"),
 			Click: func(*mygo.MenuItem, *mygo.Window) { page.Reload() },
 		})
 		e.Menu = mygo.NewMenu(items)

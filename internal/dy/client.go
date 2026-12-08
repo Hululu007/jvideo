@@ -136,7 +136,63 @@ type Video struct {
 
 	CommentSearch SearchPrompt // the 大家都在搜 word Douyin shows atop the video's comments, if any
 
+	Mentions []Mention // the @某人 in Desc that Douyin names, each with their sec_uid
+
+	Chapters []Chapter // the 章节 Douyin marks on the progress bar, by time; nil for most videos
+	Thumbs   *Thumbs   // the frames shown over the progress bar where the pointer is, if Douyin gave them
+
 	Loudness media.LoudnessMeta // the integrated loudness and peak the service measured, if it gave them
+}
+
+// Chapter is one 章节 of a video, as chapter_list gives it: where it starts
+// and its title, the white dots on Douyin's progress bar.
+type Chapter struct {
+	At    time.Duration
+	Title string
+}
+
+// Thumbs is video.big_thumbs: small frames of the video every Interval,
+// laid out Cols×Rows to a sheet, the sheets at URLs in order. Read on
+// 2026-12-07: a 5:57 video had 119 frames of 136×240 every 3.003 s on 5
+// sheets of 5×5.
+type Thumbs struct {
+	URLs       []string
+	N          int // frames in all
+	Cols, Rows int // frames across and down a sheet
+	W, H       int // a frame's pixels
+	Interval   time.Duration
+}
+
+// At is where the frame for t is: the sheet's address and the frame's
+// box in it, in the sheet's pixels. ok is false where there is none.
+func (t *Thumbs) At(d time.Duration) (url string, x, y, w, h int, ok bool) {
+	if t == nil || t.N <= 0 || t.Cols <= 0 || t.Rows <= 0 || t.Interval <= 0 || t.W <= 0 || t.H <= 0 {
+		return "", 0, 0, 0, 0, false
+	}
+	i := min(max(int(d/t.Interval), 0), t.N-1)
+	per := t.Cols * t.Rows
+	sheet := i / per
+	if sheet >= len(t.URLs) || t.URLs[sheet] == "" {
+		return "", 0, 0, 0, 0, false
+	}
+	k := i % per
+	return t.URLs[sheet], k % t.Cols * t.W, k / t.Cols * t.H, t.W, t.H, true
+}
+
+// ChapterAt is the chapter playing at t: the last one starting at or before
+// it. ok is false before the first one, or when v has none.
+func (v Video) ChapterAt(t time.Duration) (Chapter, bool) {
+	i := sort.Search(len(v.Chapters), func(i int) bool { return v.Chapters[i].At > t })
+	if i == 0 {
+		return Chapter{}, false
+	}
+	return v.Chapters[i-1], true
+}
+
+// Mention covers a byte range in Video.Desc and identifies the tagged account.
+type Mention struct {
+	Start, End int
+	SecUID     string
 }
 
 // IsAlbum reports whether v is a 图文 post, its pictures in place of a video.
@@ -1151,6 +1207,16 @@ type aweme struct {
 			Format string
 			Addr   addr `json:"play_addr"`
 		} `json:"bit_rate"`
+		Thumbs []struct {
+			N        int      `json:"img_num"`
+			URL      string   `json:"img_url"`
+			URLs     []string `json:"img_urls"` // one a sheet
+			Cols     int      `json:"img_x_len"`
+			Rows     int      `json:"img_y_len"`
+			W        int      `json:"img_x_size"`
+			H        int      `json:"img_y_size"`
+			Interval float64  `json:"interval"` // s
+		} `json:"big_thumbs"`
 	}
 	Mix *struct {
 		ID     string `json:"mix_id"`
@@ -1173,6 +1239,49 @@ type aweme struct {
 			Words []struct{ Word string }
 		} `json:"suggest_words"`
 	} `json:"suggest_words"`
+
+	Extra []commentExtra `json:"text_extra"` // the #话题 and @某人 spans of Desc, as a comment's
+
+	ChapterList []struct {
+		Desc      string `json:"desc"`
+		Timestamp int64  `json:"timestamp"` // ms from the start
+	} `json:"chapter_list"` // null on a video without chapters (2026-12-07)
+}
+
+// maxThumbSheet is the most pixels a side of a big_thumbs sheet may have;
+// Douyin's are 680×1200 (2026-12-07).
+const maxThumbSheet = 4096
+
+// thumbs is a's big_thumbs, nil if it has none or they make no sense.
+func (a aweme) thumbs() *Thumbs {
+	if len(a.Video.Thumbs) == 0 {
+		return nil
+	}
+	b := a.Video.Thumbs[0]
+	urls := b.URLs
+	if len(urls) == 0 && b.URL != "" {
+		urls = []string{b.URL}
+	}
+	t := &Thumbs{URLs: urls, N: b.N, Cols: b.Cols, Rows: b.Rows, W: b.W, H: b.H,
+		Interval: time.Duration(b.Interval * float64(time.Second))}
+	// A sheet is decoded whole for its frames: one past maxThumbSheet a side
+	// is not a sprite sheet worth its pixels.
+	if _, _, _, _, _, ok := t.At(0); !ok || b.Cols*b.W > maxThumbSheet || b.Rows*b.H > maxThumbSheet {
+		return nil
+	}
+	return t
+}
+
+// chapters is a's chapter_list in order of time, the untitled left out.
+func (a aweme) chapters() []Chapter {
+	var out []Chapter
+	for _, c := range a.ChapterList {
+		if t := strings.TrimSpace(c.Desc); t != "" && c.Timestamp >= 0 {
+			out = append(out, Chapter{At: time.Duration(c.Timestamp) * time.Millisecond, Title: t})
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].At < out[j].At })
+	return out
 }
 
 // commentSearchPrompt is the word suggested atop the comments (scene
@@ -1208,6 +1317,38 @@ func (a addr) first() string {
 	return a.URLs[0]
 }
 
+// mentions lists the @某人 in a's caption, each with the sec_uid Douyin gives
+// it, so a mention opens the person named rather than whoever shares the
+// nickname. Its offsets count UTF-16 units of Desc, as comments' text_extra
+// do, and an offset inside a surrogate pair names no one.
+func (a *aweme) mentions() []Mention {
+	if len(a.Extra) == 0 || a.Desc == "" {
+		return nil
+	}
+	offsets := make([]int, 0, len(a.Desc)+1)
+	for i, r := range a.Desc {
+		offsets = append(offsets, i)
+		if r > 0xffff {
+			offsets = append(offsets, -1)
+		}
+	}
+	offsets = append(offsets, len(a.Desc))
+	var out []Mention
+	for _, x := range a.Extra {
+		if x.Type != 0 || x.SecUID == "" || x.Start < 0 || x.End <= x.Start || x.End >= len(offsets) {
+			continue
+		}
+		start, end := offsets[x.Start], offsets[x.End]
+		if start < 0 || end <= start {
+			continue
+		}
+		if a.Desc[start] == '@' && strings.TrimSpace(a.Desc[start+1:end]) != "" {
+			out = append(out, Mention{Start: start, End: end, SecUID: x.SecUID})
+		}
+	}
+	return out
+}
+
 // videos keeps the entries that play: videos with a play address, 图文
 // posts and live rooms; ads have none.
 func videos(list []aweme) []Video {
@@ -1227,7 +1368,8 @@ func videos(list []aweme) []Video {
 			Likes: a.Stats.Likes, Comments: a.Stats.Comments, Collects: a.Stats.Collects, Shares: a.Stats.Shares,
 			Cover: a.Video.Cover.first(), Poster: firstNonEmpty(a.Video.Origin.first(), a.Video.Cover.first()), WideCover: a.Video.Wide.first(),
 			Avatar: a.Author.Avatar.first(), Created: time.Unix(a.Created, 0),
-			Liked: a.Digged == 1, Saved: a.Saved == 1, Recommended: a.Recommended == 2, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt()}
+			Liked: a.Digged == 1, Saved: a.Saved == 1, Recommended: a.Recommended == 2, Pinned: a.Top == 1, CommentSearch: a.commentSearchPrompt(),
+			Mentions: a.mentions(), Chapters: a.chapters(), Thumbs: a.thumbs()}
 		if album := a.album(); album != nil {
 			first := album.Photos[0]
 			v.Album, v.W, v.H = album, first.W, first.H
@@ -1500,22 +1642,69 @@ func SearchVerifyPath(keyword string) string {
 	return pagePath(searchPath, searchQuery(keyword, 0))
 }
 
-// Search pages through the videos found for keyword. Held back for Douyin's
-// verification, it asks the app's page, as Comments does, and is ErrVerify
-// while the page is held back too.
+// Search pages through the videos found for keyword, as the search page's
+// 视频 tab lists them. Held back for Douyin's verification, it asks the app's
+// page, as Comments does, and is ErrVerify while the page is held back too.
 func (c *Client) Search(keyword string) Pager[Video] {
-	type entry struct {
-		Aweme *aweme `json:"aweme_info"`
-	}
-	return searchPager(c, searchPath, func(offset int) string { return searchQuery(keyword, offset) }, func(es []entry) []Video {
-		var list []aweme
-		for _, e := range es {
-			if e.Aweme != nil {
-				list = append(list, *e.Aweme)
-			}
+	return searchPager(c, searchPath, func(offset int) string { return searchQuery(keyword, offset) }, searchVideos)
+}
+
+const generalSearchPath = "/aweme/v1/web/general/search/single/"
+
+func generalSearchQuery(keyword string, offset int) string {
+	return fmt.Sprintf("search_channel=aweme_general&enable_history=1&keyword=%s&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=%d&count=10&need_filter_settings=1&list_type=single", url.QueryEscape(keyword), offset)
+}
+
+// SearchGeneralVerifyPath is SearchGeneral's first page as the app's page asks it.
+func SearchGeneralVerifyPath(keyword string) string {
+	return pagePath(generalSearchPath, generalSearchQuery(keyword, 0))
+}
+
+// SearchGeneral pages through what the search page's 综合 tab finds for
+// keyword, Douyin's own default and better matched than 视频 (#358): its
+// videos and 图文, and those of the 合集 cards among them. Its cards of
+// accounts and related words are left out: SearchUsers has the accounts. It
+// needs no more than Search does and passes verification as Search does
+// (seen 2026-12-08).
+func (c *Client) SearchGeneral(keyword string) Pager[Video] {
+	return searchPager(c, generalSearchPath, func(offset int) string { return generalSearchQuery(keyword, offset) }, searchVideos)
+}
+
+// SearchGeneralElseVideos is SearchGeneral for those that cannot show Douyin's
+// verification, which 综合 asks for sooner than 视频 does (seen 2026-12-08:
+// 视频 answered while 综合 was held back): held back on its first page, it is
+// Search.
+func (c *Client) SearchGeneralElseVideos(keyword string) Pager[Video] {
+	next, first := c.SearchGeneral(keyword), true
+	return func() ([]Video, error) {
+		vs, err := next()
+		if first && errors.Is(err, ErrVerify) {
+			next = c.Search(keyword)
+			vs, err = next()
 		}
-		return videos(list)
-	})
+		first = false
+		return vs, err
+	}
+}
+
+// searchEntry is a search's entry: a video (type 1) or a 合集 card of some
+// (type 16, 综合 only); others have neither.
+type searchEntry struct {
+	Aweme *aweme `json:"aweme_info"`
+	Mix   struct {
+		Items []aweme `json:"mix_items"`
+	} `json:"aweme_mix_info"`
+}
+
+func searchVideos(es []searchEntry) []Video {
+	var list []aweme
+	for _, e := range es {
+		if e.Aweme != nil {
+			list = append(list, *e.Aweme)
+		}
+		list = append(list, e.Mix.Items...)
+	}
+	return videos(list)
 }
 
 const liveSearchPath = "/aweme/v1/web/live/search/"
@@ -1597,21 +1786,48 @@ func searchPager[T any](c *Client, path string, query func(offset int) string, k
 // SearchUsers returns the first accounts found for keyword, as 综合's row of
 // users atop the videos.
 func (c *Client) SearchUsers(keyword string) ([]User, error) {
+	users, _, err := c.searchUsers(keyword)
+	return users, err
+}
+
+// SearchMention resolves an unstructured mention only when the search returned
+// a complete set and exactly one distinct account has the requested nickname.
+func (c *Client) SearchMention(name string) (User, error) {
+	users, complete, err := c.searchUsers(name)
+	if err != nil || !complete {
+		return User{}, err
+	}
+	var match User
+	for _, u := range users {
+		if !strings.EqualFold(u.Name, name) {
+			continue
+		}
+		if u.ID == "" || (match.ID != "" && match.ID != u.ID) {
+			return User{}, nil
+		}
+		match = u
+	}
+	return match, nil
+}
+
+func (c *Client) searchUsers(keyword string) ([]User, bool, error) {
 	var r struct {
 		status
-		List []struct {
+		HasMore json.RawMessage `json:"has_more"`
+		List    []struct {
 			U profile `json:"user_info"`
 		} `json:"user_list"`
 	}
 	q := "search_channel=aweme_user_web&search_source=normal_search&query_correct_type=1&is_filter_search=0&from_group_id=&offset=0&count=10&keyword=" + url.QueryEscape(keyword)
 	if err := c.getJSON("/aweme/v1/web/discover/search/", q, &r); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out := make([]User, len(r.List))
 	for i, x := range r.List {
 		out[i] = x.U.user()
 	}
-	return out, nil
+	complete := string(r.HasMore) == "0" || string(r.HasMore) == "false"
+	return out, complete, nil
 }
 
 // Suggest returns what the search box suggests for what is typed in it.
@@ -1701,17 +1917,27 @@ func (p profile) user() User {
 }
 
 // Posts pages through a user's videos, with their pinned posts first.
-func (c *Client) Posts(secUID string) Pager[Video] {
-	return c.posts(secUID, "&publish_video_strategy_type=2")
+func (c *Client) Posts(secUID string) Pager[Video] { return c.PostsFrom(secUID, 0) }
+
+// PostsFrom is Posts begun at cursor rather than at the newest, 0 being the
+// newest. Douyin's cursor is a publish time in ms, the videos published
+// before it coming next, so one page reaches a video hundreds down, where
+// Posts pages to it 18 at a time.
+func (c *Client) PostsFrom(secUID string, cursor int64) Pager[Video] {
+	return c.posts(secUID, "&publish_video_strategy_type=2", cursor)
+}
+
+// MyPostsFrom is MyPosts begun at cursor, as PostsFrom.
+func (c *Client) MyPostsFrom(secUID string, cursor int64) Pager[Video] {
+	return c.posts(secUID, "", cursor)
 }
 
 // MyPosts pages through the logged-in user's own videos, whose secUID it
 // takes: with the strategy the web page asks others' with, they come back
 // none (8 against 0 on 2026-11-16).
-func (c *Client) MyPosts(secUID string) Pager[Video] { return c.posts(secUID, "") }
+func (c *Client) MyPosts(secUID string) Pager[Video] { return c.MyPostsFrom(secUID, 0) }
 
-func (c *Client) posts(secUID, strategy string) Pager[Video] {
-	var cursor int64
+func (c *Client) posts(secUID, strategy string, cursor int64) Pager[Video] {
 	return pager(func() ([]Video, bool, error) {
 		var r struct {
 			awemeList

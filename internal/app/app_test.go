@@ -290,6 +290,43 @@ func TestSearchFromLiveTab(t *testing.T) {
 	}
 }
 
+// A search opens on 综合, as Douyin's own does; its select atop picks 视频,
+// which searches anew and is kept for the next search and run (#358). The
+// client is offline: every request fails at once.
+func TestSearchTab(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dt := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = dt })
+	http.DefaultTransport = &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return nil, errors.New("offline") }}
+	c, _ := dy.New()
+	a := withRoots(&app{c: c, pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 64), settingsFile: t.TempDir() + "/settings.json"})
+	a.search("庆余年")
+	if p := a.cur(); p.verifyPath != dy.SearchGeneralVerifyPath("庆余年") {
+		t.Fatalf("opened on %q", p.verifyPath)
+	}
+	tt := newTester(a)
+	tt.Frame()
+	for _, label := range []string{"搜索分类", "视频"} {
+		if err := tt.Click(label); err != nil {
+			t.Fatalf("%s: %v; %q", label, err, tt.Texts())
+		}
+		tt.Frame()
+	}
+	if p := a.cur(); !a.searchVideos || p.verifyPath != dy.SearchVerifyPath("庆余年") {
+		t.Fatalf("视频 picked: searchVideos=%v, %q", a.searchVideos, p.verifyPath)
+	}
+	a.search("猫")
+	if p := a.cur(); p.verifyPath != dy.SearchVerifyPath("猫") {
+		t.Fatalf("next search on %q", p.verifyPath)
+	}
+	a.saveSettings()
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if !next.searchVideos {
+		t.Fatal("视频 not kept")
+	}
+}
+
 // Clicking the author opens their videos without pausing, Space still pauses
 // after it though the button has the focus, and the author on their own page
 // opens nothing. Live: their videos load in the background.
@@ -1590,46 +1627,91 @@ func TestLiveRoomUI(t *testing.T) {
 	}
 }
 
-// The heart and the star like and save at once on screen, without pausing,
-// and stay dimmed till Douyin answers; one Douyin refuses goes back as it
-// was, saying why.
+// The heart likes at once on screen, without pausing; pressed again, by
+// the heart or Z, while the like is on its way, it turns at once too, and
+// Douyin gets the last press once the first is back (#282). A like Douyin
+// refuses, or holds for its verification (#260), shows Douyin's state
+// again, saying why. The star saves at once too, and one refused goes back.
 func TestLikeSave(t *testing.T) {
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "42", Author: "作者", Likes: 10, Collects: 5}
 	ready(t, p.list[0])
 	s := p.list[0]
-	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8)})
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8), signedIn: true})
+	a.web.a = a
 	answer := make(chan error)
-	var sent []string
-	a.setLiked = func(id string, on bool) error { sent = append(sent, fmt.Sprint("like ", id, " ", on)); return <-answer }
+	sent := make(chan string, 8)
+	a.setLiked = func(id string, on bool) error { sent <- fmt.Sprint("like ", id, " ", on); return <-answer }
 	a.setSaved = func(id string, _ int, on bool) error {
-		sent = append(sent, fmt.Sprint("save ", id, " ", on))
+		sent <- fmt.Sprint("save ", id, " ", on)
 		return <-answer
 	}
 	tt := newTester(a)
-	if err := tt.Click("点赞"); err != nil {
-		t.Fatal(err)
+	next := func(want string) {
+		t.Helper()
+		waitFor(t, a, tt, func() bool { return len(sent) > 0 })
+		if got := <-sent; got != want {
+			t.Fatalf("sent %q, want %q", got, want)
+		}
 	}
-	tt.Frame()
-	if !s.v.Liked || s.v.Likes != 11 || !s.liking || a.paused || !tt.HasText("11") {
-		t.Fatalf("after a click: %+v liking %v paused %v", s.v, s.liking, a.paused)
+	shows := func(how string, liked bool, likes int) {
+		t.Helper()
+		tt.Frame()
+		if s.v.Liked != liked || s.v.Likes != likes || !tt.HasText(fmt.Sprint(likes)) {
+			t.Fatalf("%s: liked %v with %d, want %v with %d", how, s.v.Liked, s.v.Likes, liked, likes)
+		}
 	}
-	tt.Click("取消点赞") // still on its way: nothing more
+	click := func(label string) {
+		t.Helper()
+		if err := tt.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	click("点赞")
+	shows("a click", true, 11)
+	if !s.liking || a.paused {
+		t.Fatalf("after a click: liking %v paused %v", s.liking, a.paused)
+	}
+	next("like 42 true")
+	click("取消点赞")
+	shows("pressed again on its way", false, 10)
+	tt.Key(0, ui.KeyZ)
+	tt.Key(0, ui.KeyZ)
+	shows("Z twice more", false, 10)
+	if len(sent) != 0 {
+		t.Fatal("a press on the way sent a second write at once")
+	}
+	answer <- nil
+	next("like 42 false") // the last press, once the first is back
 	answer <- nil
 	waitFor(t, a, tt, func() bool { return !s.liking })
-	if !s.v.Liked || s.v.Likes != 11 {
-		t.Fatalf("after Douyin took it: %+v", s.v)
+	shows("after Douyin took both", false, 10)
+
+	click("点赞")
+	next("like 42 true")
+	click("取消点赞")
+	click("点赞")
+	answer <- errors.New("网络错误")
+	waitFor(t, a, tt, func() bool { return !s.liking })
+	shows("refused, pressed meanwhile", false, 10)
+	if !tt.HasText("点赞没成功：网络错误") || len(sent) != 0 {
+		t.Fatalf("refused: %q, %d more sent", tt.Texts(), len(sent))
 	}
-	if err := tt.Click("收藏"); err != nil {
-		t.Fatal(err)
-	}
+
+	click("点赞")
+	next("like 42 true")
+	answer <- &dy.PassportError{}
+	// No window in tests: the verification page cannot open, which shows it was asked for.
+	waitFor(t, a, tt, func() bool { return tt.HasText("验证页打不开：窗口还没打开") })
+	shows("held for verification", false, 10)
+
+	click("收藏")
+	next("save 42 true")
 	answer <- errors.New("不行")
 	waitFor(t, a, tt, func() bool { return !s.saving })
 	if s.v.Saved || s.v.Collects != 5 || !tt.HasText("收藏没成功：不行") {
 		t.Fatalf("a refused save stayed: %+v, %q", s.v, tt.Texts())
-	}
-	if len(sent) != 2 || sent[0] != "like 42 true" || sent[1] != "save 42 true" {
-		t.Fatalf("sent %q", sent)
 	}
 }
 
@@ -1759,8 +1841,9 @@ func waitFor(t *testing.T, a *app, tt *ui.Tester, ok func() bool) {
 // 分享 opens a panel of whom Douyin's share panel offers, not everyone
 // followed (#53), which its search narrows, typing a space without pausing;
 // opening it loads the video's page, where sharing goes, ahead (#134); a 分享
-// sends the video to one, showing 发送中… then 已分享; one that fails goes
-// back to 分享 and says why.
+// sends the video to one, showing 发送中… at once, which a second press does
+// not send again, then 已分享 once it went; one that fails goes back to 分享
+// and says why, to be tried again (#282).
 func TestSharePanel(t *testing.T) {
 	p := stub("推荐", 1)
 	p.list[0].v = dy.Video{ID: "42", Author: "作者"}
@@ -1808,9 +1891,10 @@ func TestSharePanel(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("发送中…") {
+	if !tt.HasText("发送中…") || tt.HasText("已分享") {
 		t.Fatalf("sending shows %q", tt.Texts())
 	}
+	tt.Click("分享给乙 丙") // pressed again while it goes: disabled
 	answer <- nil
 	waitFor(t, a, tt, func() bool { return tt.HasText("已分享") })
 	a.shareQuery = ""
@@ -1823,6 +1907,14 @@ func TestSharePanel(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("没分享给甲：对方没回复，只能发一条") || len(sent) != 2 || sent[0] != "42 乙 丙" || sent[1] != "42 甲" {
 		t.Fatalf("after a refusal: %q, sent %q", tt.Texts(), sent)
+	}
+	if err := tt.Click("分享给甲"); err != nil {
+		t.Fatalf("a refused share cannot be tried again: %v", err)
+	}
+	answer <- nil
+	waitFor(t, a, tt, func() bool { return a.shared["42|a"] == "done" })
+	if len(sent) != 3 || sent[2] != "42 甲" {
+		t.Fatalf("tried again: sent %q", sent)
 	}
 }
 
@@ -3122,15 +3214,31 @@ func TestDanmakuPlaybackSpeedCompensationAndStyleControls(t *testing.T) {
 	if !a.dmSettingsOpen {
 		t.Fatal("弹幕设置 popover did not open")
 	}
-	for _, label := range []string{"速度：0.75x", "字号：大", "字重：粗体", "描边：45°投影", "不透明度：75%", "显示区域：满屏"} {
+	for _, label := range []string{"字重：粗体", "描边：45°投影"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("click %s: %v (texts=%q)", label, err, tt.Texts())
 		}
 		tt.Frame()
 	}
+	// The sliders take any value between their ends (#349): clicked at a
+	// fraction of the track, past where the old steps stopped.
+	for _, s := range []struct {
+		label string
+		frac  float32
+	}{{"弹幕速度", 1.0 / 6}, {"弹幕字号", 0.45}, {"弹幕不透明度", 1.0 / 9}, {"弹幕显示区域", 1}} {
+		r, ok := tt.Find(s.label)
+		if !ok {
+			t.Fatalf("no slider %s (texts=%q)", s.label, tt.Texts())
+		}
+		tt.ClickAt(r.X+6+(r.W-12)*s.frac, r.Y+r.H/2)
+		tt.Frame()
+	}
 	got := a.danmakuStyle()
-	if got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeShadow || got.Opacity != 0.75 || got.Area != 1 {
+	if got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeShadow || got.Opacity != 0.2 || got.Area != 1 {
 		t.Fatalf("style after clicks: %+v", got)
+	}
+	if !tt.HasText("0.75x") || !tt.HasText("20%") || !tt.HasText("100%") || !tt.HasText("21") {
+		t.Fatalf("the values beside the sliders: %q", tt.Texts())
 	}
 
 	// Verify stroke paints dark outline pixels on a bright background and
