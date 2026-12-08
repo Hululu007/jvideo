@@ -28,7 +28,7 @@ OUT_DIR = ROOT / "build.noindex" / "promo"
 FONT_URL = "https://github.com/google/fonts/raw/main/ofl/notosanssc/NotoSansSC%5Bwght%5D.ttf"
 
 W, H = 1080, 1920
-DURATION = 16.0
+DURATION = 30.6
 
 # 官网配色
 NIGHT = (21, 19, 17)
@@ -52,18 +52,24 @@ CAT = {
 CAT_ORDER = ["video", "drama", "anime", "music"]
 CAT_NAME = {"video": "短视频", "drama": "短剧", "anime": "番剧", "music": "音乐"}
 
-# 关键时间点（秒），画面和音效共用
-BEATS1 = [0.25, 0.95, 1.6, 2.2]   # 四个窗口弹出
-T_TIRED = 3.2                     # 来回切，累不累？
-T_SUCK = 4.6                      # 吸入
-T_LOGO = 5.05                     # 图标落定
-T_F1, T_F2, T_F3 = 6.6, 8.2, 9.8  # 三个卖点
-T_SCROLL = [7.15, 7.7]            # 竖版卡片上滑
-T_TYPE = 8.45                     # 开始打字
-T_RESULTS = 8.95
-T_BOSS = 10.55                    # 按下老板键
-T_SIZE = 11.6
-T_END = 13.4
+# 关键时间点（秒），画面和音效共用。主段按 150 BPM（一拍 0.4 秒）对齐。
+BEATS1 = [0.3, 1.25, 2.2, 3.1]    # 四个窗口弹出
+T_TIRED = 4.1                     # 来回切，累不累？
+T_SUCK = 5.6                      # 吸入
+T_LOGO = 6.05                     # 图标落定
+T_INSIDE = 7.3                    # 「短视频 · 短剧 · 番剧 · 音乐」四个小图标
+BEAT = 0.4
+T_F = 8.6                         # 主段开始
+T_MODES = [T_F + i * 4 * BEAT for i in range(4)]  # 四种模式，各 4 拍
+T_SEARCH = T_F + 16 * BEAT        # 15.0
+T_BOSSSEG = T_SEARCH + 8 * BEAT   # 18.2
+T_DETAIL = T_BOSSSEG + 8 * BEAT   # 21.4
+T_SIZE = T_DETAIL + 8 * BEAT      # 24.6
+T_END = T_SIZE + 6 * BEAT         # 27.0
+T_SCROLL = [T_F + 0.75, T_F + 1.25]  # 竖版卡片上滑
+T_TYPE = T_SEARCH + 0.35          # 开始打字
+T_RESULTS = T_SEARCH + 0.9
+T_BOSS = T_BOSSSEG + 1.2          # 按下老板键
 
 
 # ---------------------------------------------------------------- 工具函数
@@ -282,7 +288,34 @@ def glyph(kind, size, color=SHELL):
     elif kind == "share":
         _poly(d, [(18 * u, 76 * u), (30 * u, 40 * u), (56 * u, 40 * u), (56 * u, 22 * u),
                   (86 * u, 50 * u), (56 * u, 78 * u), (56 * u, 60 * u), (36 * u, 58 * u)], s, c)
+    elif kind == "pip":
+        d.rounded_rectangle((10 * u * s, 18 * u * s, 90 * u * s, 82 * u * s), int(10 * u * s), outline=c, width=lw)
+        d.rounded_rectangle((48 * u * s, 48 * u * s, 80 * u * s, 72 * u * s), int(5 * u * s), fill=c)
+    elif kind == "theme":
+        d.ellipse((16 * u * s, 16 * u * s, 84 * u * s, 84 * u * s), outline=c, width=lw)
+        d.pieslice((16 * u * s, 16 * u * s, 84 * u * s, 84 * u * s), 90, 270, fill=c)
+    elif kind == "resume":
+        d.arc((16 * u * s, 16 * u * s, 84 * u * s, 84 * u * s), 40, 320, fill=c, width=lw)
+        _poly(d, [(62 * u, 8 * u), (90 * u, 26 * u), (60 * u, 40 * u)], s, c)
+        _poly(d, [(44 * u, 36 * u), (44 * u, 64 * u), (66 * u, 50 * u)], s, c)
+    elif kind == "keys":
+        d.rounded_rectangle((8 * u * s, 26 * u * s, 92 * u * s, 76 * u * s), int(10 * u * s), outline=c, width=lw)
+        for row, y in enumerate((38, 52)):
+            for k in range(5 - row):
+                x = 20 + k * 14 + row * 7
+                d.rectangle((x * u * s, y * u * s, (x + 7) * u * s, (y + 6) * u * s), fill=c)
+        d.rectangle((32 * u * s, 64 * u * s, 68 * u * s, 69 * u * s), fill=c)
     return _down(img, (size, size))
+
+
+@functools.lru_cache(maxsize=None)
+def outlined(s, size, color=(255, 255, 255)):
+    """带黑描边的弹幕文字。"""
+    f = font(size, "Bold")
+    asc, desc = f.getmetrics()
+    img = Image.new("RGBA", (int(f.getlength(s)) + 12, asc + desc + 12), (0, 0, 0, 0))
+    ImageDraw.Draw(img).text((6, 6), s, font=f, fill=color, stroke_width=3, stroke_fill=(0, 0, 0, 200))
+    return img
 
 
 GLYPH_OF = {"video": "play", "drama": "clapper", "anime": "tv", "music": "note"}
@@ -452,7 +485,7 @@ def caption(canvas, segs, t, t0, y=1290, size=84, t1=None, punch=False, fade=0.1
 
 
 def scene_pain(canvas, t):
-    """0–6.6s：四个 App → 累不累 → 吸进一个窗口。"""
+    """0–8.6s：四个 App → 累不累 → 吸进一个窗口。"""
     # 顶部引子
     hook_a = prog(t, 0.0, 0.3) * (1 - prog(t, T_TIRED, T_TIRED + 0.25))
     blit(canvas, text("你是不是也这样？", 50, SOFT, "Medium"), W / 2, 300, alpha=hook_a)
@@ -508,7 +541,7 @@ def scene_pain(canvas, t):
     if t >= T_LOGO - 0.1:
         p = prog(t, T_LOGO, T_LOGO + 0.5)
         ring = prog(t, T_LOGO, T_LOGO + 0.9)
-        exit_a = 1 - prog(t, T_F1 - 0.25, T_F1)
+        exit_a = 1 - prog(t, T_F - 0.25, T_F)
         blit(canvas, glow(900, RED, 0.5), W / 2, 760, scale=lerp(0.4, 1.1, out_cubic(ring)),
              alpha=(1 - ring) * 0.9 * exit_a)
         blit(canvas, glow(700, (120, 50, 35), 0.6), W / 2, 760, alpha=out_cubic(p) * 0.7 * exit_a)
@@ -518,7 +551,16 @@ def scene_pain(canvas, t):
         blit(canvas, text("Jvideo", 76, SHELL, "Bold"), W / 2, 1020 + (1 - out_cubic(wm)) * 30 - (1 - exit_a) * 60,
              alpha=wm * exit_a)
         caption(canvas, (("现在，", SHELL), ("一个窗口", RED_HI), ("就够了", SHELL)), t,
-                T_LOGO + 0.35, y=1200, size=92, t1=T_F1 - 0.25)
+                T_LOGO + 0.35, y=1200, size=92, t1=T_F - 0.25)
+        # 里面装着什么：四个小图标依次亮起
+        for i, cat in enumerate(CAT_ORDER):
+            q = prog(t, T_INSIDE + i * 0.15, T_INSIDE + i * 0.15 + 0.35)
+            if q <= 0:
+                continue
+            x = W / 2 + (i - 1.5) * 200
+            blit(canvas, app_tile(cat, 96), x, 1380, scale=out_back(q) if q < 1 else 1,
+                 alpha=min(1, q * 3) * exit_a)
+            blit(canvas, text(CAT_NAME[cat], 34, SOFT, "Medium"), x, 1468, alpha=q * exit_a)
 
 
 # --- 卖点段落：同一个窗口，内容切换
@@ -546,7 +588,7 @@ def content_video(t, w, h):
             card.alpha_composite(solid(260, 26, (255, 255, 255, 220), 13), (34, ch - 150))
             card.alpha_composite(solid(360, 20, (255, 255, 255, 150), 10), (34, ch - 106))
             card.alpha_composite(solid(cw - 68, 6, (255, 255, 255, 90), 3), (34, ch - 50))
-            prog_w = int((cw - 68) * clamp((t - T_F1) / 3 + i * 0.3, 0.05, 1))
+            prog_w = int((cw - 68) * clamp((t - T_F) / 3 + i * 0.3, 0.05, 1))
             card.alpha_composite(solid(prog_w, 6, SHELL, 3), (34, ch - 50))
             for k, g in enumerate(("heart", "chat", "share")):
                 card.alpha_composite(glyph(g, 64), (cw - 92, int(ch * 0.42) + k * 112))
@@ -555,7 +597,7 @@ def content_video(t, w, h):
 
 
 def content_search(t, w, h):
-    """02：一次搜索，结果按平台分组。"""
+    """05：一次搜索，结果按平台分组。"""
     layer = Image.new("RGBA", (w, h), PANEL + (255,))
     sb = Image.new("RGBA", (w - 80, 92), (0, 0, 0, 0))
     sb.alpha_composite(solid(w - 80, 92, (60, 55, 49), 46))
@@ -606,14 +648,145 @@ def content_search(t, w, h):
     return layer
 
 
+def content_drama(t, w, h):
+    """02：短剧海报墙 + 继续观看。"""
+    t0 = T_MODES[1]
+    layer = Image.new("RGBA", (w, h), PANEL + (255,))
+    # 继续观看
+    cont = Image.new("RGBA", (w - 80, 150), (0, 0, 0, 0))
+    cont.alpha_composite(solid(w - 80, 150, PANEL2, 22))
+    cont.alpha_composite(scene_art(31, 90, 120, 12), (16, 15))
+    cont.alpha_composite(text("继续观看", 30, SOFT, "Medium"), (124, 14))
+    cont.alpha_composite(rich((("看到 ", SHELL), ("第 12 集", RED_HI)), 40), (122, 58))
+    bw = w - 80 - 124 - 40
+    cont.alpha_composite(solid(bw, 8, (70, 64, 57), 4), (134, 124))
+    cont.alpha_composite(solid(int(bw * 12 / 80), 8, RED_HI, 4), (134, 124))
+    cont.alpha_composite(glyph("play", 56, SHELL), (w - 80 - 76, 30))
+    p = out_cubic(prog(t, t0 + 0.15, t0 + 0.5))
+    blit(layer, cont, w / 2, 40 + 75 + (1 - p) * 30, alpha=p)
+    # 海报墙
+    pw, ph, gap = 248, 340, 26
+    x0 = (w - (pw * 3 + gap * 2)) // 2
+    for k in range(6):
+        r, c = divmod(k, 3)
+        q = out_cubic(prog(t, t0 + 0.3 + k * 0.07, t0 + 0.6 + k * 0.07))
+        if q <= 0:
+            continue
+        poster = scene_art(40 + k, pw, ph, 18).copy()
+        badge = pill(f"全 {[60, 80, 72, 100, 45, 90][k]} 集", 22, SHELL, (0, 0, 0, 150), 16, 8)
+        poster.alpha_composite(badge, (pw - badge.width - 10, 10))
+        poster.alpha_composite(solid(150, 18, (255, 255, 255, 210), 9), (16, ph - 58))
+        poster.alpha_composite(solid(100, 14, (255, 255, 255, 140), 7), (16, ph - 30))
+        blit(layer, poster, x0 + c * (pw + gap) + pw / 2, 240 + r * (ph + gap) + ph / 2 + (1 - q) * 40, alpha=q)
+    return layer
+
+
+DANMAKU = ["前方高能", "名场面来了", "哈哈哈哈哈", "这段能看十遍", "打卡", "太燃了吧",
+           "画质好清楚", "弹幕护体", "第三遍了", "BGM 好评"]
+
+
+def content_anime(t, w, h):
+    """03：横版视频 + 飞过的弹幕。"""
+    t0 = T_MODES[2]
+    layer = Image.new("RGBA", (w, h), (10, 9, 8, 255))
+    aw, ah = w - 60, int((w - 60) * 9 / 16)
+    art = scene_art(5, aw, ah, 18).copy()
+    rnd = random.Random(3)
+    for i, s in enumerate(DANMAKU):
+        lane = i % 5
+        start = t0 - 0.6 + i * 0.22 + rnd.uniform(0, 0.15)
+        speed = rnd.uniform(380, 520)
+        x = aw - (t - start) * speed
+        sp = outlined(s, 34 if i % 3 else 40, (255, 255, 255) if i % 4 else (255, 214, 120))
+        if -sp.width < x < aw:
+            blit(art, sp, x + sp.width / 2, 40 + lane * 58)
+    art.putalpha(rr_mask(aw, ah, 18))
+    layer.alpha_composite(art, (30, 60))
+    by = 60 + ah + 36
+    layer.alpha_composite(solid(aw, 8, (70, 64, 57), 4), (30, by))
+    pw = int(aw * (0.42 + 0.1 * prog(t, t0, t0 + 1.6)))
+    layer.alpha_composite(solid(pw, 8, RED_HI, 4), (30, by))
+    layer.alpha_composite(solid(22, 22, SHELL, 11), (30 + pw - 11, by - 7))
+    layer.alpha_composite(solid(420, 30, (80, 74, 66), 15), (30, by + 48))
+    # 弹幕设置
+    chips = ["合并重复", "屏蔽词", "描边", "字号", "不透明度"]
+    x = 30
+    for k, c in enumerate(chips):
+        q = prog(t, t0 + 0.35 + k * 0.1, t0 + 0.6 + k * 0.1)
+        on = k < 3
+        chip = pill(c, 28, SHELL if on else SOFT, RED if on else PANEL2, 26, 12, border=None if on else EDGE)
+        if x + chip.width > w - 400:  # 给右下角的小窗留位置
+            break
+        blit(layer, chip, x + chip.width / 2, by + 140, alpha=q)
+        x += chip.width + 14
+    # 小窗
+    q = out_back(prog(t, t0 + 0.7, t0 + 1.05))
+    if q > 0:
+        mini = Image.new("RGBA", (330, 220), (0, 0, 0, 0))
+        mini.alpha_composite(solid(330, 220, EDGE, 18))
+        mini.alpha_composite(scene_art(6, 322, 178, 14), (4, 4))
+        mini.alpha_composite(text("小窗播放中", 24, SOFT, "Medium"), (14, 182))
+        blit(layer, mini, w - 30 - 165, h - 40 - 110, scale=max(q, 0.01), alpha=clamp(q * 2))
+        blit(layer, rich((("翻别的页面，", SOFT), ("小窗接着播", SHELL)), 32), 30 + 220, h - 40 - 110,
+             alpha=clamp(q))
+    return layer
+
+
+LYRICS = [
+    ("晚风把街灯一盏盏点亮", "The evening wind lights up the street"),
+    ("我在窗边等一首歌", "By the window, waiting for a song"),
+    ("把今天的疲惫都放下", "Let go of all of today's weight"),
+    ("让旋律替我说完", "Let the melody say the rest"),
+    ("明天还会有好天气", "Tomorrow will be bright again"),
+    ("", ""),
+]
+
+
+def content_music(t, w, h):
+    """04：双语滚动歌词（歌词为原创示意文字）。"""
+    t0 = T_MODES[3]
+    layer = Image.new("RGBA", (w, h), PANEL + (255,))
+    c1, c2 = CAT["music"]
+    backdrop = gradient(w, h, mix(c2, NIGHT, 0.55), NIGHT, 0, vertical=True)
+    layer.alpha_composite(backdrop)
+    cover = gradient(250, 250, c1, c2, 24).copy()
+    cover.alpha_composite(glyph("note", 150), (50, 50))
+    layer.alpha_composite(cover, (60, 50))
+    layer.alpha_composite(solid(300, 34, (230, 222, 240), 17), (340, 90))
+    layer.alpha_composite(solid(200, 24, (150, 140, 170), 12), (340, 146))
+    layer.alpha_composite(pill("极高音质", 24, SHELL, (0, 0, 0, 0), 16, 8, border=SOFT), (340, 196))
+    pos = 0.0
+    for k in range(3):
+        pos += in_out(prog(t, t0 + 0.4 + k * 0.4, t0 + 0.65 + k * 0.4))
+    cy = 560
+    for i, (zh, en) in enumerate(LYRICS):
+        if not zh:
+            continue
+        d = i - pos
+        if abs(d) > 1.8:
+            continue
+        y = cy + d * 128
+        focus = clamp(1 - abs(d))
+        a = clamp(1 - abs(d) / 1.8)
+        blit(layer, text(zh, 48, mix(DIM, SHELL, focus), "Bold"), w / 2, y, scale=lerp(0.82, 1, focus), alpha=a)
+        blit(layer, text(en, 28, mix(DIM, SOFT, focus), "Regular"), w / 2, y + 48, scale=lerp(0.85, 1, focus),
+             alpha=a)
+    by = h - 120
+    layer.alpha_composite(solid(w - 120, 8, (90, 80, 100), 4), (60, by))
+    pw = int((w - 120) * (0.35 + 0.08 * prog(t, t0, t0 + 1.6)))
+    layer.alpha_composite(solid(pw, 8, SHELL, 4), (60, by))
+    layer.alpha_composite(glyph("play", 64, SHELL), (w // 2 - 32, by + 22))
+    return layer
+
+
 def content_boss(t, w, h):
-    """03：横版播放中的视频。"""
+    """06：横版播放中的视频。"""
     layer = Image.new("RGBA", (w, h), (10, 9, 8, 255))
     art = scene_art(4, w - 60, int((w - 60) * 9 / 16), 18)
     layer.alpha_composite(art, (30, 120))
     by = 120 + art.height + 40
     layer.alpha_composite(solid(w - 60, 8, (70, 64, 57), 4), (30, by))
-    pw = int((w - 60) * (0.3 + 0.15 * clamp((t - T_F3) / 1.5)))
+    pw = int((w - 60) * (0.3 + 0.15 * clamp((t - T_BOSSSEG) / 1.5)))
     layer.alpha_composite(solid(pw, 8, RED_HI, 4), (30, by))
     layer.alpha_composite(solid(22, 22, SHELL, 11), (30 + pw - 11, by - 7))
     layer.alpha_composite(solid(420, 30, (80, 74, 66), 15), (30, by + 50))
@@ -638,24 +811,30 @@ def compose_window(content, alpha=1.0):
     return fade_layer(win, alpha)
 
 
-HEADS = [
-    ("01", (("大屏", SHELL), ("刷短视频", RED_HI)), "一条接一条，手机可以放下了"),
-    ("02", (("一次搜索，", SHELL), ("四个平台", RED_HI)), "结果按平台分好组，不用挨个 App 找"),
-    ("03", (("老板键，", SHELL), ("一键隐身", RED_HI)), "按一下就暂停、收进托盘，就当没看过"),
+@functools.lru_cache(maxsize=None)
+def mode_tab(label, active):
+    return pill(label, 26, SHELL if active else SOFT, RED if active else PANEL2, 22, 10)
+
+
+SEGMENTS = [
+    # (开始, 结束, 编号, 标题, 副标题, 内容)
+    (T_MODES[0], T_MODES[1], "01", (("大屏", SHELL), ("刷短视频", RED_HI)), "一条接一条，手机可以放下了", content_video),
+    (T_MODES[1], T_MODES[2], "02", (("短剧", SHELL), ("免登录看", RED_HI)), "免费短剧和漫剧，看到第几集都记得", content_drama),
+    (T_MODES[2], T_MODES[3], "03", (("番剧弹幕", SHELL), ("一样不少", RED_HI)), "直播、弹幕、小窗播放都在", content_anime),
+    (T_MODES[3], T_SEARCH, "04", (("歌词", SHELL), ("跟着唱", RED_HI)), "中英双语歌词，唱到哪亮到哪", content_music),
+    (T_SEARCH, T_BOSSSEG, "05", (("一次搜索，", SHELL), ("四个平台", RED_HI)), "结果按平台分好组，不用挨个 App 找", content_search),
+    (T_BOSSSEG, T_DETAIL, "06", (("老板键，", SHELL), ("一键隐身", RED_HI)), "按一下就暂停、收进托盘，就当没看过", content_boss),
 ]
 
 
 def scene_features(canvas, t):
-    if t < T_F1 - 0.05 or t > T_SIZE + 0.3:
+    if t < T_F - 0.05 or t > T_DETAIL + 0.3:
         return
-    starts = [T_F1, T_F2, T_F3, T_SIZE]
-    exit_a = 1 - prog(t, T_SIZE - 0.2, T_SIZE + 0.05)
+    exit_a = 1 - prog(t, T_DETAIL - 0.2, T_DETAIL + 0.05)
     # 标题区
-    for i, (num, head, sub) in enumerate(HEADS):
-        a0, a1 = starts[i], starts[i + 1]
-        a = out_cubic(prog(t, a0 + 0.05, a0 + 0.35)) * (1 - prog(t, a1 - 0.15, a1))
-        if i == 2:
-            a = out_cubic(prog(t, a0 + 0.05, a0 + 0.35)) * exit_a
+    for i, (a0, a1, num, head, sub, _) in enumerate(SEGMENTS):
+        a = out_cubic(prog(t, a0 + 0.05, a0 + 0.3))
+        a *= exit_a if i == len(SEGMENTS) - 1 else 1 - prog(t, a1 - 0.12, a1)
         if a <= 0:
             continue
         dy = (1 - a) * 36
@@ -663,22 +842,39 @@ def scene_features(canvas, t):
         blit(canvas, rich(head, 88), W / 2, 372 + dy, alpha=a)
         blit(canvas, text(sub, 38, SOFT, "Medium"), W / 2, 466 + dy, alpha=a)
 
-    # 窗口进场
-    enter = out_cubic(prog(t, T_F1, T_F1 + 0.45))
+    enter = out_cubic(prog(t, T_F, T_F + 0.45))
     wy = FY + (1 - enter) * 700
     cw, ch = FW - 4, FH - BAR - 2
 
-    if t < T_F3:
-        # 01 → 02 交叉淡化
-        x = prog(t, T_F2 - 0.1, T_F2 + 0.15)
-        content = content_video(t, cw, ch)
-        if x > 0:
-            content = Image.blend(content, content_search(t, cw, ch), x)
-        blit(canvas, compose_window(content), FX, wy, alpha=enter)
+    # 当前段落与上一段交叉淡化
+    idx = max(i for i, sg in enumerate(SEGMENTS) if t >= sg[0] - 0.1 or i == 0)
+    seg = SEGMENTS[idx]
+    content = seg[5](t, cw, ch)
+    x = prog(t, seg[0] - 0.1, seg[0] + 0.15)
+    if idx > 0 and x < 1:
+        content = Image.blend(SEGMENTS[idx - 1][5](t, cw, ch), content, x)
+
+    if t < T_BOSSSEG - 0.1:
+        win = compose_window(content)
+        # 四种模式期间，标题栏里显示模式切换标签
+        tab_a = 1 - prog(t, T_SEARCH - 0.1, T_SEARCH + 0.15)
+        if tab_a > 0:
+            cur = min(3, max(0, idx))
+            bar = solid(560, 50, PANEL2)
+            labels = [CAT_NAME[c] for c in CAT_ORDER]
+            tabs = [mode_tab(l, k == cur) for k, l in enumerate(labels)]
+            tw = sum(tb.width for tb in tabs) + 12 * 3
+            x0 = (FW - tw) // 2
+            strip = Image.new("RGBA", (FW, BAR), (0, 0, 0, 0))
+            strip.alpha_composite(bar, ((FW - 560) // 2, (BAR - 50) // 2 + 2))
+            for tb in tabs:
+                strip.alpha_composite(tb, (x0, (BAR - tb.height) // 2 + 2))
+                x0 += tb.width + 12
+            win.alpha_composite(fade_layer(strip, tab_a))
+        blit(canvas, win, FX, wy, alpha=enter)
         return
 
-    # 03：老板键
-    x = prog(t, T_F3 - 0.1, T_F3 + 0.15)
+    # 06：老板键
     hide = in_cubic(prog(t, T_BOSS + 0.05, T_BOSS + 0.35))
     sheet_a = prog(t, T_BOSS, T_BOSS + 0.25) * exit_a
     if sheet_a > 0:
@@ -687,24 +883,60 @@ def scene_features(canvas, t):
         blit(canvas, pill("认真工作中 ✓", 40, (50, 110, 60), (222, 238, 218), 34, 18, border=(170, 205, 165)),
              FX, FY + 380, scale=max(wa, 0.01), alpha=clamp(wa))
     if hide < 1:
-        content = content_boss(t, cw, ch)
-        if x < 1:
-            content = Image.blend(content_search(t, cw, ch), content, x)
         tray = (W - 150, 1640)
-        sc = lerp(1, 0.05, hide)
         blit(canvas, compose_window(content), lerp(FX, tray[0], hide), lerp(wy, tray[1], hide),
-             scale=sc, alpha=1 - prog(hide, 0.85, 1))
-    # 托盘里的小图标
+             scale=lerp(1, 0.05, hide), alpha=1 - prog(hide, 0.85, 1))
     tray_a = prog(t, T_BOSS + 0.2, T_BOSS + 0.4) * exit_a
     if tray_a > 0:
         pulse = prog(t, T_BOSS + 0.3, T_BOSS + 0.9)
         blit(canvas, glow(220, RED, 0.6), W - 150, 1640, scale=lerp(0.4, 1.2, pulse), alpha=(1 - pulse) * tray_a)
         blit(canvas, jvideo_icon(72), W - 150, 1640, alpha=tray_a)
-    # 键帽
-    kp = prog(t, T_F3 + 0.15, T_F3 + 0.45)
+    kp = prog(t, T_BOSSSEG + 0.15, T_BOSSSEG + 0.45)
     pressed = T_BOSS <= t < T_BOSS + 0.3
     blit(canvas, keycap("老板键", pressed), W / 2, 1520 + (1 - out_back(kp)) * 120 + (6 if pressed else 0),
          alpha=min(1, kp * 3) * exit_a * (1 - prog(t, T_BOSS + 0.3, T_BOSS + 0.5)))
+
+
+DETAILS = [
+    ("pip", "小窗接着播", "翻别的页面也不中断"),
+    ("theme", "深浅色自动切换", "白天一套，夜里一套"),
+    ("resume", "回到上次的地方", "退出前在哪，下次就在哪"),
+    ("keys", "常用操作有快捷键", "上下切换，左右快进"),
+]
+
+
+@functools.lru_cache(maxsize=None)
+def detail_card(i):
+    g, title, desc = DETAILS[i]
+    w, h = 440, 330
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    img.alpha_composite(solid(w, h, EDGE, 30))
+    img.alpha_composite(solid(w - 4, h - 4, PANEL, 28), (2, 2))
+    tile = solid(110, 110, mix(RED, PANEL, 0.75), 28).copy()
+    tile.alpha_composite(glyph(g, 76, RED_HI), (17, 17))
+    img.alpha_composite(tile, (36, 36))
+    tt = text(title, 42, SHELL, "Bold")
+    img.alpha_composite(tt, (28, 170))
+    dd = text(desc, 30, SOFT, "Regular")
+    img.alpha_composite(dd, (30, 240))
+    return img
+
+
+def scene_detail(canvas, t):
+    if t < T_DETAIL - 0.05 or t > T_SIZE + 0.3:
+        return
+    a = prog(t, T_DETAIL, T_DETAIL + 0.25) * (1 - prog(t, T_SIZE - 0.2, T_SIZE + 0.05))
+    blit(canvas, pill("还有", 32, SHELL, RED, 26, 12), W / 2, 260, alpha=a)
+    blit(canvas, rich((("每天都", SHELL), ("用得上", RED_HI), ("的细节", SHELL)), 88), W / 2, 372, alpha=a)
+    for i in range(4):
+        r, c = divmod(i, 2)
+        q = prog(t, T_DETAIL + 0.25 + i * 0.3, T_DETAIL + 0.6 + i * 0.3)
+        if q <= 0:
+            continue
+        x = W / 2 + (c - 0.5) * 470
+        y = 720 + r * 360
+        blit(canvas, detail_card(i), x, y + (1 - out_cubic(q)) * 60, scale=lerp(0.92, 1, out_back(q)),
+             alpha=min(1, q * 2) * a)
 
 
 def scene_size(canvas, t):
@@ -754,9 +986,10 @@ def scene_end(canvas, t):
 
 def render_frame(t):
     canvas = background().copy()
-    if t < T_F1 + 0.05:
+    if t < T_F + 0.05:
         scene_pain(canvas, t)
     scene_features(canvas, t)
+    scene_detail(canvas, t)
     scene_size(canvas, t)
     scene_end(canvas, t)
     return canvas.convert("RGB")
@@ -814,35 +1047,38 @@ def synth_audio(path: Path):
     tone(0, T_TIRED, [110, 164.8], 0.05, 0.6, 0.4)
     # 累不累：一记重音
     kick(T_TIRED, 1.0)
-    tone(T_TIRED, 1.3, [73.4, 87.3, 110], 0.09, 0.02, 0.6)
+    tone(T_TIRED, T_SUCK - T_TIRED, [73.4, 87.3, 110], 0.09, 0.02, 0.6)
     # 吸入
     whoosh(T_SUCK - 0.05, 0.55, 0.45)
     pop(T_LOGO, 1320, 0.3)
     tone(T_LOGO, 0.9, [523.3, 659.3, 784], 0.07, 0.01, 0.8)
 
-    # 进入主段：120 BPM 律动 + 和弦铺底 + 贝斯
-    beat = 0.5
+    for i in range(4):
+        pop(T_INSIDE + i * 0.15, 784 * 2 ** (i * 2 / 12), 0.12)
+    tone(T_LOGO + 0.9, T_F - T_LOGO - 0.9, [261.6, 329.6, 392], 0.04, 0.4, 0.3)
+
+    # 进入主段：150 BPM 律动 + 和弦铺底 + 贝斯，每 4 拍一个段落
     chords = [[220, 261.6, 329.6], [174.6, 220, 261.6], [261.6, 329.6, 392], [196, 246.9, 293.7]]
     bass = [110, 87.3, 130.8, 98]
-    t = T_F1
+    t = T_F
     bar = 0
-    while t < T_END + 0.01:
+    while t < T_END - 0.01:
         ch = chords[bar % 4]
-        tone(t, beat * 4, ch, 0.05, 0.08, 0.3)
+        tone(t, BEAT * 4, ch, 0.05, 0.06, 0.25)
         for k in range(4):
-            bt = t + k * beat
-            if bt >= T_END:
+            bt = t + k * BEAT
+            if bt >= T_END - 0.01:
                 break
             kick(bt, 0.6)
-            hat(bt + beat / 2)
+            hat(bt + BEAT / 2)
             if k % 2 == 1:
                 clap(bt, 0.18)
             bf = bass[bar % 4]
-            add(bt, beat * 0.9, lambda x, f=bf: math.sin(2 * math.pi * f * x) * math.exp(-x * 3) * min(1, x / 0.01), 0.22)
-        t += beat * 4
+            add(bt, BEAT * 0.9, lambda x, f=bf: math.sin(2 * math.pi * f * x) * math.exp(-x * 3) * min(1, x / 0.01), 0.22)
+        t += BEAT * 4
         bar += 1
-    # 卖点切换的提示音
-    for s in (T_F1, T_F2, T_F3, T_SIZE):
+    # 段落切换的提示音
+    for s in T_MODES + [T_SEARCH, T_BOSSSEG, T_DETAIL, T_SIZE]:
         whoosh(s - 0.25, 0.35, 0.22)
     for i in range(2):
         hat(T_TYPE + i * 0.2, 0.25)
@@ -852,6 +1088,8 @@ def synth_audio(path: Path):
     clap(T_BOSS, 0.35)
     whoosh(T_BOSS + 0.05, 0.35, 0.35, rise=False)
     pop(T_BOSS + 0.35, 1760, 0.15)
+    for i in range(4):
+        pop(T_DETAIL + 0.25 + i * 0.3, 880 * 2 ** (i * 3 / 12), 0.12)
     for i in range(3):
         pop(T_SIZE + 0.55 + i * 0.18, 880 * 2 ** (i * 4 / 12), 0.12)
     # 收尾和弦
