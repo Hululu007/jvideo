@@ -367,6 +367,12 @@ func TestBossKeyAcceleratorsForAllKeyNames(t *testing.T) {
 	for _, kn := range keyNames {
 		k := keyCombo{ui.Ctrl | ui.Alt, kn.key}
 		acc, ok := k.accelerator()
+		if kn.key == ui.KeyBack || kn.key == ui.KeyForward {
+			if ok {
+				t.Fatalf("mouse button %s should not convert to a global boss-key accelerator: %q", kn.id, acc)
+			}
+			continue
+		}
 		if !ok || acc == "" {
 			t.Fatalf("key %s failed accelerator conversion", kn.id)
 		}
@@ -413,5 +419,48 @@ func TestShortVideoShortcutsBlockedByModals(t *testing.T) {
 				t.Fatalf("%s open: Space toggled paused %v -> %v", tc.name, wasPaused, a.paused)
 			}
 		})
+	}
+}
+
+// #194: newly added defaults yield to a user's existing custom binding for the same key.
+func TestNewDefaultsYieldToCustomKeys(t *testing.T) {
+	t.Parallel()
+	b := resolveKeys(map[string]string{"like": "M", "speedUp": "N"})
+	if b[actLike].name != "M" || b[actSpeedUp].name != "N" {
+		t.Fatalf("custom keys lost: like=%q speedUp=%q", b[actLike].name, b[actSpeedUp].name)
+	}
+	if b[actCycleMode].name != "未设置" || b[actHGNextDrama].name != "未设置" {
+		t.Fatalf("new defaults did not yield: cycleMode=%q hgNextDrama=%q", b[actCycleMode].name, b[actHGNextDrama].name)
+	}
+}
+
+// #331: a mouse's side button binds in 快捷键 as a key does, and then runs its
+// bound action rather than navigating back; settings persist it across reload.
+func TestMouseSideButtonBinds(t *testing.T) {
+	a, tt, _ := newPlayingShortVideo(t)
+	a.settingsFile = filepath.Join(t.TempDir(), "settings.json")
+	a.pages = append(a.pages, stub("@作者", 1))
+	a.pages[1].list = a.pages[0].list
+	a.openSettings(settingsKeys)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "修改打开/关闭评论的快捷键")
+	tt.Frame()
+	tt.Key(0, ui.KeyBack)
+	tt.Frame()
+	if a.keyRec != nil || !a.settingsOpen || a.bound(actComments).name != "鼠标侧键（后退）" {
+		t.Fatalf("side button while recording: recording %v, 设置 open %v, 评论 %q", a.keyRec, a.settingsOpen, a.bound(actComments).name)
+	}
+	a.settingsOpen = false
+	tt.Frame()
+	tt.Key(0, ui.KeyBack)
+	tt.Frame()
+	if a.sheet == nil || len(a.pages) != 2 {
+		t.Fatalf("side button bound to 评论: comments open %v, %d pages; want open and not navigated back", a.sheet != nil, len(a.pages))
+	}
+	a.saveSettings()
+	next := &app{}
+	next.loadSettings(a.settingsFile)
+	if next.bound(actComments).name != "鼠标侧键（后退）" {
+		t.Fatalf("read back: %v", next.keyOverrides)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -698,11 +699,9 @@ func TestHGPlayerLastEpisodeGoesOnToNextSeason(t *testing.T) {
 			t.Fatal("hgNextSeasonOff should be false by default")
 		}
 		tt := newTester(a)
-		a.openSettings(settingsHongguo)
+		a.openSettings(settingsChannels)
 		tt.Frame()
-		if err := tt.Click("自动连播下一季开关"); err != nil {
-			t.Fatalf("%v: %q", err, tt.Texts())
-		}
+		tvClickScrolled(t, a, tt, "自动连播下一季开关")
 		tt.Frame()
 		if !a.hgNextSeasonOff {
 			t.Fatal("clicking 自动连播下一季开关 did not turn off next season")
@@ -2208,7 +2207,9 @@ func TestHGTheaterFitWindow(t *testing.T) {
 			tt.Frame()
 			waitUntil(t, a, tt, "player ready", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading })
 			hp := a.hg.player
-			hp.drawerOpen, hp.drawerInit, hp.paused, a.theater = tc.drawer, true, true, true
+			hp.paused, a.theater = true, true
+			tt.Frame() // 网页全屏 puts the episodes away (#285): opened again, as 选集 does
+			hp.drawerOpen, hp.drawerInit = tc.drawer, true
 			a.uiScale = tc.zoom // 界面大小, which the view zooms by
 			tt.SetSize(tc.w, tc.h)
 			tt.Frame()
@@ -2414,9 +2415,92 @@ func TestMinimizedHGMovesOnAsEpisodeEnds(t *testing.T) {
 	}
 }
 
-// Wheel scrolling over the Hongguo video stage switches episodes and leaves volume intact.
-func TestHGPictureWheelSwitchesEpisode(t *testing.T) {
-	t.Parallel()
+// A remote's keys work 红果 (#194): 选集 picks an episode with the arrows,
+// which the player's ↑/↓ and ←/→ give way to meanwhile, Enter plays it and
+// Escape closes 选集 only; 追剧 toggles; 选季 goes to the next season out;
+// 换一部 goes on to another drama.
+func TestHGRemoteKeys(t *testing.T) {
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{
+				EpisodeID: epID, Duration: 90 * time.Second, ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+	svc.seasonsFn = func(context.Context, string) ([]hg.Season, error) {
+		return []hg.Season{
+			{SeriesID: "ser-1", Label: "第1季", ReleaseStatus: hg.ReleaseFinished, Current: true},
+			{SeriesID: "ser-up", Label: "第2季", ReleaseStatus: hg.ReleaseUpcoming},
+			{SeriesID: "ser-3", Label: "第3季", ReleaseStatus: hg.ReleaseReleased},
+		}, nil
+	}
+	svc.episodesFn = func(_ context.Context, id string) ([]hg.Episode, error) {
+		return []hg.Episode{{ID: id + "-ep-1", Index: 1}, {ID: id + "-ep-2", Index: 2}}, nil
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	eps := make([]hg.Episode, 12)
+	for i := range eps {
+		eps[i] = hg.Episode{ID: fmt.Sprintf("ep-%d", i+1), Index: i + 1, Duration: 90 * time.Second}
+	}
+	a.hgOpenPlayer(hg.Series{ID: "ser-1", Title: "遥控短剧"}, eps, 0)
+	waitUntil(t, a, tt, "episode 1 playing with its seasons", func() bool {
+		hp := a.hg.player
+		return hp.pl.vp != nil && !hp.loading && len(hp.seasons) == 3
+	})
+	press := func(mods ui.Modifiers, k ui.Key) {
+		tt.Key(mods, k)
+		tt.Frame()
+	}
+	hp := a.hg.player
+
+	press(0, ui.KeyE)
+	press(0, ui.KeyRight)
+	press(0, ui.KeyDown)
+	if !hp.drawerOpen || hp.drawerTab != hgDrawerTabEpisodes || hp.epIdx != 0 || hp.at() != 0 {
+		t.Fatalf("选集 then → ↓: drawer %v tab %d, episode index %d at %v; want 选集 open, still episode 1 at 0", hp.drawerOpen, hp.drawerTab, hp.epIdx, hp.at())
+	}
+	press(0, ui.KeyEnter)
+	waitUntil(t, a, tt, "episode 7 playing", func() bool { return hp.epIdx == 6 && svc.resolveCount("ep-7") == 1 })
+
+	press(0, ui.KeyE)
+	press(0, ui.KeyEscape)
+	if a.hg.player != hp || hp.drawerOpen {
+		t.Fatalf("Escape in 选集: player %p (was %p), drawer open %v; want the player kept, 选集 closed", a.hg.player, hp, hp.drawerOpen)
+	}
+	press(0, ui.KeyDown)
+	if hp.epIdx != 7 {
+		t.Fatalf("↓ after 选集 closed went to episode index %d, want 7", hp.epIdx)
+	}
+
+	press(0, ui.KeyC)
+	if !hgIsFavorited(a.hg, "ser-1") {
+		t.Fatal("追剧 key did not add the drama to 追剧")
+	}
+	press(0, ui.KeyC)
+	if hgIsFavorited(a.hg, "ser-1") {
+		t.Fatal("追剧 key again did not take it out")
+	}
+
+	press(ui.Shift, ui.KeyE)
+	waitUntil(t, a, tt, "season 3 playing", func() bool { return hp.series.ID == "ser-3" && hp.listLoaded && hp.pl.vp != nil })
+	press(ui.Shift, ui.KeyE)
+	waitUntil(t, a, tt, "back to season 1", func() bool { return hp.series.ID == "ser-1" && hp.listLoaded })
+
+	a.hg.discPages = map[string]*hgSeriesList{
+		a.hg.discChannel: {items: []hg.Series{{ID: "ser-1"}, {ID: "ser-next", Title: "下一部"}}},
+	}
+	press(0, ui.KeyN)
+	if a.hg.player == nil || a.hg.player.series.ID != "ser-next" {
+		t.Fatalf("换一部 with discover shelf: playing %+v, want ser-next", a.hg.player)
+	}
+}
+
+// Over a drama's picture (#194) the wheel turns the sound and leaves the
+// episode; a double click goes full screen with the first click's pause undone.
+func TestHGPictureWheelAndDoubleClick(t *testing.T) {
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{
@@ -2434,18 +2518,18 @@ func TestHGPictureWheelSwitchesEpisode(t *testing.T) {
 	})
 	hp := a.hg.player
 	a.setVolume(0.5, false)
+	const x, y = 300, 300
 
-	tt.Wheel(300, 300, 0, 40)
+	tt.Wheel(x, y, 0, -40)
 	tt.Frame()
-	if hp.epIdx != 1 || a.volume != 0.5 {
-		t.Fatalf("wheel down over picture: episode index %d, volume %v; want episode 2 at 0.5", hp.epIdx, a.volume)
+	if hp.epIdx != 0 || math.Abs(a.volume-0.6) > 1e-9 {
+		t.Fatalf("wheel up over the picture: episode index %d, volume %v; want episode 1 at 0.6", hp.epIdx, a.volume)
 	}
-	waitUntil(t, a, tt, "episode 2 playing", func() bool { return hp.pl.vp != nil && !hp.loading })
 
-	hp.lastNav = time.Time{} // bypass 400ms step debounce
-	tt.Wheel(300, 300, 0, -40)
+	tt.ClickAt(x, y)
+	tt.ClickAt(x, y)
 	tt.Frame()
-	if hp.epIdx != 0 || a.volume != 0.5 {
-		t.Fatalf("wheel up over picture: episode index %d, volume %v; want episode 1 at 0.5", hp.epIdx, a.volume)
+	if !a.theater || hp.paused {
+		t.Fatalf("double click: theater %v, paused %v; want full screen, playing", a.theater, hp.paused)
 	}
 }

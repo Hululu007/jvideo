@@ -1219,7 +1219,7 @@ func (a *app) danmakuSettingsButton(c *ui.Context, key string, open *bool, onOpe
 				}
 				if dmToggle(c, key+"-block", block, "管理屏蔽词", len(a.dmBlock) > 0).Clicked() {
 					*open = false
-					a.openSettings(settingsDanmaku)
+					a.openSettings(settingsWatch)
 				}
 			})
 			ui.Row(c.Key(key + "-interact")).Gap(6).AlignItems(ui.Center).Children(func() {

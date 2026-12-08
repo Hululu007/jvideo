@@ -162,7 +162,7 @@ func (a *app) closePromptDialog(c *ui.Context) {
 				ui.Text(c, "保留到后台时将自动暂停并释放视频播放器、网页内核与图片缓存，仅维持极低内存与零渲染占用；点击托盘图标可随时恢复。").
 					FontSize(12).TextColor(pal.muted)
 			})
-			ui.Checkbox(c.Key("close-prompt-remember"), &a.closePromptRemember, "记住我的选择（可在「设置 → 播放 → 窗口」中修改）").
+			ui.Checkbox(c.Key("close-prompt-remember"), &a.closePromptRemember, "记住我的选择（可在「设置 → 外观与窗口」中修改）").
 				Label("记住关闭主窗口的选择")
 			ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Margin(2, 0, 0, 0).Children(func() {
 				cancelBtn := ui.ButtonBase(c.Key("close-prompt-cancel")).Height(32).PaddingX(14).Radius(8).
@@ -208,6 +208,12 @@ func (a *app) confirmClosePrompt(choice closeAction) {
 		a.hideToTray()
 		return
 	}
+	a.quit()
+}
+
+// quit closes every window, saving settings cleanly, and ends the app:
+// shared by the close prompt, the tray's 退出, and the brand menu's 退出 Jvideo (#261).
+func (a *app) quit() {
 	a.quitting = true
 	if a.quitFn != nil {
 		a.quitFn()
@@ -562,7 +568,7 @@ func (a *app) ensureTray() error {
 		tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 			{Label: "打开 Jvideo", Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
 			mygo.Separator(),
-			{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { mygo.App.Quit() }},
+			{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
 		}))
 		defer tray.SetMenu(nil)
 		tray.PopUpMenu()

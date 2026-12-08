@@ -43,16 +43,10 @@ func TestLoudnessNormSettingsPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("播放"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Frame()
 	if !tt.HasText("音量均衡") {
-		t.Fatalf("play settings missing 音量均衡: %q", tt.Texts())
+		t.Fatalf("watch settings missing 音量均衡: %q", tt.Texts())
 	}
-	if err := tt.Click("音量均衡开关"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "音量均衡开关")
 	tt.Frame()
 	if !a.loudnessNorm || !loudnessNormNow.Load() {
 		t.Fatalf("clicking 音量均衡开关: loudnessNorm=%v now=%v, want both on", a.loudnessNorm, loudnessNormNow.Load())

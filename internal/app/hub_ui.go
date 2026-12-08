@@ -90,34 +90,37 @@ func (a *app) hgRecordWatch(series hg.Series, ep hg.Episode, pos, dur time.Durat
 	})
 }
 
-// hubSearchRows draws the hub's part of any mode's search dropdown: with text
-// typed, the row that searches every source at once; with none, the recent
-// searches every mode shares. pick runs a chosen word in this mode.
-func (a *app) hubSearchRows(c *ui.Context, q string, pick func(string)) {
-	if a.hub == nil {
+// hubEverywhereRow is the dropdown row that searches every source for the
+// typed text at once. Each mode's dropdown puts it under its own suggestions:
+// first in the list, it was the row a quick press hit, and that turned a
+// search meant for this mode into a slower one over every source (#172).
+func (a *app) hubEverywhereRow(c *ui.Context, q string) {
+	if a.hub == nil || q == "" || len(a.enabledModeList()) <= 1 {
 		return
 	}
-	if q != "" {
-		if len(a.enabledModeList()) <= 1 {
-			return
+	row := ui.Row(c.Key("hub-everywhere")).Height(34).PaddingX(10).Gap(8).Radius(8).
+		AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("在所有来源中搜索")
+	if row.Hovered() {
+		row.Background(pal.hover)
+	}
+	row.HandleInput(func(ev ui.InputEvent) bool {
+		if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
+			a.openHubSearch(q)
+			return true
 		}
-		row := ui.Row(c.Key("hub-everywhere")).Height(34).PaddingX(10).Gap(8).Radius(8).
-			AlignItems(ui.Center).Cursor(ui.CursorPointer).Label("在所有来源中搜索")
-		if row.Hovered() {
-			row.Background(pal.hover)
-		}
-		row.HandleInput(func(ev ui.InputEvent) bool {
-			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-				a.openHubSearch(q)
-				return true
-			}
-			return false
-		})
-		row.Children(func() {
-			ui.Icon(c, iconGlobe).Size(13, 13).TextColor(pal.accent)
-			ui.Text(c, "在所有来源中搜索「"+q+"」").FontSize(13).TextColor(pal.accent).
-				SingleLine().Grow(1).Shrink(1).MinWidth(0)
-		})
+		return false
+	})
+	row.Children(func() {
+		ui.Icon(c, iconGlobe).Size(13, 13).TextColor(pal.accent)
+		ui.Text(c, "在所有来源中搜索「"+q+"」").FontSize(13).TextColor(pal.accent).
+			SingleLine().Grow(1).Shrink(1).MinWidth(0)
+	})
+}
+
+// hubRecentRows lists, for an empty search box, the recent searches every
+// mode shares. pick runs a chosen word in this mode.
+func (a *app) hubRecentRows(c *ui.Context, pick func(string)) {
+	if a.hub == nil {
 		return
 	}
 	recent := a.hub.Searches(6)

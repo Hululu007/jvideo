@@ -457,8 +457,14 @@ type app struct {
 	// sendDanmaku and setLater write to Douyin; a test puts its own.
 	sendDanmaku func(id string, at time.Duration, text string) error
 	setLater    func(id string, on bool) error
-	dragging    bool    // the progress pressed, being dragged
-	dragAt      float32 // where along it, 0 to 1
+	dragging      bool    // the progress pressed, being dragged
+	dragAt        float32 // where along it, 0 to 1
+	commentsBelow bool    // 互动面板位置 下方: every mode's comments and live chat open under the video (#207, #325)
+	commentsH     float32 // their height there; 0 until first laid out
+
+	// 播放时隐藏侧栏: while a video plays the dock waits past the window's
+	// left edge, and the page takes its room (dockAway, #331).
+	dockAwayWhilePlaying bool
 
 	stageHUD stageHUD // Stage HUD (controls, caption, rail, cursor) auto-hide state (ui.go).
 
@@ -526,10 +532,17 @@ type app struct {
 	historyWait int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
 	historyFind string // what is typed in 观看历史's search field (#61)
 
-	settingsOpen bool         // the settings dialog (settings.go)
-	settingsPage settingsPage // the page of it shown
-	settingsFile string       // where the settings are kept, "" not to keep them
-	saved        settings     // as last written
+	settingsOpen        bool         // the settings dialog (settings.go)
+	settingsPage        settingsPage // the page of it shown
+	settingsKeyQuery    string       // live search query on 快捷键
+	settingsKeyBox      ui.Handle    // focus handle for 快捷键 search input
+	settingsAISubOpen   bool         // collapsible AI 实时字幕接口 panel
+	settingsChanAdvOpen bool         // collapsible 高级 · 红果签名与设备 panel
+	settingsExtAdvOpen  bool         // collapsible 外部播放器高级选项 panel
+	settingsDAVOpen     bool         // collapsible WebDAV 云同步 panel
+	settingsFile        string       // where the settings are kept, "" not to keep them
+	saved               settings     // as last written
+	backup              backupState  // the settings' 备份与同步 section (#189)
 
 	settingsRetryAt      time.Time
 	settingsDebounce     time.Duration
@@ -542,7 +555,10 @@ type app struct {
 	hubRev int        // counts what was recorded, so the panel reloads after one
 
 	mode          appMode
-	enabledModes  []appMode // empty means all four modes enabled (backward compatible default)
+	enabledModes  []appMode  // empty means all four modes enabled (backward compatible default)
+	modes         modeLayout // their order and the ones hidden from the lists (#197)
+	edge          modeDock   // the mode switcher out of the window's left edge
+	dockOff       bool       // 边缘浮窗 off: the left edge brings no dock out
 	brandMenuOpen bool
 	hg            *hgApp
 	bili          *biliApp
@@ -593,7 +609,10 @@ type app struct {
 	openBiliStream       func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	newNeteaseService    func(netease.Config) netease.Service // test hook for lazy NetEase service creation
 	openNeteaseTrack     func(ctx context.Context, rawURL string, opts media.StreamOptions) (neteaseAudioPlayer, error)
-	openExternalURL      func(rawURL string) error // test hook for external browser launches
+	openExternalURL      func(rawURL string) error                                                                            // test hook for external browser launches
+	launchExternalPlayer func(p externalPlayer, url, title string, headers map[string]string) error                           // defaults to launchExternalPlayer
+	exposeStream         func(ctx context.Context, source string, opts media.StreamOptions, vod bool) (string, func(), error) // defaults to media.ExposeProxy
+	ext                  extPlayback                                                                                          // 外部播放器 (ext_player.go)
 
 	downloadDir        string // custom Douyin download folder; "" for system Downloads
 	downloadConfirmOff bool   // false (default): ask for confirmation before starting a download
@@ -2291,6 +2310,10 @@ func (a *app) escape() {
 	}
 	if a.brandMenuOpen {
 		a.brandMenuOpen = false
+		return
+	}
+	if a.edge.open {
+		a.edge = modeDock{}
 		return
 	}
 	if a.picViewer.open {
@@ -4183,6 +4206,10 @@ func Run() error {
 				for _, s := range p.list {
 					a.release(s)
 				}
+			}
+			if a.ext.release != nil {
+				a.ext.release()
+				a.ext.release = nil
 			}
 			a.closeAISubSession()
 			a.setPip(false)

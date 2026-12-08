@@ -224,7 +224,7 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 	switch mode {
 	case dashModeMuxedFMP4:
 		if vState.meta == nil || (vState.meta.Codec != "avc" && vState.meta.Codec != "hevc") {
-			return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires H.264/HEVC video (got %q)", vState.track.Codecs)
+			return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires H.264/HEVC video (got %q): %w", vState.track.Codecs, errNotMuxable)
 		}
 		var (
 			aInit []byte
@@ -232,7 +232,7 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 		)
 		if aState != nil {
 			if aState.meta == nil || aState.meta.Codec != "aac" {
-				return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires AAC audio (got %q)", aState.track.Codecs)
+				return nil, fmt.Errorf("media: muxed fMP4 DASH bridge requires AAC audio (got %q): %w", aState.track.Codecs, errNotMuxable)
 			}
 			aInit = aState.initBytes
 			aMeta = aState.meta

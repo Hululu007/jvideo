@@ -3132,3 +3132,46 @@ func TestBiliFullScreenPreservedAcrossNavigation(t *testing.T) {
 		}
 	})
 }
+
+// #285: 全屏 puts the B 站 player's side panel away, as it hides the dock,
+// and leaving it brings the panel back as it was: open again when it was
+// open, still closed when the user had closed it.
+func TestBiliFullScreenHidesTheSidePanel(t *testing.T) {
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	bp := a.bili.player
+	tt.Frame()
+	if !bp.drawerOpen {
+		t.Fatal("the side panel should start open at 1100 px")
+	}
+	full := func(on bool, what string) {
+		t.Helper()
+		if on {
+			a.toggleFullScreen()
+		} else {
+			a.setFullScreen(false)
+		}
+		tt.Frame()
+		if a.theater != on {
+			t.Fatalf("%s: 全屏 %v", what, a.theater)
+		}
+	}
+	full(true, "into 全屏")
+	if bp.drawerOpen {
+		t.Fatal("全屏 left the side panel open")
+	}
+	if _, ok := tt.Find("历史"); ok {
+		t.Fatal("全屏 left the dock showing")
+	}
+	full(false, "out of 全屏")
+	if !bp.drawerOpen {
+		t.Fatal("leaving 全屏 left the side panel closed")
+	}
+
+	bp.drawerOpen = false
+	tt.Frame()
+	full(true, "into 全屏 again")
+	full(false, "out again")
+	if bp.drawerOpen {
+		t.Fatal("leaving 全屏 opened the side panel the user had closed")
+	}
+}

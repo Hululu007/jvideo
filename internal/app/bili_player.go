@@ -189,6 +189,7 @@ type biliPlayer struct {
 	drawerOpen bool
 	drawerW    float32 // the side panel's width as last drawn, which sizes its covers
 	drawerInit bool
+	drawerFull theaterDrawer
 	drawerTab  int
 	descOpen   bool
 	footScroll ui.ScrollState // under the stage, where a long 简介 opened scrolls
@@ -1685,10 +1686,16 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 	winW, winH := c.Size()
 	if !bp.drawerInit {
-		bp.drawerOpen = winW >= biliDrawerDefaultMinW
+		bp.drawerOpen = bp.drawerFull.start(a.theater, winW >= biliDrawerDefaultMinW)
 		bp.drawerInit = true
 	}
+	bp.drawerFull.follow(a.theater, &bp.drawerOpen)
 
+	below := a.commentsBelow && bp.drawerOpen // 互动面板位置 下方: the panel under the video (#207, #325)
+	if a.theater && below {
+		a.theaterBelow(c, "bili-theater-below", func() { a.biliStage(c, b, bp, false) }, func() { a.biliDrawer(c, b, bp, winW-32) })
+		return
+	}
 	if a.theater {
 		row := ui.Row(c.Key("bili-player-row")).Grow(1).AlignItems(ui.Stretch)
 		row.Children(func() {
@@ -1701,15 +1708,24 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 
 	inset := biliPageInset(winW)
-
-	ui.Row(c.Key("bili-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
-		// Left Main Watch Column: Title+Stats -> 16:9 Stage -> Danmaku Bar -> Action Bar + Synopsis
+	// Main Watch Column: Title+Stats -> 16:9 Stage -> Danmaku Bar -> Action Bar + Synopsis
+	watchMain := func() {
 		ui.Column(c.Key("bili-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.biliWatchHeader(c, bp)
 			a.biliStage(c, b, bp, true)
 			a.biliDanmakuSendBar(c, bp)
 			a.biliWatchToolbarAndDesc(c, bp, winH)
 		})
+	}
+	if below {
+		ui.Column(c.Key("bili-player-below")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Children(func() {
+			a.belowSplit(c, "bili-below", 360, watchMain, func() { a.biliDrawer(c, b, bp, winW-2*inset) })
+		})
+		return
+	}
+
+	ui.Row(c.Key("bili-player-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(18).AlignItems(ui.Stretch).Children(func() {
+		watchMain()
 
 		// Right Sidebar Column: UP Card / Bangumi Card -> 选集 / 评论 / 相关推荐 / 弹幕
 		if bp.drawerOpen {
@@ -1882,7 +1898,8 @@ func (a *app) descRuns(c *ui.Context, desc string, lines int) ui.Element {
 // about first, then what to do with it. A long description, opened, scrolls
 // in the room watchFootMaxHeight leaves.
 func (a *app) biliWatchToolbarAndDesc(c *ui.Context, bp *biliPlayer, winH float32) {
-	ui.Scroll(c.Key("bili-watch-foot:"+bp.video.BVID)).MaxHeight(watchFootMaxHeight(winH, bp.descOpen)).Shrink(0).FillWidth().
+	shrink := onOff[float32](a.commentsBelow && bp.drawerOpen, 1, 0) // over the comments, it gives the video room and scrolls (#207)
+	ui.Scroll(c.Key("bili-watch-foot:"+bp.video.BVID)).MaxHeight(watchFootMaxHeight(winH, bp.descOpen)).Shrink(shrink).MinHeight(0).FillWidth().
 		AlignItems(ui.Stretch).Padding(16, 2, 0, 2).Gap(14).TrackScroll(&bp.footScroll).Children(func() {
 		if desc := strings.TrimSpace(bp.video.Desc); desc != "" {
 			watchDesc(c, "bili-desc", &bp.descOpen, &bp.footScroll, func(lines int) ui.Element { return a.descRuns(c, desc, lines) }, nil)
@@ -1942,19 +1959,10 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 	}
 
 	box.Children(func() {
-		picture := ui.Box(c.Key("bili-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
-			if a.pipOn {
-				return false
-			}
-			switch {
-			case ev.Kind == ui.InputPointerDown && ev.Button == 0:
-				return true
-			case ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0:
-				a.biliTogglePlay()
-				return true
-			}
-			return false
-		})
+		picture := ui.Box(c.Key("bili-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if !a.pipOn {
+			picture.HandleInput(a.videoInput(a.biliTogglePlay))
+		}
 
 		bounds := box.Bounds()
 		now := c.Now()
@@ -2190,10 +2198,11 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 	if portrait {
 		base = 16 + 32 + onOff(compactTime, float32(48), 88) + 33 + 32 + 3*4 + 6
 	}
-	fit := a.fitFor(c, bp.pl.vp, w, base, sidePanel(&bp.drawerOpen, sideW(winW)))
+	fit := a.fitFor(c, bp.pl.vp, w, base, a.drawerPanel(&bp.drawerOpen, sideW(winW)))
 	show := fitBar(w-fit.width(), base, []float32{
 		biliBarDrawer: 61, biliBarPip: onOff(portrait, float32(0), 36), biliBarPortrait: onOff(portrait, float32(0), 36),
-		biliBarNav: onOff(hasMulti, float32(70), 0), biliBarDanmaku: 36, biliBarQuality: 82,
+		biliBarNav: onOff(hasMulti, float32(70), 0), biliBarExt: onOff(portrait, float32(0), 36),
+		biliBarDanmaku: 36, biliBarQuality: 82,
 		biliBarSpeed: 49, biliBarSubtitle: 49, biliBarDanmakuSet: 34, biliBarClear: 73,
 	})
 	col := ui.Column(c.Key("bili-controls")).Absolute().Left(0).Right(0).Bottom(0).
@@ -2274,6 +2283,9 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			}
 			if !portrait {
 				a.fitButton(c, "bili-fit", fit)
+				if show[biliBarExt] {
+					a.extPlayerButton(c, "bili-ext", a.biliHandoff)
+				}
 
 				if iconButton(c.Key("bili-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
 					a.toggleTheater()
@@ -2299,6 +2311,7 @@ const (
 	biliBarPip           // 小窗
 	biliBarPortrait      // 小竖屏
 	biliBarNav           // 上一集 and 下一集
+	biliBarExt           // 外部播放 (#201)
 	biliBarDanmaku
 	biliBarQuality
 	biliBarSpeed
@@ -2519,7 +2532,7 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 	bp.drawerW = sideW
 	// One panel: who made it, the bullet comments, then the episodes, comments
 	// and related videos, apart by hairlines.
-	ui.Column(c.Key("bili-drawer")).Width(sideW).MinHeight(0).Radius(12).Clip().
+	a.panelWidth(ui.Column(c.Key("bili-drawer")).MinHeight(0).Radius(12).Clip(), sideW).
 		Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		ui.Row(c.Key("bili-drawer-head")).Padding(12, 12, 12, 16).Gap(10).AlignItems(ui.Center).Children(func() {
 			if bp.pgc != nil {

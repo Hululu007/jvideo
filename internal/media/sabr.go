@@ -566,7 +566,7 @@ func newSABRPlan(ctx, life context.Context, client *http.Client, src *SABRSource
 		p.masterM3U8 = buildSABRTSPlaylist(p.video)
 	} else if muxed {
 		if p.audio != nil && (p.audio.meta == nil || p.audio.meta.Codec != "aac") {
-			return nil, fmt.Errorf("media: muxed fMP4 SABR bridge requires AAC audio (got %q)", p.audio.track.Codecs)
+			return nil, fmt.Errorf("media: muxed fMP4 SABR bridge requires AAC audio (got %q): %w", p.audio.track.Codecs, errNotMuxable)
 		}
 		init, err := p.muxedInit(0)
 		if err != nil {
