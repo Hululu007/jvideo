@@ -131,7 +131,7 @@ func (a *app) triggerDoubleClickLike(p *page, s *slot, x, y float32, now time.Ti
 		nav:   a.lastNav,
 		until: now.Add(pictureLikeBurstWindow),
 	}
-	if !s.v.Liked && !s.liking {
+	if !s.v.Liked {
 		a.like(s)
 	}
 	a.likeHeartSeq++

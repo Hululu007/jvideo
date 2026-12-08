@@ -202,6 +202,8 @@ type page struct {
 	// verified, that it passed once: held back again, it is not asked again.
 	verifyPath string
 	verified   bool
+
+	query string // a Douyin search's keyword, which its 综合/视频 select searches anew (#358)
 }
 
 // stageHUD tracks auto-hide state for the video stage overlays (controls,
@@ -311,6 +313,8 @@ type app struct {
 	dySync    accountSync    // when Douyin's account and follows were last fetched (platform.go)
 	relations relationDialog // the 关注 / 粉丝 lists, opened from the counts (chrome.go)
 
+	pickPrev pickPreview // which of 精选's covers plays, and how (#210)
+
 	picks, feed  *page                    // the roots: 精选's covers, 推荐's videos one by one
 	theme        string                   // "", "light", or "dark"; "" follows system appearance
 	themeFx      themeTransition          // radial circular reveal when toggling light/dark theme
@@ -354,6 +358,8 @@ type app struct {
 	sugSeq int  // the search box's changes, the last of which a suggestion waits for
 	dms    *dms // the direct messages open beside the page, or nil
 
+	mentionSeq int // invalidates a pending mention lookup on another click or navigation
+
 	speeds              [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
 	speedStep           float64     // 调速步进, one of speedSteps; 0 for the default
 	keys                keyBindings // every action's keys (shortcuts.go); zero for the defaults
@@ -371,6 +377,7 @@ type app struct {
 	autoNext            bool          // 连播: the next video once one ends, rather than again
 	reverseNext         bool          // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
 	followLatest        bool          // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
+	searchVideos        bool          // 抖音 searches 视频 only, not 综合 (#358)
 	blurAction          string        // 切走窗口时, one of blurActions (#220)
 	blurResume          func()        // plays on what leaving the app paused, as it comes back
 	blurPip             bool          // 小窗 opened as the app was left, closed as it comes back
@@ -601,6 +608,7 @@ type app struct {
 	pickingDownloadDir bool
 	dlConfirm          *downloadConfirm // confirmation modal before starting a Douyin download
 	dl                 dyDownloads      // 抖音 下载列表 (dy_download.go)
+	lv                 localVideos      // 抖音's 本地, the videos of folders here (dy_local.go)
 	downloads          []*downloadTask  // active and recently finished Douyin download tasks
 	nextDownloadID     int
 	pickDownloadDirFn  func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
@@ -848,13 +856,21 @@ func (a *app) showTab(id int) {
 // like likes s's video, or takes the like back: at once on screen, then on
 // Douyin, the screen put back if Douyin did not take it.
 func (a *app) like(s *slot) {
+	if isLocalVideo(s.v) {
+		a.toggleLocal(s, false)
+		return
+	}
 	a.write(s, &s.liking, &s.v.Liked, &s.v.Likes, a.setLiked, "点赞")
 }
 
 // collect saves s's video (收藏), or takes it out, as like does; save is
 // keeping its file in Downloads.
 func (a *app) collect(s *slot) {
-	if a.setSaved == nil {
+	if isLocalVideo(s.v) {
+		a.toggleLocal(s, true)
+		return
+	}
+	if s.saving || a.setSaved == nil {
 		return
 	}
 	save, kind := a.setSaved, s.v.AwemeType
@@ -1019,33 +1035,51 @@ func (a *app) adjustProfileFollowers(secUID string, delta int) {
 	}
 }
 
+// write turns s's on (its like or save) the other way, n (its count) with
+// it, at once on screen, and has send tell Douyin. Pressed again while a
+// write is on its way, the screen turns at once too, and once that write is
+// back what the screen shows goes next, so Douyin keeps the last press.
+// A write Douyin did not take puts the screen back as Douyin has it.
 func (a *app) write(s *slot, busy, on *bool, n *int, send func(string, bool) error, what string) {
-	if *busy || send == nil || s.v.Live != nil {
+	if send == nil || s.v.Live != nil {
 		return
 	}
-	want, step := !*on, 1
-	if !want {
-		step = -1
+	turn(on, n, !*on)
+	if !*busy {
+		a.sendWrite(s, busy, on, n, send, what, !*on)
 	}
-	*on, *n, *busy = want, *n+step, true
-	id := s.v.ID
+}
+
+// turn sets on to want, n counting it.
+func turn(on *bool, n *int, want bool) {
+	if *on != want {
+		*on, *n = want, *n+onOff(want, 1, -1)
+	}
+}
+
+// sendWrite sends what on shows; had is what Douyin has till it takes it.
+func (a *app) sendWrite(s *slot, busy, on *bool, n *int, send func(string, bool) error, what string, had bool) {
+	want, id := *on, s.v.ID
+	*busy = true
 	go func() {
 		err := send(id, want)
 		a.post(func() {
 			*busy = false
-			if err != nil {
-				*on, *n = !want, *n-step
-				a.toast = onOff(want, "", "取消") + what + "没成功：" + err.Error()
-				switch {
-				case errors.Is(err, dy.ErrNeedLogin):
-					a.recheckLogin(onOff(want, "", "取消") + what)
-				case a.verifyPassport(err, func([]byte) {
-					if *on != want {
-						*on, *n = want, *n+step
-					}
-					a.toast = "验证通过，已" + onOff(want, "", "取消") + what
-				}):
+			if err == nil {
+				if *on != want { // pressed again meanwhile
+					a.sendWrite(s, busy, on, n, send, what, want)
 				}
+				return
+			}
+			turn(on, n, had)
+			a.toast = onOff(want, "", "取消") + what + "没成功：" + err.Error()
+			switch {
+			case errors.Is(err, dy.ErrNeedLogin):
+				a.recheckLogin(onOff(want, "", "取消") + what)
+			case a.verifyPassport(err, func([]byte) {
+				turn(on, n, want)
+				a.toast = "验证通过，已" + onOff(want, "", "取消") + what
+			}):
 			}
 		})
 	}()
@@ -1778,7 +1812,7 @@ func (a *app) loadDanmaku(s *slot, at time.Duration) {
 	if !s.dmLoading { // Skip windows missed while hidden, keeping comments still in flight.
 		s.dmTo = max(s.dmTo, max(0, at-flightDur)/(32*time.Second)*(32*time.Second))
 	}
-	if a.dmOff || a.c == nil || s.dmLoading || s.dmTo >= s.v.Duration || at+5*time.Second < s.dmTo {
+	if a.dmOff || a.c == nil || s.dmLoading || isLocalVideo(s.v) || s.dmTo >= s.v.Duration || at+5*time.Second < s.dmTo {
 		return
 	}
 	s.dmLoading = true
@@ -1888,13 +1922,19 @@ type sheetFeed struct {
 	busy        bool
 	done        bool
 	msg         string
-	startCursor int64 // the episodes skipped: a series opened at a late one starts near it
+	startCursor int64 // where it begins, 0 its start: 合集's episodes skipped, a late one opened; TA的作品's publish time in ms, 正在播放 jumped (jumpWorks)
 	page        *page
 
 	// TA的作品's: its author, asked for once and filled in when Douyin
 	// answers (loadAuthorProfile), and where the grid is scrolled to.
 	profile *dy.User
 	list    ui.ListState
+
+	// TA的作品's 正在播放 pressed: the video playing is looked for until it
+	// shows (locatePlaying), and how many pages that has fetched.
+	seeking   bool
+	seekPages int
+	recenter  int // the row to centre again once the page after it loads, or 0
 }
 
 // feed is the videos of tab t, made empty the first time.
@@ -2153,9 +2193,9 @@ func (a *app) feedPager(sh *sheet, t sheetTab, start int64) dy.Pager[dy.Video] {
 		return a.c.MixVideosFrom(sh.v.Mix.ID, start)
 	case sheetTabAuthor:
 		if sh.v.AuthorID == a.me.ID {
-			return a.c.MyPosts(sh.v.AuthorID)
+			return a.c.MyPostsFrom(sh.v.AuthorID, start)
 		}
-		return a.c.Posts(sh.v.AuthorID)
+		return a.c.PostsFrom(sh.v.AuthorID, start)
 	case sheetTabRelated:
 		return a.c.Related(sh.v.ID)
 	}
@@ -2768,9 +2808,9 @@ func (a *app) fill() {
 	}
 	p := a.cur()
 	defer a.preloadNextVideo(p)
-	if !p.plays() { // covers, the grid asking for more as it scrolls; only 精选's first plays
+	if !p.plays() { // covers, the grid asking for more as it scrolls; only 精选's card previewing plays
 		for i, s := range p.list {
-			if i == 0 && p == a.picks && !s.v.IsAlbum() { // a 图文 post's card shows its cover
+			if a.previews(p, i) {
 				a.prepare(s)
 			} else if s != a.held {
 				a.release(s)
@@ -2816,6 +2856,7 @@ func (a *app) hold(s *slot) {
 
 // open preserves the current video while browsing a child page.
 func (a *app) open(p *page) {
+	a.mentionSeq++
 	old := a.cur()
 	old.paused = a.paused
 	if old.plays() && old.idx < len(old.list) {
@@ -2861,6 +2902,31 @@ func (a *app) setFollowLatest(on bool) {
 	}
 }
 
+// searchPage is what Douyin finds for q: 综合, as Douyin's own search page
+// opens, or 视频 only while the select atop it says so (#358).
+func (a *app) searchPage(q string) *page {
+	p := &page{title: "搜索：" + q, grid: true, query: q}
+	p.restart = func() dy.Pager[dy.Video] {
+		if a.searchVideos {
+			p.verifyPath = dy.SearchVerifyPath(q)
+			return a.c.Search(q)
+		}
+		p.verifyPath = dy.SearchGeneralVerifyPath(q)
+		return a.c.SearchGeneral(q)
+	}
+	p.next = p.restart()
+	return p
+}
+
+// setSearchVideos searches 视频 only or 综合 from then on, p's search anew.
+func (a *app) setSearchVideos(p *page, on bool) {
+	if a.searchVideos == on {
+		return
+	}
+	a.searchVideos = on
+	a.refresh(p)
+}
+
 // picksPage is 精选's tab id, which refresh takes from the top again.
 func picksPage(c *dy.Client, title string, id int) *page {
 	return &page{title: title, next: c.Picks(id), grid: true, restart: func() dy.Pager[dy.Video] { return c.Picks(id) }}
@@ -2870,6 +2936,7 @@ func picksPage(c *dy.Client, title string, id int) *page {
 // shown; pressed with pages over it, r alone; r shown already, it is
 // refreshed, as Douyin's sidebar does pressed again; the dock does the same.
 func (a *app) root(r *page) {
+	a.mentionSeq++
 	a.mineFrom = nil
 	if r == a.follow { // who is followed may have changed elsewhere
 		a.refreshMe()
@@ -3000,6 +3067,7 @@ func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.
 // back closes the page on top and goes on with the one under it.
 // A grid page playing goes back to its covers first.
 func (a *app) back() {
+	a.mentionSeq++
 	if p := a.cur(); p.grid && p.playing {
 		p.paused = a.paused
 		if p.idx < len(p.list) {
@@ -3521,7 +3589,7 @@ func (a *app) release(s *slot) {
 }
 
 // sync plays the current video and holds the others; 精选's covers play
-// their first video, silent.
+// the one card previewing, silent until its 声音 is turned on (#210).
 func (a *app) sync() {
 	if !a.isShortVideo() {
 		return
@@ -3531,8 +3599,12 @@ func (a *app) sync() {
 	for i, s := range p.list {
 		switch {
 		case !s.opened():
-		case !p.plays() && i == 0 && p == a.picks && !s.v.IsAlbum(): // a 图文 post's card is its cover
-			s.play(false)
+		case !p.plays() && a.previews(p, i):
+			if a.pickPrev.paused {
+				s.pause()
+			} else {
+				s.play(a.pickPrev.sound)
+			}
 		case i == p.idx && !a.paused && p.plays():
 			s.play(true)
 			s.clock.run(now)
@@ -3770,10 +3842,11 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 		s.seeking, s.lastAt = false, at
 		return false
 	}
-	if at >= time.Second {
+	local := isLocalVideo(s.v) // counted here, nothing of it told Douyin
+	if at >= time.Second && !local {
 		a.prefetchComments(s)
 	}
-	if !s.reported && at >= watchedAfter {
+	if !s.reported && at >= watchedAfter && !local {
 		s.reported = true
 		a.markWatched(s.v)
 	}
@@ -3782,6 +3855,9 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 		s.clearDanmaku()
 		s.dmTo, s.dmLoading = 0, false
 		s.dmGen++
+	}
+	if local {
+		a.watchLocal(s, at, looped)
 	}
 	s.lastAt = at
 	return looped && a.autoNext
@@ -3794,7 +3870,7 @@ func (a *app) toggle() {
 	a.preloadNextVideo(a.cur())
 }
 
-// search opens the videos found for q, and the accounts above them; from
+// search opens what is found for q, and the accounts above it; from
 // Douyin's 直播 tab or a search of it, the rooms on air found for q.
 func (a *app) search(q string) {
 	if q = strings.TrimSpace(q); q != "" {
@@ -3806,7 +3882,7 @@ func (a *app) search(q string) {
 			a.open(&page{title: "直播搜索：" + q, next: a.c.SearchLive(q), grid: true, liveOnly: true, covers: liveCovers, verifyPath: dy.SearchLiveVerifyPath(q)})
 			return
 		}
-		p := &page{title: "搜索：" + q, next: a.c.Search(q), grid: true, verifyPath: dy.SearchVerifyPath(q)}
+		p := a.searchPage(q)
 		a.open(p)
 		go func() {
 			if us, err := a.c.SearchUsers(q); err == nil {
@@ -4053,6 +4129,7 @@ func Run() error {
 	a.web.a = a
 	a.loadSettings(settingsFile())
 	a.loadDyDownloads()
+	a.loadLocalVideos()
 	a.settingsDebounce = settingsSaveDebounce
 	if a.mode == modeDouyin {
 		if err := a.ensureDouyin(); err != nil {
