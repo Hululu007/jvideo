@@ -93,6 +93,7 @@ type biliLivePlayer struct {
 	dmSettingsOpen bool
 	drawerOpen     bool
 	drawerInit     bool
+	drawerFull     theaterDrawer
 
 	following  bool
 	followBusy bool
@@ -431,6 +432,7 @@ func (a *app) biliLoadLiveStream(lp *biliLivePlayer) {
 				}
 				if perr == nil {
 					pl = p
+					pl.stream = i // the address 外部播放 hands over
 					lastErr = nil
 					break
 				}
@@ -815,10 +817,16 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 	winW, _ := a.roomSize(c)
 	if !lp.drawerInit {
-		lp.drawerOpen = winW >= biliDrawerDefaultMinW
+		lp.drawerOpen = lp.drawerFull.start(a.theater, winW >= biliDrawerDefaultMinW)
 		lp.drawerInit = true
 	}
+	lp.drawerFull.follow(a.theater, &lp.drawerOpen)
 
+	below := a.commentsBelow && lp.drawerOpen // 互动面板位置 下方: the chat under the video (#325)
+	if a.theater && below {
+		a.theaterBelow(c, "bili-live-theater-below", func() { a.biliLiveStage(c, b, lp, false) }, func() { a.biliLiveDrawer(c, b, lp, true) })
+		return
+	}
 	if a.theater {
 		row := ui.Row(c.Key("bili-live-row")).Grow(1).AlignItems(ui.Stretch)
 		row.Children(func() {
@@ -831,12 +839,21 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 	}
 
 	inset := biliPageInset(winW)
-	ui.Row(c.Key("bili-live-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(16).AlignItems(ui.Stretch).Children(func() {
-		// Left Main Column: Anchor Header Card directly above 16:9 Live Video Stage
+	// Main Column: Anchor Header Card directly above 16:9 Live Video Stage
+	liveMain := func() {
 		ui.Column(c.Key("bili-live-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
 			a.biliLiveHeaderBar(c, b, lp)
 			a.biliLiveStage(c, b, lp, true)
 		})
+	}
+	if below {
+		ui.Column(c.Key("bili-live-below")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Children(func() {
+			a.belowSplit(c, "bili-live-below", 320, liveMain, func() { a.biliLiveDrawer(c, b, lp, false) })
+		})
+		return
+	}
+	ui.Row(c.Key("bili-live-row")).Grow(1).MinHeight(0).Padding(6, inset, 16, inset).Gap(16).AlignItems(ui.Stretch).Children(func() {
+		liveMain()
 		// Right Chat Sidebar: 直播互动
 		if lp.drawerOpen {
 			a.biliLiveDrawer(c, b, lp, false)
@@ -952,19 +969,10 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		box.Background(ui.Color{})
 	}
 	box.Children(func() {
-		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
-			if a.pipOn {
-				return false
-			}
-			if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
-				return true
-			}
-			if ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0 {
-				a.biliToggleLivePlay()
-				return true
-			}
-			return false
-		})
+		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if !a.pipOn {
+			picture.HandleInput(a.videoInput(a.biliToggleLivePlay))
+		}
 
 		bounds := box.Bounds()
 		now := c.Now()
@@ -1092,11 +1100,12 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 			if portrait {
 				base = 16 + 32 + 33 + 32 + 3*4 + 8
 			}
-			fit := a.fitFor(c, lp.pl.vp, bounds.W, base, sidePanel(&lp.drawerOpen, 332))
+			fit := a.fitFor(c, lp.pl.vp, bounds.W, base, a.drawerPanel(&lp.drawerOpen, 332))
 			// 收起栏 / 展开栏 only in 网页全屏 and 全屏, as the video's (#296): elsewhere the
 			// chat's × closes it and 展开互动 over the video opens it again.
 			show := fitBar(bounds.W-fit.width(), base, []float32{
 				biliLiveBarDrawer: onOff(a.theater, float32(63), 0), biliLiveBarSplit: onOff(portrait, float32(0), 38), biliLiveBarPip: onOff(portrait, float32(0), 38), biliLiveBarPortrait: onOff(portrait, float32(0), 38),
+				biliLiveBarExt: onOff(portrait, float32(0), 38),
 				biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75,
 			})
 			bar.Children(func() {
@@ -1151,6 +1160,9 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				}
 				if !portrait {
 					a.fitButton(c, "blive-fit", fit)
+					if show[biliLiveBarExt] {
+						a.extPlayerButton(c, "blive-ext", a.biliLiveHandoff)
+					}
 					if show[biliLiveBarSplit] {
 						a.splitButton(c)
 					}
@@ -1231,6 +1243,7 @@ const (
 	biliLiveBarSplit  // 分屏 (#166)
 	biliLiveBarPip
 	biliLiveBarPortrait
+	biliLiveBarExt // 外部播放 (#201)
 	biliLiveBarDanmaku
 	biliLiveBarQuality
 	biliLiveBarSubtitle
@@ -1294,7 +1307,7 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 	if a.theater {
 		drawerW = clampedDrawerW(winW, 332)
 	}
-	ui.Column(c.Key("bili-live-drawer")).Width(drawerW).Radius(8).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
+	a.panelWidth(ui.Column(c.Key("bili-live-drawer")), drawerW).Radius(8).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		// Panel header: 直播互动 (or anchor summary in theater mode)
 		if showAnchor {
 			ui.Row(c.Key("bili-live-head")).Padding(12, 14).Gap(10).AlignItems(ui.Center).Children(func() {

@@ -476,16 +476,16 @@ func TestLocalDeleteFirstCategoryAndRemoveFirstFolder(t *testing.T) {
 	a.lv.manageOpen = false
 	tt.Frame()
 
-	a.openSettings(settingsDouyin)
+	a.openSettings(settingsChannels)
 	tt.Frame()
-	body, _ := tt.Find("清晰度")
+	body, _ := tt.Find("平台账号")
 	for i := 0; ; i++ {
 		if err := tt.Click("移除"); err == nil {
 			break
-		} else if i == 12 {
+		} else if i == 24 {
 			t.Fatalf("remove first folder: %v; %q", err, tt.Texts())
 		}
-		tt.Scroll(body.X, body.Y, 0, 120)
+		tt.Scroll(body.X, body.Y, 0, 200)
 		tt.Frame()
 	}
 	tt.Frame()

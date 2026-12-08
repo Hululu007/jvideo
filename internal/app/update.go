@@ -423,7 +423,7 @@ func (a *app) whatsNewDialog(c *ui.Context) {
 			})
 			if all.Clicked() {
 				u.whatsNewOpen = false
-				a.openSettings(settingsUpdate)
+				a.openSettings(settingsGeneral)
 			}
 			ok := ui.ButtonBase(c.Key("whats-new-ok")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).Label("知道了")
 			ok.Background(onOff(ok.Hovered(), pal.accent.Alpha(0.9), pal.accent)).Children(func() {

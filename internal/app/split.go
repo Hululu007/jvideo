@@ -63,16 +63,6 @@ func sideable(m appMode) bool {
 	return false
 }
 
-// modeLogo returns m's icon bitmap.
-func modeLogo(m appMode) *ui.Bitmap {
-	for _, item := range modeCatalog {
-		if item.mode == m && item.icon != nil {
-			return item.icon()
-		}
-	}
-	return logo
-}
-
 // modeSummary returns m's short description from modeCatalog.
 func modeSummary(m appMode) string {
 	for _, item := range modeCatalog {

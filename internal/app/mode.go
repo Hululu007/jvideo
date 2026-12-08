@@ -400,7 +400,7 @@ func (a *app) setModeEnabled(m appMode, on bool) bool {
 		a.hubUI.filter = ""
 	}
 	if !a.isSettingsPageVisible(a.settingsPage) {
-		a.settingsPage = settingsModules
+		a.settingsPage = settingsChannels
 	}
 	a.saveSettings()
 	a.toast = "已停用 " + modeTitle(m) + "（可随时重新添加）"
@@ -937,44 +937,14 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			return false
 		})
 
-	type modeItem struct {
-		mode  appMode
-		icon  *ui.Bitmap
-		title string
-	}
-	items := []modeItem{
-		{
-			mode:  modeDouyin,
-			icon:  logo,
-			title: "抖音",
-		},
-		{
-			mode:  modeHongguo,
-			icon:  hongguoLogo,
-			title: "红果短剧",
-		},
-		{
-			mode:  modeBili,
-			icon:  biliLogo,
-			title: "哔哩哔哩",
-		},
-		{
-			mode:  modeNetease,
-			icon:  neteaseLogo,
-			title: "网易云音乐",
-		},
-	}
-
 	ui.Column(c.Key("brand-menu")).Absolute().Top(50).Left(x).Width(248).Padding(6).Gap(4).Radius(14).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 14, 34, -6, pal.cardShadow).ZIndex(75).Children(func() {
-		for _, it := range items {
-			if !a.isModeEnabled(it.mode) {
-				continue
-			}
-			active := a.mode == it.mode
-			beside := a.split.on && it.mode == a.split.side
-			b := ui.ButtonBase(c.Key("mode:"+it.mode.String())).Row().Padding(8, 10).Gap(10).Radius(10).
-				AlignItems(ui.Center).FocusRing(false).Label("切换到 " + it.title).Drag(modeDrag{mode: it.mode})
+		for _, m := range a.visibleModes() {
+			active := a.mode == m
+			beside := a.split.on && m == a.split.side
+			title := modeTitle(m)
+			b := ui.ButtonBase(c.Key("mode:"+m.String())).Row().Padding(8, 10).Gap(10).Radius(10).
+				AlignItems(ui.Center).FocusRing(false).Label("切换到 " + title).Drag(modeDrag{mode: m})
 			switch {
 			case b.Hovered():
 				b.Background(pal.hover)
@@ -982,9 +952,9 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 				b.Background(pal.press)
 			}
 			b.Children(func() {
-				ui.Image(c, it.icon).Size(24, 24)
+				ui.Image(c, modeLogo(m)).Size(24, 24)
 				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, it.title).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
+					ui.Text(c, title).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
 						TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
 					if beside {
 						ui.Text(c, "在副栏播放 · 点这里换到主栏").FontSize(11).TextColor(pal.muted).SingleLine()
@@ -997,7 +967,7 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 				})
 			})
 			if b.Clicked() {
-				a.switchMode(it.mode)
+				a.switchMode(m)
 			}
 			if b.Dragging() { // the menu and its backdrop go, for the drop targets under them
 				a.brandMenuOpen = false
@@ -1028,7 +998,23 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 		})
 		if mb.Clicked() {
 			a.brandMenuOpen = false
-			a.openSettings(settingsModules)
+			a.openSettings(settingsChannels)
+		}
+
+		// 退出 Jvideo (#261): shares the same quit path as the tray's 退出.
+		qb := ui.ButtonBase(c.Key("mode:quit")).Row().Padding(8, 10).Gap(8).Radius(10).
+			AlignItems(ui.Center).FocusRing(false).Label("退出 Jvideo")
+		if qb.Hovered() {
+			qb.Background(pal.hover)
+		}
+		qb.Children(func() {
+			ui.Icon(c, iconLogout).Size(15, 15).TextColor(pal.muted)
+			ui.Text(c, "退出 Jvideo").FontSize(13).FontWeight(500).
+				TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+		})
+		if qb.Clicked() {
+			a.brandMenuOpen = false
+			a.quit()
 		}
 	})
 }

@@ -32,7 +32,7 @@ func (a *app) hgView(c *ui.Context) {
 		ui.Row(c.Key("hg-main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 			ui.Column(c.Key("hg-main")).Grow(1).Children(func() {
 				a.hgTopBar(c, h)
-				ui.Column(c.Key("hg-main-body")).Grow(1).PaddingStart(contentLeft).Children(func() {
+				ui.Column(c.Key("hg-main-body")).Grow(1).PaddingStart(a.pageLeft()).Children(func() {
 					if h.svc == nil && h.err != "" {
 						a.hgInitErrorView(c, h)
 						return
@@ -186,10 +186,6 @@ func (a *app) hgSearchList(c *ui.Context) {
 		}
 		ui.Column(c.Key("hg-sug-list")).Absolute().Top(52).Left(left).Width(width).Padding(8, 6).Radius(12).
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
-			a.hubSearchRows(c, q, func(w string) {
-				a.query = w
-				a.hgSearch(w)
-			})
 			for _, w := range words {
 				row := ui.Row(c.Key("sug:" + w)).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(w)
 				row.HandleInput(func(ev ui.InputEvent) bool {
@@ -208,6 +204,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 					ui.Text(c, w).FontSize(13.5).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				})
 			}
+			a.hubEverywhereRow(c, q)
 		})
 		return
 	}
@@ -226,7 +223,7 @@ func (a *app) hgSearchList(c *ui.Context) {
 
 	ui.Column(c.Key("hg-hot-list")).Absolute().Top(52).Left(left).Width(width).Padding(10, 8).Gap(6).Radius(12).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
-		a.hubSearchRows(c, "", func(w string) {
+		a.hubRecentRows(c, func(w string) {
 			a.query = w
 			a.hgSearch(w)
 		})

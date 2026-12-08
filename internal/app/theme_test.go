@@ -16,7 +16,7 @@ func TestThemeRadialRevealFromSettings(t *testing.T) {
 	grid := stub("精选", 2)
 	grid.grid = true
 	a := withRoots(&app{pages: []*page{grid}, theme: "dark"})
-	a.openSettings(settingsPlay)
+	a.openSettings(settingsLook)
 	tt := newTester(a)
 	tt.SetSize(1000, 700)
 	tt.Frame()
@@ -24,12 +24,12 @@ func TestThemeRadialRevealFromSettings(t *testing.T) {
 
 	sel, ok := tt.Access("外观主题选择")
 	if !ok {
-		t.Fatalf("theme select not found; texts=%q", tt.Texts())
+		t.Fatalf("theme control not found; texts=%q", tt.Texts())
 	}
 	ox := int(sel.Bounds.X + sel.Bounds.W/2)
 	oy := int(sel.Bounds.Y + sel.Bounds.H/2)
 
-	// Before switching: both near the theme select (inside settings panel)
+	// Before switching: both near the theme control (inside settings panel)
 	// and at the far bottom-left corner are dark.
 	nearX, nearY := max(0, min(999, ox)), min(699, oy+36)
 	farX, farY := 12, 688
@@ -43,10 +43,6 @@ func TestThemeRadialRevealFromSettings(t *testing.T) {
 
 	pickTheme := func(option string) {
 		t.Helper()
-		if err := tt.Click("外观主题选择"); err != nil {
-			t.Fatalf("open theme select: %v", err)
-		}
-		tt.Frame()
 		if err := tt.Click(option); err != nil {
 			t.Fatalf("click theme option %q: %v", option, err)
 		}
@@ -105,16 +101,12 @@ func TestThemeToggleRespectsReducedMotion(t *testing.T) {
 	grid := stub("精选", 2)
 	grid.grid = true
 	a := withRoots(&app{pages: []*page{grid}, theme: "dark"})
-	a.openSettings(settingsPlay)
+	a.openSettings(settingsLook)
 	tt := newTester(a)
 	tt.SetPreferences(ui.Preferences{ReduceMotion: true})
 	tt.SetSize(1000, 700)
 	tt.Frame()
 
-	if err := tt.Click("外观主题选择"); err != nil {
-		t.Fatalf("open theme select: %v", err)
-	}
-	tt.Frame()
 	if err := tt.Click("浅色"); err != nil {
 		t.Fatalf("click light option: %v", err)
 	}

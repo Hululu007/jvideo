@@ -545,7 +545,7 @@ func (a *app) biliSponsorMenu(c *ui.Context, bp *biliPlayer) {
 // openSponsorSettings opens the Bilibili settings page with 空降助手 expanded.
 func (a *app) openSponsorSettings() {
 	a.settingsSponsorOpen, a.sponsor.reveal = true, true
-	a.openSettings(settingsBili)
+	a.openSettings(settingsChannels)
 }
 
 // sponsorRows are 空降助手's settings: on, the server, each category's policy.

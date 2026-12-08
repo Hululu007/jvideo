@@ -31,7 +31,7 @@ const (
 	scopeDouyin                     // 抖音 short videos
 	scopeDouyinOnly                 // 抖音 recommend/feedback only
 	scopeHG                         // 红果短剧's episodes
-	scopeWindow                     // the window, whatever it shows: 分屏
+	scopeWindow                     // the window, whatever it shows: 分屏 / 循环切换模式
 	scopeBili                       // Bilibili's videos and live rooms
 )
 
@@ -74,6 +74,11 @@ const (
 	actLocalTrash
 	actSplit
 	actBiliDrawer
+	actHGNextDrama
+	actHGFavorite
+	actHGEpisodes
+	actHGSeason
+	actCycleMode
 	actCount
 	actNone keyActionID = -1
 )
@@ -162,10 +167,20 @@ var keyActions = [actCount]keyAction{
 	actRotateVideo:   {"rotateVideo", scopePlayer, "顺时针旋转画面 90°", key1(ui.KeyR), func(a *app, _ *slot) { a.videoRotation.rotate(false) }},
 	actResetRotation: {"resetRotation", scopePlayer, "画面回正", []keyCombo{{ui.Shift, ui.KeyR}}, func(a *app, _ *slot) { a.videoRotation.rotate(true) }},
 
-	actHGComments: {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
-	actHGDownload: {"hgDownload", scopeHG, "下载这一集到「下载」", []keyCombo{{ui.Shift, ui.KeyD}}, func(a *app, _ *slot) { a.hgDownload(a.hg.player, a.hg.player.epIdx) }},
-	actSplit:      {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
+	actHGComments:  {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
+	actHGDownload:  {"hgDownload", scopeHG, "下载这一集到「下载」", []keyCombo{{ui.Shift, ui.KeyD}}, func(a *app, _ *slot) { a.hgDownload(a.hg.player, a.hg.player.epIdx) }},
+	actHGNextDrama: {"hgNextDrama", scopeHG, "换一部（切到发现里的下一部剧）", key1(ui.KeyN), func(a *app, _ *slot) { a.hgNextDrama() }},
+	actHGFavorite: {"hgFavorite", scopeHG, "追剧/取消追剧", key1(ui.KeyC), func(a *app, _ *slot) {
+		if s := a.hg.player.series; s.ID != "" {
+			a.hgToggleFavorite(s)
+		}
+	}},
+	actHGEpisodes: {"hgEpisodes", scopeHG, "选集：方向键挑、回车播放、Esc 关闭", key1(ui.KeyE), func(a *app, _ *slot) { a.hg.player.togglePicker() }},
+	actHGSeason:   {"hgSeason", scopeHG, "选季：换到下一季", []keyCombo{{ui.Shift, ui.KeyE}}, func(a *app, _ *slot) { a.hgNextSeason(a.hg.player) }},
+
 	actBiliDrawer: {"biliDrawer", scopeBili, "打开/收起侧栏（评论、选集等）", key1(ui.KeyX), func(a *app, _ *slot) { a.biliToggleDrawer() }},
+	actSplit:      {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
+	actCycleMode:  {"cycleMode", scopeWindow, "循环切换模式", key1(ui.KeyM), nil},
 }
 
 // fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
@@ -205,13 +220,13 @@ var keyGroups = []struct {
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
-	{"红果短剧", nil, []keyActionID{actHGComments, actHGDownload}},
+	{"红果短剧", nil, []keyActionID{actHGComments, actHGDownload, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason}},
 	{"哔哩哔哩", []fixedKey{{"F5", "刷新首页、动态等当前列表或搜索结果"}}, []keyActionID{actBiliDrawer}},
 	{"窗口", []fixedKey{
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, []keyActionID{actSplit}},
+	}, []keyActionID{actSplit, actCycleMode}},
 }
 
 // keyName is a key a shortcut can be bound to: id as settings save it,
@@ -231,6 +246,8 @@ var keyNames = func() []keyName {
 		{ui.KeySlash, "Slash", "/"}, {ui.KeySemicolon, "Semicolon", ";"}, {ui.KeyQuote, "Quote", "'"},
 		{ui.KeyBracketLeft, "BracketLeft", "["}, {ui.KeyBracketRight, "BracketRight", "]"},
 		{ui.KeyBackslash, "Backslash", "\\"}, {ui.KeyBackquote, "Backquote", "`"},
+		// A mouse's side buttons, which mygo sends as Back and Forward (#331).
+		{ui.KeyBack, "MouseBack", "鼠标侧键（后退）"}, {ui.KeyForward, "MouseForward", "鼠标侧键（前进）"},
 	}
 	for k := ui.KeyA; k <= ui.KeyZ; k++ {
 		s := string(rune('A' + k - ui.KeyA))
@@ -357,7 +374,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		b[id] = bind(combos)
 	}
 	// Existing custom bindings take precedence over defaults added later.
-	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload, actHGDownload, actLocalCategory, actLocalTrash, actSplit, actBiliDrawer} {
+	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload, actHGDownload, actLocalCategory, actLocalTrash, actSplit, actBiliDrawer, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actCycleMode} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})
@@ -510,7 +527,7 @@ var accelPunct = map[ui.Key]string{
 // accelerator formats k as a mygo.GlobalShortcut accelerator string (e.g.
 // "Ctrl+Alt+B", "Alt+`", "F9").
 func (k keyCombo) accelerator() (string, bool) {
-	if k.key == 0 {
+	if k.key == 0 || k.key == ui.KeyBack || k.key == ui.KeyForward {
 		return "", false
 	}
 	keyName, ok := accelPunct[k.key]

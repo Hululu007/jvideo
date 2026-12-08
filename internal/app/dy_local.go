@@ -550,7 +550,7 @@ func (a *app) localHeader(c *ui.Context) {
 				a.pickLocalFolders()
 			}
 			if len(l.store.Folders) > 0 && ui.Button(c.Key("local-folders"), "管理文件夹").Clicked() {
-				a.openSettings(settingsDouyin)
+				a.openSettings(settingsChannels)
 			}
 		})
 	})

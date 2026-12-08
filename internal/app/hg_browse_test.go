@@ -16,6 +16,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/hg"
+	"douyin/internal/hub"
 )
 
 type stubHGService struct {
@@ -1221,5 +1222,34 @@ func TestHGHotSearchFailureWaitsForRetry(t *testing.T) {
 	pump()
 	if got := hotCalls(); got != 3 {
 		t.Fatalf("hot search refetched after loaded: calls=%d, want 3", got)
+	}
+}
+
+// #172: 在所有来源中搜索 sits below the search suggestions, not above them.
+func TestHGSearchDropdownPutsEverySourceBelowSuggestions(t *testing.T) {
+	svc := &stubHGService{
+		suggestFn: func(_ context.Context, _ string) ([]string, error) {
+			return []string{"龙王归来", "龙王赘婿"}, nil
+		},
+	}
+	a, tt := newHGTestApp(t, svc)
+	a.hub, _ = hub.OpenLog("")
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	if err := tt.Click("搜索"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("龙王")
+	tt.Frame()
+	waitUntil(t, a, tt, "suggestions loaded", func() bool {
+		return tt.HasText("龙王归来") && tt.HasText("在所有来源中搜索「龙王」")
+	})
+	sug, ok1 := tt.Find("龙王归来")
+	all, ok2 := tt.Find("在所有来源中搜索「龙王」")
+	if !ok1 || !ok2 {
+		t.Fatalf("missing suggestion or everywhere row: ok1=%v ok2=%v", ok1, ok2)
+	}
+	if all.Y <= sug.Y {
+		t.Fatalf("在所有来源中搜索 (Y=%v) should sit below suggestions (Y=%v)", all.Y, sug.Y)
 	}
 }

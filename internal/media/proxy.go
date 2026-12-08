@@ -471,14 +471,47 @@ func singleLineHTTPURL(s string) string {
 	return s
 }
 
+// errNotMuxable is why the DASH or SABR bridge cannot serve its tracks as one
+// fMP4 stream: a codec the muxer does not carry.
+var errNotMuxable = errors.New("media: tracks cannot be muxed into one stream")
+
 // ExposeProxy exposes an HTTP(S) media stream through the local loopback proxy
 // so external players (IINA, mpv, PotPlayer, VLC) can play header-protected
 // streams without needing player-specific header CLI flags. The stream's
 // bytes go through as they are: only its headers are added and Range passed
 // on. Call release when the route is no longer needed.
+//
+// Split DASH and SABR tracks reach the player as one stream with both in
+// where the codecs allow: libavformat (mpv, IINA, mpv.net, MPC-HC) decodes
+// next to nothing of split HLS renditions from a start mid-way, as --start
+// asks (TestExposeProxyDASHPlaysWithBothTracksInFFmpeg).
 func ExposeProxy(ctx context.Context, source string, opts StreamOptions, vod bool) (string, func(), error) {
 	opts.passthrough = true
+	if muxed, ok := muxedForExternal(opts); ok {
+		u, release, err := localProxy.registerOptions(ctx, source, muxed, vod)
+		if !errors.Is(err, errNotMuxable) {
+			return u, release, err
+		}
+	}
 	return localProxy.registerOptions(ctx, source, opts, vod)
+}
+
+// muxedForExternal is opts with its DASH or SABR tracks muxed into one fMP4
+// stream; false when opts has neither or a live SABR, which muxes not.
+func muxedForExternal(opts StreamOptions) (StreamOptions, bool) {
+	switch {
+	case opts.DASH != nil:
+		d := *opts.DASH
+		d.ForceMuxedFMP4 = true
+		opts.DASH = &d
+	case opts.SABR != nil && !opts.SABR.Live:
+		s := *opts.SABR
+		s.ForceMuxedFMP4, s.ForceMPEGTS = true, false
+		opts.SABR = &s
+	default:
+		return opts, false
+	}
+	return opts, true
 }
 
 // ExposeLANProxy works like ExposeProxy but binds a LAN-reachable listener and

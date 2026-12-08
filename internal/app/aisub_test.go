@@ -95,15 +95,11 @@ func TestAISubSettingsPresetPersistAndTestConnection(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("AI 字幕"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "AI 实时字幕接口")
 	tt.Frame()
 
 	// Clicking a preset fills BaseURL and Model without downloading anything.
-	if err := tt.Click("填入 Groq 模板"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "填入 Groq 模板")
 	tt.Frame()
 	if a.aiSub.cfg.BaseURL != "https://api.groq.com/openai/v1" || a.aiSub.cfg.Model != "whisper-large-v3-turbo" {
 		t.Fatalf("preset not applied: %+v", a.aiSub.cfg)
@@ -113,34 +109,28 @@ func TestAISubSettingsPresetPersistAndTestConnection(t *testing.T) {
 	}
 
 	a.aiSub.cfg.APIKey = "sk-test-key"
-	tt.Scroll(650, 300, 0, 420)
-	tt.Frame()
-	if err := tt.Click("AI 字幕双语显示开关"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("无字幕时自动开启 AI 字幕"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "AI 字幕双语显示开关")
+	tvClickScrolled(t, a, tt, "无字幕时自动开启 AI 字幕")
 	tt.Frame()
 
 	// Switch to custom LLM translation and verify conditional LLM fields appear.
-	if err := tt.Click("字幕翻译方式"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "字幕翻译方式")
 	tt.Frame()
 	if err := tt.Click("自定义 AI 翻译"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !tt.HasText("自定义 AI 翻译接口（OpenAI 兼容 Chat Completions）") {
-		t.Fatalf("LLM translation card did not appear: %q", tt.Texts())
+	if !tt.HasText("翻译接口地址") || !tt.HasText("翻译模型名") {
+		t.Fatalf("LLM translation fields did not appear: %q", tt.Texts())
 	}
 	a.aiSub.cfg.LLMBaseURL = "https://api.openai.com/v1"
 	a.aiSub.cfg.LLMModel = "gpt-4o-mini"
 
-	if err := tt.Click("测试连接"); err != nil {
-		t.Fatal(err)
-	}
+	// Scroll back up to 测试连接 inside the AI 实时字幕接口 disclosure.
+	tt.Scroll(550, 200, 0, -500)
+	tt.Advance(200 * time.Millisecond)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "测试连接")
 	waitUntil(t, a, tt, "test connection finished", func() bool {
 		return !a.aiSub.testBusy && tt.HasText("可用：Groq 接口正常")
 	})
@@ -190,8 +180,8 @@ func TestAISubPlayerMenuRedirectAndBilingualOverlay(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.settingsOpen || a.settingsPage != settingsAISub {
-		t.Fatalf("expected settings dialog on AI 字幕 page, open=%v page=%v", a.settingsOpen, a.settingsPage)
+	if !a.settingsOpen || a.settingsPage != settingsWatch || !a.settingsAISubOpen {
+		t.Fatalf("expected settings dialog on 观影 with AI 实时字幕 expanded, open=%v page=%v aiSubOpen=%v", a.settingsOpen, a.settingsPage, a.settingsAISubOpen)
 	}
 
 	// Configure endpoint + bilingual display, close settings, and enable AI subtitles.

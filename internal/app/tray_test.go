@@ -47,15 +47,11 @@ func TestCloseActionSettingsAndMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if err := tt.Click("播放"); err != nil {
+	if err := tt.Click("外观与窗口"); err != nil {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	tvClickScrolled(t, a, tt, "关闭主窗口时行为")
-	tt.Frame()
-	if err := tt.Click("保留到后台"); err != nil {
-		t.Fatal(err)
-	}
+	tvClickScrolled(t, a, tt, "保留到后台")
 	tt.Frame()
 	if a.closeAction != closeActionTray || !a.closeToTray {
 		t.Fatalf("after select tray: action=%v closeToTray=%v", a.closeAction, a.closeToTray)

@@ -50,7 +50,7 @@ func (a *app) neteaseView(c *ui.Context) {
 		a.topRight(c)
 		ui.Column(c.Key("netease-shell")).Fill().Children(func() {
 			a.neteaseTopBar(c, n)
-			ui.Column(c.Key("netease-main-body")).Grow(1).MinHeight(0).PaddingStart(contentLeft).Children(func() {
+			ui.Column(c.Key("netease-main-body")).Grow(1).MinHeight(0).PaddingStart(a.pageLeft()).Children(func() {
 				if top := n.top(); top != nil {
 					switch top.kind {
 					case neteasePageSearch:
@@ -191,10 +191,6 @@ func (a *app) neteaseSearchList(c *ui.Context) {
 		}
 		ui.Column(c.Key("netease-sug-list")).Absolute().Top(top).Left(left).Width(width).Padding(8, 6).Radius(10).
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
-			a.hubSearchRows(c, q, func(w string) {
-				a.query = w
-				a.neteaseSearch(w)
-			})
 			for _, w := range words {
 				word := w
 				row := ui.Row(c.Key("nsug:" + word)).Height(34).PaddingX(10).Gap(10).Radius(6).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(word)
@@ -214,6 +210,7 @@ func (a *app) neteaseSearchList(c *ui.Context) {
 					ui.Text(c, word).FontSize(13.5).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				})
 			}
+			a.hubEverywhereRow(c, q)
 		})
 		return
 	}
@@ -224,7 +221,7 @@ func (a *app) neteaseSearchList(c *ui.Context) {
 	}
 	ui.Column(c.Key("netease-hot-list")).Absolute().Top(top).Left(left).Width(width).Padding(10, 8).Gap(4).Radius(10).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
-		a.hubSearchRows(c, "", func(w string) {
+		a.hubRecentRows(c, func(w string) {
 			a.query = w
 			a.neteaseSearch(w)
 		})

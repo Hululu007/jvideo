@@ -95,12 +95,9 @@ func TestBiliPGCOpensWhereLeft(t *testing.T) {
 		asked <- sid
 		return bili.PGCUserStatus{Follow: true, LastEPID: 1003, LastTime: 10 * time.Minute}, nil
 	}
-	var mu sync.Mutex
-	var reported []bili.WatchProgress
+	reported := make(chan bili.WatchProgress, 8)
 	svc.reportProgFn = func(_ context.Context, w bili.WatchProgress) error {
-		mu.Lock()
-		reported = append(reported, w)
-		mu.Unlock()
+		reported <- w
 		return nil
 	}
 	a, tt, opened := newPGCResumeApp(t, svc)
@@ -136,14 +133,14 @@ func TestBiliPGCOpensWhereLeft(t *testing.T) {
 
 	// What it reports goes to B站 as the season's episode.
 	a.biliReportProgress(bp, 30*time.Second, true)
-	waitUntil(t, a, tt, "progress reported", func() bool {
-		mu.Lock()
-		defer mu.Unlock()
-		return len(reported) > 0 && reported[len(reported)-1].Progress == 30*time.Second
-	})
-	mu.Lock()
-	w := reported[len(reported)-1]
-	mu.Unlock()
+	var w bili.WatchProgress
+	for deadline := time.After(3 * time.Second); w.Progress != 30*time.Second; {
+		select {
+		case w = <-reported:
+		case <-deadline:
+			t.Fatalf("timed out waiting for 30s progress report (last=%+v)", w)
+		}
+	}
 	if w.SeasonID != 47836 || w.EPID != 1003 || w.Kind != 1 || w.AID != 3 || w.CID != 2003 || w.Progress != 30*time.Second {
 		t.Fatalf("reported %+v", w)
 	}
