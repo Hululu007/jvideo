@@ -39,6 +39,8 @@ type settings struct {
 	DanmakuOpacity float32  `json:"danmakuOpacity,omitempty"`
 	DanmakuArea    float32  `json:"danmakuArea,omitempty"`
 	DanmakuMerge     *bool    `json:"danmakuMerge,omitempty"`     // nil or true folds repeats into one, as 来了×12
+	DanmakuMergeText bool     `json:"danmakuMergeText,omitempty"` // the count as 来了(12) in the comment's white (#349)
+	DanmakuOverBars  bool     `json:"danmakuOverBars,omitempty"`  // comments take the black bar above the picture (#349)
 	DanmakuHoverHold bool     `json:"danmakuHoverHold,omitempty"` // hovering a bullet comment holds it still with a highlight pill
 	DanmakuBlock     []string `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
 	Quality        string   `json:"quality"`                // "" or 智能 for Douyin's pick
@@ -64,6 +66,16 @@ type settings struct {
 	BiliAutoPip      *bool  `json:"biliAutoPip,omitempty"`      // nil or true: auto-open 小窗 when leaving a playing Bilibili video/live
 	BiliAutoNext     *bool  `json:"biliAutoNext,omitempty"`     // nil or true: auto-advance Bilibili parts / PGC episodes
 	BiliQuality      int    `json:"biliQuality,omitempty"`      // 0 for auto, or Bilibili QN
+	BiliGridDensity  string `json:"biliGridDensity,omitempty"`  // Bilibili feed card density: "", "medium", or "compact"
+	BiliWatchLayout  string `json:"biliWatchLayout,omitempty"`  // Bilibili watch page layout: "" (classic wide) or "immersive"
+	BiliRightClick   string `json:"biliRightClick,omitempty"`   // a right click on the picture: a biliRightAction, "" for none (#361)
+	BiliRightDouble  string `json:"biliRightDouble,omitempty"`  // a right double click on it
+	BiliDrawerWidth  float32 `json:"biliDrawerWidth,omitempty"` // Bilibili video side panel width; 0 for default (#349)
+	// 空降助手 (#278): off with no server until the user fills one in, and
+	// each category's policy where not its default.
+	BiliSponsor       bool              `json:"biliSponsor,omitempty"`
+	BiliSponsorServer string            `json:"biliSponsorServer,omitempty"`
+	BiliSponsorPolicy map[string]string `json:"biliSponsorPolicy,omitempty"`
 	NeteaseStartPage string `json:"neteaseStartPage,omitempty"` // NetEase: "" (发现), "playlists", "toplists", "mine"
 	NeteaseQuality   string `json:"neteaseQuality,omitempty"`
 	NeteasePlayMode  string `json:"neteasePlayMode,omitempty"`  // "" (列表循环), "single", "shuffle"
@@ -138,6 +150,8 @@ func (s settings) equal(other settings) bool {
 		s.DanmakuOpacity == other.DanmakuOpacity &&
 		s.DanmakuArea == other.DanmakuArea &&
 		eqBoolPtr(s.DanmakuMerge, other.DanmakuMerge, true) &&
+		s.DanmakuMergeText == other.DanmakuMergeText &&
+		s.DanmakuOverBars == other.DanmakuOverBars &&
 		s.DanmakuHoverHold == other.DanmakuHoverHold &&
 		slices.Equal(s.DanmakuBlock, other.DanmakuBlock) &&
 		s.Quality == other.Quality &&
@@ -164,6 +178,14 @@ func (s settings) equal(other settings) bool {
 		eqBoolPtr(s.BiliAutoPip, other.BiliAutoPip, true) &&
 		eqBoolPtr(s.BiliAutoNext, other.BiliAutoNext, true) &&
 		s.BiliQuality == other.BiliQuality &&
+		s.BiliGridDensity == other.BiliGridDensity &&
+		s.BiliWatchLayout == other.BiliWatchLayout &&
+		s.BiliRightClick == other.BiliRightClick &&
+		s.BiliRightDouble == other.BiliRightDouble &&
+		s.BiliDrawerWidth == other.BiliDrawerWidth &&
+		s.BiliSponsor == other.BiliSponsor &&
+		s.BiliSponsorServer == other.BiliSponsorServer &&
+		maps.Equal(s.BiliSponsorPolicy, other.BiliSponsorPolicy) &&
 		s.NeteaseStartPage == other.NeteaseStartPage &&
 		s.NeteaseQuality == other.NeteaseQuality &&
 		s.NeteasePlayMode == other.NeteasePlayMode &&
@@ -237,6 +259,8 @@ func (a *app) loadSettings(file string) {
 		Area:    s.DanmakuArea,
 	})
 	a.dmMergeOff = s.DanmakuMerge != nil && !*s.DanmakuMerge
+	a.dmMergeText = s.DanmakuMergeText
+	a.dmOverBars = s.DanmakuOverBars
 	a.dmHoverHold = s.DanmakuHoverHold
 	a.setDanmakuBlock(s.DanmakuBlock)
 	a.theme = s.Theme
@@ -256,6 +280,11 @@ func (a *app) loadSettings(file string) {
 	a.biliAutoPipOff = s.BiliAutoPip != nil && !*s.BiliAutoPip
 	a.biliAutoNextOff = s.BiliAutoNext != nil && !*s.BiliAutoNext
 	a.biliQuality = parseBiliQuality(s.BiliQuality)
+	a.biliGridDensity = normalizeBiliGridDensity(s.BiliGridDensity)
+	a.biliWatchLayout = normalizeBiliWatchLayout(s.BiliWatchLayout)
+	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
+	a.biliDrawerW = max(0, s.BiliDrawerWidth)
+	a.sponsor.on, a.sponsor.server, a.sponsor.policy = s.BiliSponsor, s.BiliSponsorServer, loadSponsorPolicy(s.BiliSponsorPolicy)
 	a.neteaseStartPage = parseNeteaseStartPage(s.NeteaseStartPage)
 	a.neteaseQuality = netease.ParseQuality(s.NeteaseQuality)
 	a.neteasePlayMode = parseNeteasePlayMode(s.NeteasePlayMode)
@@ -347,6 +376,8 @@ func (a *app) current() settings {
 		DanmakuOpacity:   dm.Opacity,
 		DanmakuArea:      dm.Area,
 		DanmakuMerge:     dmMerge,
+		DanmakuMergeText: a.dmMergeText,
+		DanmakuOverBars:  a.dmOverBars,
 		DanmakuHoverHold: a.dmHoverHold,
 		DanmakuBlock:     a.dmBlock,
 		Quality:          a.quality,
@@ -373,6 +404,14 @@ func (a *app) current() settings {
 		BiliAutoPip:      boolFalse(a.biliAutoPipOff),
 		BiliAutoNext:     boolFalse(a.biliAutoNextOff),
 		BiliQuality:      a.biliQuality,
+		BiliGridDensity:   normalizeBiliGridDensity(a.biliGridDensity),
+		BiliWatchLayout:   normalizeBiliWatchLayout(a.biliWatchLayout),
+		BiliRightClick:    string(a.biliRight[0]),
+		BiliRightDouble:   string(a.biliRight[1]),
+		BiliDrawerWidth:   a.biliDrawerW,
+		BiliSponsor:       a.sponsor.on,
+		BiliSponsorServer: strings.TrimSpace(a.sponsor.server),
+		BiliSponsorPolicy: cloneSponsorPolicy(a.sponsor.policy),
 		NeteaseStartPage: a.neteaseStartPage,
 		NeteaseQuality:   string(a.neteaseQuality),
 		NeteasePlayMode:  neteasePlayModeKey(a.neteasePlayMode),
@@ -402,6 +441,7 @@ const settingsSaveDebounce = 400 * time.Millisecond
 func (s settings) clone() settings {
 	s.DanmakuBlock = slices.Clone(s.DanmakuBlock)
 	s.KeyBindings = maps.Clone(s.KeyBindings)
+	s.BiliSponsorPolicy = maps.Clone(s.BiliSponsorPolicy)
 	if s.AISub != nil {
 		cp := *s.AISub
 		s.AISub = &cp
@@ -1445,6 +1485,14 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.dmMergeOff = !merge
 				}
 			})
+			if merge {
+				row("合并计数样式", "彩色角标「来了×12」，或同色括号「来了(12)」", func() {
+					cur := onOff(a.dmMergeText, "同色括号", "彩色角标")
+					if ui.Select(c.Key("dmMergeText"), &cur, []string{"彩色角标", "同色括号"}).Width(120).Label("合并计数样式").Changed() {
+						a.dmMergeText = cur == "同色括号"
+					}
+				})
+			}
 			row("屏蔽词", "弹幕里有这些词就不显示，只存在这台电脑上", func() {
 				ui.Row(c.Key("dmBlock-wrap")).Width(230).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 					Background(pal.searchTint).Border(1, onOff(c.Focused(a.dmBlockBox), pal.focusBorder, pal.searchBorder)).Children(func() {
@@ -1590,9 +1638,29 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.setBiliDefaultQuality(biliQualitySpecs[slices.Index(labels, label)].qn)
 				}
 			})
+			for i, what := range [2]struct{ key, title, note string }{
+				{"biliRightClick", "B 站画面右键单击", "在 B 站视频画面上按一下鼠标右键"},
+				{"biliRightDouble", "B 站画面右键双击", "设了双击时，单击会稍等片刻确认不是双击"},
+			} {
+				row(what.title, what.note, func() {
+					labels, cur := make([]string, len(biliRightActions)), ""
+					for j, r := range biliRightActions {
+						labels[j] = r.label
+						if r.value == a.biliRight[i] {
+							cur = r.label
+						}
+					}
+					if ui.Select(c.Key(what.key), &cur, labels).Width(120).Label(what.title).Changed() {
+						a.biliRight[i] = biliRightActions[slices.Index(labels, cur)].value
+					}
+				})
+			}
 		})
 		group("账号", func() {
 			biliAccountRow()
+		})
+		group("空降助手", func() {
+			a.sponsorRows(c, row)
 		})
 	case settingsNetease:
 		showTrans := !a.neteaseShowTransOff

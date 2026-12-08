@@ -79,7 +79,7 @@ func TestDynamicHistoryFavWatchLaterAndSpace(t *testing.T) {
 
 	// Sign in and verify Dynamic, History, FavResources, WatchLater, SpaceVideos, SearchUsers.
 	c.SetSession(Session{SESSDATA: "S1", BiliJCT: "J1", Account: Account{MID: 77}})
-	dyn, err := c.DynamicVideos(ctx, "")
+	dyn, err := c.DynamicVideos(ctx, DynamicQuery{})
 	if err != nil || len(dyn.Items) != 1 || dyn.Items[0].Stat.View != 152000 || !dyn.HasMore || dyn.NextOffset != "off_2" {
 		t.Fatalf("DynamicVideos: %+v err=%v", dyn, err)
 	}
@@ -437,7 +437,7 @@ func TestDynamicStringPubTSAndFlexJSON(t *testing.T) {
 		t.Fatalf("NavAccount VIP nested fallback failed: acc=%+v ok=%v err=%v", acc, ok, err)
 	}
 
-	dyn, err := c.DynamicVideos(context.Background(), "")
+	dyn, err := c.DynamicVideos(context.Background(), DynamicQuery{})
 	if err != nil || len(dyn.Items) != 2 {
 		t.Fatalf("DynamicVideos(string pub_ts): len=%d err=%v", len(dyn.Items), err)
 	}

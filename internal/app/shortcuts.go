@@ -31,6 +31,7 @@ const (
 	scopeDouyin                     // 抖音 short videos
 	scopeDouyinOnly                 // 抖音 recommend/feedback only
 	scopeHG                         // 红果短剧's episodes
+	scopeBili                       // Bilibili's videos and live rooms
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
@@ -67,6 +68,7 @@ const (
 	actRotateVideo
 	actResetRotation
 	actDownload
+	actBiliDrawer
 	actCount
 	actNone keyActionID = -1
 )
@@ -149,6 +151,7 @@ var keyActions = [actCount]keyAction{
 	actResetRotation: {"resetRotation", scopePlayer, "画面回正", []keyCombo{{ui.Shift, ui.KeyR}}, func(a *app, _ *slot) { a.videoRotation.rotate(true) }},
 
 	actHGComments: {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
+	actBiliDrawer: {"biliDrawer", scopeBili, "打开/收起侧栏（评论、选集等）", key1(ui.KeyX), func(a *app, _ *slot) { a.biliToggleDrawer() }},
 }
 
 // fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
@@ -188,6 +191,7 @@ var keyGroups = []struct {
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"红果短剧", nil, []keyActionID{actHGComments}},
+	{"哔哩哔哩", []fixedKey{{"F5", "刷新首页、动态等当前列表或搜索结果"}}, []keyActionID{actBiliDrawer}},
 	{"窗口", []fixedKey{
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
@@ -805,6 +809,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	case a.hgPlaying() && a.hg.player != nil:
 		scope = scopeHG
 	case a.biliPlaying() || a.biliLivePlaying():
+		scope = scopeBili
 	case a.mode == modeNetease && a.neteaseHasTrack():
 	case s != nil:
 		scope = scopeDouyin

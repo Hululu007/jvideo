@@ -15,7 +15,7 @@ import (
 
 var (
 	commentLinkColor      = ui.Hex("#f9cc66")
-	commentLinkLightColor = ui.Hex("#b86b00")
+	commentLinkLightColor = ui.Hex("#a65a00")
 )
 
 func commentLinkInk() ui.Color {
@@ -23,6 +23,13 @@ func commentLinkInk() ui.Color {
 		return commentLinkColor
 	}
 	return commentLinkLightColor
+}
+
+func hoverLinkInk(ink ui.Color, hovered bool) ui.Color {
+	if hovered {
+		return ink.Mix(pal.strong, 0.5)
+	}
+	return ink
 }
 
 var (
@@ -112,10 +119,10 @@ func (a *app) followDouyinShort(raw string) {
 func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size float32) {
 	pics := emojiPics{}
 	linkInk := commentLinkInk()
-	searchIcons := map[int]bool{}
+	searchIcons := map[int]ui.Color{}
 	draw := func(p *ui.Painter, at int, r ui.Rect) {
-		if searchIcons[at] {
-			p.Icon(iconSearch, r, linkInk)
+		if ink, ok := searchIcons[at]; ok {
+			p.Icon(iconSearch, r, ink)
 			return
 		}
 		pics.draw(p, at, r)
@@ -143,15 +150,16 @@ func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size floa
 				label = "群聊 · " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(label), "[群聊]"))
 			}
 			offset += utf8.RuneCountInString(label)
-			var el ui.Element
-			if link.Kind == dy.CommentSearch {
-				searchIcons[offset] = true
+			search := link.Kind == dy.CommentSearch
+			el := ui.Link(c.Key(fmt.Sprint(link.Start)), onOff(search, "", label), "").FontSize(size).DecorationColor(ui.Color{})
+			ink := hoverLinkInk(linkInk, el.Hovered())
+			el.TextColor(ink)
+			if search {
+				searchIcons[offset] = ink
 				offset++
-				el = ui.Link(c.Key(fmt.Sprint(link.Start)), "", "").FontSize(size).TextColor(linkInk).Label(label).Children(func() {
+				el.Label(label).Children(func() {
 					ui.RichText(c, ui.Span{Text: label}, ui.Span{Text: "\uFFFC", ObjectWidth: size * 0.95, ObjectHeight: size * 0.85, ObjectDescent: size * 0.1})
 				})
-			} else {
-				el = ui.Link(c.Key(fmt.Sprint(link.Start)), label, "").FontSize(size).TextColor(linkInk)
 			}
 			if el.Clicked() {
 				switch link.Kind {
@@ -239,9 +247,15 @@ func (a *app) commentGroupDialog(c *ui.Context) {
 						label := "群主 · " + g.Owner.Name
 						if g.Owner.SecUID == "" {
 							ui.Text(c, label).FontSize(13).TextColor(pal.muted)
-						} else if ui.Link(c.Key("owner"), label, "").FontSize(13).TextColor(commentLinkColor).Clicked() {
-							a.group.open = false
-							a.openAuthor(a.cur(), g.Owner.Name, g.Owner.SecUID)
+						} else {
+							link := ui.ButtonBase(c.Key("owner")).Role(ui.RoleLink).Label(label).Cursor(ui.CursorPointer).AlignSelf(ui.Start)
+							link.Children(func() {
+								ui.Text(c, label).FontSize(13).TextColor(hoverLinkInk(commentLinkInk(), link.Hovered()))
+							})
+							if link.Clicked() {
+								a.group.open = false
+								a.openAuthor(a.cur(), g.Owner.Name, g.Owner.SecUID)
+							}
 						}
 					}
 				})

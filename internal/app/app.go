@@ -295,6 +295,7 @@ type app struct {
 	likeHeartSeq        int
 	sheet               *sheet  // the comments open beside the video, or nil
 	commentsW           float32 // 抖音右侧评论区拖左边缘调后的宽度；0 表示跟随窗口默认宽度 (#226)
+	biliDrawerW         float32 // B 站视频侧栏拖左边缘调后的宽度；0 表示跟随窗口默认宽度 (#349)
 	group               groupPreview
 	picViewer           picViewer
 	liveChat            *liveRoomView
@@ -371,7 +372,9 @@ type app struct {
 	autoNext            bool          // 连播: the next video once one ends, rather than again
 	reverseNext         bool          // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
 	followLatest        bool          // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
-	blurAction          string        // 切走窗口时, one of blurActions (#220)
+	blurAction          string             // 切走窗口时, one of blurActions (#220)
+	biliRight           [2]biliRightAction // a right click and a right double click on Bilibili's picture (#361)
+	biliRightGen        int                // a right click waiting to see whether a second follows
 	blurResume          func()        // plays on what leaving the app paused, as it comes back
 	blurPip             bool          // 小窗 opened as the app was left, closed as it comes back
 	skipLive            bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
@@ -381,6 +384,8 @@ type app struct {
 	dmOff               bool          // bullet comments hidden
 	dmStyle             danmakuStyle  // bullet-comment speed, font size, stroke, opacity
 	dmMergeOff          bool          // repeats each shown, rather than folded into one as 来了×12
+	dmMergeText         bool          // a folded one's count as 来了(12) in its own white, not a pill (#349)
+	dmOverBars          bool          // comments fly from the stage's top, over the black bar above a wide picture (#349)
 	dmHoverHold         bool          // hovering a bullet comment holds it still with a highlight pill
 	dmBlock             []string      // words whose bullet comments are not shown, kept on this computer
 	dmBlockText         string        // the blocked word being written in the settings
@@ -591,6 +596,10 @@ type app struct {
 	openHGStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	newBiliService       func(bili.Config) bili.Service // test hook for lazy Bilibili service creation
 	openBiliStream       func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
+	biliGridDensity      string          // "", "medium", or "compact" (Bilibili wide feed grid density)
+	biliWatchLayout      string          // "" (classic wide) or "immersive" (full-height player + integrated sidebar)
+	settingsSponsorOpen  bool            // collapsible B 站空降助手 panel (#278)
+	sponsor              sponsorSettings // B 站空降助手 settings (#278)
 	newNeteaseService    func(netease.Config) netease.Service // test hook for lazy NetEase service creation
 	openNeteaseTrack     func(ctx context.Context, rawURL string, opts media.StreamOptions) (neteaseAudioPlayer, error)
 	openExternalURL      func(rawURL string) error // test hook for external browser launches
@@ -3721,6 +3730,15 @@ func (a *app) followVideo() {
 		if hp := a.hg.player; hp != nil {
 			follow(hp.pl.vp)
 			a.hgTick(hp, hp.at(), hp.duration()) // 下一集 as one ends, with 小窗 playing it (#177)
+		}
+	case a.biliPlaying() || a.biliHasVideoInPip():
+		if bp := a.bili.player; bp != nil {
+			follow(bp.pl.vp)
+			a.biliTick(bp, bp.at(), bp.duration()) // the next part, episode or 合集 video, and the progress, with 小窗 playing it (#297)
+		}
+	case a.biliLivePlaying() || a.biliHasLiveInPip():
+		if lp := a.bili.live; lp != nil {
+			follow(lp.pl.vp)
 		}
 	case a.isShortVideo() && !a.paused && len(a.pages) > 0:
 		p := a.cur()

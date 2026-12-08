@@ -12,7 +12,11 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-var biliMentionColor = ui.Hex("#4aa3df")
+var (
+	biliMentionColor      = ui.Hex("#4aa3df")
+	biliMentionLightColor = ui.Hex("#20648e")
+	biliVIPLightColor     = ui.Hex("#b22557")
+)
 
 // biliLevelColors are the colors of Bilibili's LV0 to LV6 badges.
 var biliLevelColors = [...]ui.Color{
@@ -82,7 +86,7 @@ func (a *app) biliCommenterLine(c *ui.Context, bp *biliPlayer, cm bili.Comment, 
 
 func (a *app) biliCommenterName(c *ui.Context, key, name string, mid int64, vip bool, size float32) {
 	name = biliFirstNonEmpty(name, "B站用户")
-	color := onOff(vip, biliAccent, pal.muted)
+	color := onOff(vip, onOff(pal.dark, biliAccent, biliVIPLightColor), pal.muted)
 	if mid <= 0 {
 		ui.Text(c, name).FontSize(size).FontWeight(600).TextColor(color).SingleLine().Shrink(1).MinWidth(0)
 		return
@@ -90,10 +94,8 @@ func (a *app) biliCommenterName(c *ui.Context, key, name string, mid int64, vip 
 	btn := ui.ButtonBase(c.Key(key)).Radius(4).FocusRing(false).Cursor(ui.CursorPointer).Shrink(1).MinWidth(0).
 		Label("查看 " + name + " 的主页")
 	btn.Children(func() {
-		t := ui.Text(c, name).FontSize(size).FontWeight(600).TextColor(onOff(btn.Hovered() && !vip, pal.strong, color)).SingleLine()
-		if btn.Hovered() {
-			t.Underline()
-		}
+		ink := onOff(vip, hoverLinkInk(color, btn.Hovered()), onOff(btn.Hovered(), pal.strong, color))
+		ui.Text(c, name).FontSize(size).FontWeight(600).TextColor(ink).SingleLine()
 	})
 	if btn.Clicked() {
 		a.biliOpenSpace(mid, name, "")
@@ -243,7 +245,9 @@ func (a *app) biliCommentRuns(c *ui.Context, b *biliApp, cm bili.Comment, size f
 		for i := head; i < len(segs); {
 			if s := segs[i]; isLink(s) {
 				offset += utf8.RuneCountInString(s.Text)
-				if ui.Link(c.Key(fmt.Sprintf("bcm-link:%d:%d", cm.RPID, i)), s.Text, "").FontSize(size).TextColor(biliMentionColor).Clicked() {
+				link := ui.Link(c.Key(fmt.Sprintf("bcm-link:%d:%d", cm.RPID, i)), s.Text, "").FontSize(size).DecorationColor(ui.Color{})
+				link.TextColor(hoverLinkInk(onOff(pal.dark, biliMentionColor, biliMentionLightColor), link.Hovered()))
+				if link.Clicked() {
 					switch s.Kind {
 					case bili.SegmentMention:
 						a.biliOpenSpace(s.MID, strings.TrimPrefix(s.Text, "@"), "")

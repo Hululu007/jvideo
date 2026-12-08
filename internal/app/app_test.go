@@ -3122,15 +3122,31 @@ func TestDanmakuPlaybackSpeedCompensationAndStyleControls(t *testing.T) {
 	if !a.dmSettingsOpen {
 		t.Fatal("弹幕设置 popover did not open")
 	}
-	for _, label := range []string{"速度：0.75x", "字号：大", "字重：粗体", "描边：45°投影", "不透明度：75%", "显示区域：满屏"} {
+	for _, label := range []string{"字重：粗体", "描边：45°投影"} {
 		if err := tt.Click(label); err != nil {
 			t.Fatalf("click %s: %v (texts=%q)", label, err, tt.Texts())
 		}
 		tt.Frame()
 	}
+	// The sliders take any value between their ends (#349): clicked at a
+	// fraction of the track, past where the old steps stopped.
+	for _, s := range []struct {
+		label string
+		frac  float32
+	}{{"弹幕速度", 1.0 / 6}, {"弹幕字号", 0.45}, {"弹幕不透明度", 1.0 / 9}, {"弹幕显示区域", 1}} {
+		r, ok := tt.Find(s.label)
+		if !ok {
+			t.Fatalf("no slider %s (texts=%q)", s.label, tt.Texts())
+		}
+		tt.ClickAt(r.X+6+(r.W-12)*s.frac, r.Y+r.H/2)
+		tt.Frame()
+	}
 	got := a.danmakuStyle()
-	if got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeShadow || got.Opacity != 0.75 || got.Area != 1 {
+	if got.Speed != 0.75 || got.Size != 21 || got.Weight != dmWeightNormal || got.Stroke != dmStrokeShadow || got.Opacity != 0.2 || got.Area != 1 {
 		t.Fatalf("style after clicks: %+v", got)
+	}
+	if !tt.HasText("0.75x") || !tt.HasText("20%") || !tt.HasText("100%") || !tt.HasText("21") {
+		t.Fatalf("the values beside the sliders: %q", tt.Texts())
 	}
 
 	// Verify stroke paints dark outline pixels on a bright background and

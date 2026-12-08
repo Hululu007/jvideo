@@ -655,7 +655,7 @@ func (a *app) biliLiveLobbyView(c *ui.Context, b *biliApp) {
 	}
 	l := b.liveLobby
 	winW, _ := c.Size()
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	ui.Row(c.Key("bili-live-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "bilibili 直播").FontSize(17).FontWeight(700).TextColor(pal.strong)
 		ui.Text(c, "原生 HLS 直播流与实时弹幕互动").FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
@@ -682,7 +682,7 @@ func (a *app) biliLiveRoomGrid(c *ui.Context, b *biliApp, key string, l *biliLiv
 		return
 	}
 	w, _ := c.Size()
-	inset := biliPageInset(w)
+	inset := biliFeedInset(w)
 	inner := max(480, w-contentLeft-inset*2-barGutter)
 	cols := max(3, min(5, int((inner+18)/(248+18))))
 	nRows := 0
@@ -904,6 +904,9 @@ func (a *app) biliLiveHeaderBar(c *ui.Context, b *biliApp, lp *biliLivePlayer) {
 			})
 		})
 
+		if iconButton(c.Key("blive-share"), iconShare, 16, pal.muted, "复制直播间链接").Clicked() { // #309
+			a.biliCopy(fmt.Sprintf("https://live.bilibili.com/%d", lp.room.RoomID), "已复制直播间链接")
+		}
 		a.biliLiveFollowButton(c, b, lp)
 		if !lp.drawerOpen {
 			sb := ui.ButtonBase(c.Key("blive-open-chat")).Height(30).PaddingX(10).Radius(6).Center().FocusRing(false).Label("展开互动")
@@ -994,10 +997,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				if overBar {
 					pt = dmPointer{}
 				}
-				t := time.Since(lp.startedAt) - late
-				return flyDanmakuArea(a, &lp.dm, lp.screenDMs, func(d bili.Danmaku) dy.Danmaku {
-					return dy.Danmaku{At: d.At, Text: d.Text}
-				}, t, w, h, pt)
+				return a.biliLiveFly(lp, w, h, late, pt)
 			})
 		}
 		if lp.pl.vp != nil && !lp.paused {
@@ -1076,8 +1076,10 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				base = 16 + 32 + 33 + 32 + 3*4 + 8
 			}
 			fit := a.fitFor(c, lp.pl.vp, bounds.W, base, sidePanel(&lp.drawerOpen, 332))
+			// 收起栏 / 展开栏 only in 网页全屏 and 全屏, as the video's (#296): elsewhere the
+			// chat's × closes it and 展开互动 over the video opens it again.
 			show := fitBar(bounds.W-fit.width(), base, []float32{
-				biliLiveBarDrawer: 63, biliLiveBarPip: onOff(portrait, float32(0), 38), biliLiveBarPortrait: onOff(portrait, float32(0), 38),
+				biliLiveBarDrawer: onOff(a.theater, float32(63), 0), biliLiveBarPip: onOff(portrait, float32(0), 38), biliLiveBarPortrait: onOff(portrait, float32(0), 38),
 				biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75,
 			})
 			bar.Children(func() {
@@ -1142,7 +1144,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 						a.toggleFullScreen()
 					}
 				}
-				if show[biliLiveBarDrawer] && chip(c.Key("blive-drawer-toggle"), onOff(lp.drawerOpen, "收起栏", "展开栏"), lp.drawerOpen).Label("切换侧栏").Clicked() {
+				if a.theater && show[biliLiveBarDrawer] && chip(c.Key("blive-drawer-toggle"), onOff(lp.drawerOpen, "收起栏", "展开栏"), lp.drawerOpen).Label("切换侧栏").Clicked() {
 					lp.drawerOpen = !lp.drawerOpen
 				}
 				a.rotateVideoButton(c, rotationLiveBottom)

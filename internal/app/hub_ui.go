@@ -447,7 +447,7 @@ func (a *app) hubOpenItem(it hub.Item) {
 			a.biliOpenPGCAt(season, it.Ref, it.Title, it.Cover, it.Progress)
 			return
 		}
-		a.biliOpenVideoAt(bili.Video{BVID: it.ID, Title: it.Title, Cover: it.Cover, Duration: it.Duration}, it.Progress)
+		a.biliOpenVideoAt(bili.Video{BVID: it.ID, CID: it.Ref, Title: it.Title, Cover: it.Cover, Duration: it.Duration}, it.Progress)
 	case hub.Netease:
 		a.switchMode(modeNetease)
 		if id, err := strconv.ParseInt(it.ID, 10, 64); err == nil && id > 0 {
