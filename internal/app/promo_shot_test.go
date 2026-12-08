@@ -396,13 +396,27 @@ func promoSettings(t *testing.T, dir string) {
 	tt := promoTester(a)
 	tt.Frame()
 	for _, sp := range []struct {
-		page settingsPage
-		name string
-	}{{settingsPlay, "set-play"}, {settingsDanmaku, "set-danmaku"}, {settingsModules, "set-modules"}, {settingsKeys, "set-keys"}, {settingsUpdate, "set-update"}} {
+		page   settingsPage
+		name   string
+		scroll int
+	}{
+		{settingsWatch, "set-play", 0},
+		{settingsWatch, "set-danmaku", 10},
+		{settingsChannels, "set-modules", 0},
+		{settingsKeys, "set-keys", 0},
+		{settingsGeneral, "set-update", 0},
+	} {
 		a.openSettings(sp.page)
 		promoSettle(tt, 500*time.Millisecond)
+		if sp.scroll > 0 {
+			for k := 0; k < sp.scroll; k++ {
+				tt.Wheel(760, 500, 0, -200)
+				promoSettle(tt, 100*time.Millisecond)
+			}
+			promoSettle(tt, 400*time.Millisecond)
+		}
 		promoShoot(t, tt, dir, sp.name)
-		if sp.page == settingsPlay {
+		if sp.name == "set-play" {
 			for k := 0; k < 6; k++ {
 				tt.Wheel(760, 500, 0, -200)
 				promoSettle(tt, 100*time.Millisecond)
