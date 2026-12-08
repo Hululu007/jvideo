@@ -157,9 +157,10 @@ func TestSplitPickerShowsDramaPosters(t *testing.T) {
 	}}
 	a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
 	a.openHubLog()
+	watched := time.Now().Add(-time.Hour)
 	for i := range 4 {
 		a.recordItem(hub.Item{Source: hub.Hongguo, ID: fmt.Sprintf("seen-%d", i), Title: fmt.Sprintf("看过 %d", i), Cover: "poster:" + coverHues[(i+5)%len(coverHues)],
-			Episode: 3 + i, Duration: time.Minute, Progress: 20 * time.Second, WatchedAt: time.Now()})
+			Episode: 3 + i, Duration: time.Minute, Progress: 20 * time.Second, WatchedAt: watched.Add(time.Duration(i) * time.Minute)})
 	}
 	a.ensureHG().img.fetch = fakeCover
 	tt.Frame()
