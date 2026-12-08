@@ -85,7 +85,6 @@ func TestHGAutoNextKeepsClearScreen(t *testing.T) {
 // #350: in 清屏, the window's buttons hide until hovered while a player
 // shows, 红果's and 抖音's alike, and nowhere else.
 func TestClearScreenHidesWindowButtonsOverPlayers(t *testing.T) {
-	t.Parallel()
 	svc := &playerStubHGService{
 		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
 			return hg.Playback{EpisodeID: epID, Duration: time.Minute, ExpiresAt: time.Now().Add(10 * time.Minute),

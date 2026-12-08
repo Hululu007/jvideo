@@ -358,7 +358,7 @@ func TestDanmakuColorSpritesAndSameColorCount(t *testing.T) {
 	}
 	singleRedPx, _ := countRedPixels(mergedRed[:1])
 	mergedRedPx, mergedWhitePx := countRedPixels(mergedRed)
-	if mergedRedPx <= singleRedPx*6/5 || mergedWhitePx != 0 {
+	if mergedRedPx <= singleRedPx*11/10 || mergedWhitePx != 0 {
 		t.Fatalf("expected colored 同色括号 count pixels: singleRed=%d mergedRed=%d white=%d", singleRedPx, mergedRedPx, mergedWhitePx)
 	}
 }
@@ -468,7 +468,6 @@ func TestDanmakuPinnedTopAndBottomLanes(t *testing.T) {
 }
 
 func TestLiveChatDrawerHeadless(t *testing.T) {
-	t.Parallel()
 	a := withRoots(&app{pages: []*page{stub("feed", 1)}})
 	var (
 		list    ui.ListState

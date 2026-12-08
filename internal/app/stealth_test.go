@@ -141,7 +141,6 @@ func TestStealthKey(t *testing.T) {
 
 // #370: the short video's bar has 隐身, which goes on and off, telling so.
 func TestStealthButton(t *testing.T) {
-	t.Parallel()
 	p := stub("推荐", 1)
 	ready(t, p.list[0])
 	p.list[0].v.Duration = 60 * time.Second
