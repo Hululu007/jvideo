@@ -174,6 +174,15 @@ func (a *app) view(c *ui.Context) {
 	c.OnShortcut(0, ui.KeyEscape, a.escape)
 	c.OnShortcut(0, ui.KeyBack, a.escape) // a mouse's back button
 	a.playerKeys(c, modalOpen || textFocused)
+	// F5 reloads Bilibili's list showing (#351), after the player's keys so
+	// an action bound to F5 there keeps it.
+	if a.mode == modeBili && !modalOpen && !textFocused {
+		c.OnShortcut(0, ui.KeyF5, func() {
+			if !c.ShortcutRepeated() {
+				a.biliRefreshKey()
+			}
+		})
+	}
 	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
 		if !c.ShortcutRepeated() {
 			a.toggleAlwaysOnTop()
@@ -3397,12 +3406,20 @@ func (a *app) commentsSideW(winW, room float32) float32 {
 // sideW's. It reports whether it is pressed, as the panel then follows the
 // pointer rather than slides.
 func (a *app) commentsResizer(c *ui.Context, panelW float32) bool {
-	strip := ui.Box(c.Key("comments-resizer")).Absolute().Left(0).Top(0).Bottom(0).Width(8).ZIndex(10).
-		Cursor(ui.CursorResizeEW).Label("评论区宽度分隔条")
+	return sideResizer(c, "comments-resizer", "评论区宽度分隔条", &a.commentsW, panelW)
+}
+
+// sideResizer is the strip along the left edge of a panel beside the video,
+// panelW wide, that the pointer drags to size it, its width kept in *w
+// between commentsMinW and commentsMaxW; a double click sets *w to 0, the
+// default's. It reports whether it is pressed.
+func sideResizer(c *ui.Context, key, label string, w *float32, panelW float32) bool {
+	strip := ui.Box(c.Key(key)).Absolute().Left(0).Top(0).Bottom(0).Width(8).ZIndex(10).
+		Cursor(ui.CursorResizeEW).Label(label)
 	if strip.DoubleClicked() {
-		a.commentsW = 0
+		*w = 0
 	} else if dx, _, ok := strip.Dragged(); ok && dx != 0 {
-		a.commentsW = min(max(panelW-dx, commentsMinW), commentsMaxW)
+		*w = min(max(panelW-dx, commentsMinW), commentsMaxW)
 	}
 	return strip.Pressed()
 }
@@ -3666,10 +3683,7 @@ func (a *app) commentText(c *ui.Context, sh *sheet, cm dy.Comment, size float32,
 		}
 		b := ui.ButtonBase(c.Key(key)).Radius(4).FocusRing(false).Cursor(ui.CursorPointer).Shrink(1).MinWidth(0).Label(name)
 		b.Children(func() {
-			t := ui.Text(c, name).FontSize(nameSize).TextColor(onOff(b.Hovered(), pal.strong, pal.muted)).SingleLine()
-			if b.Hovered() {
-				t.Underline()
-			}
+			ui.Text(c, name).FontSize(nameSize).TextColor(onOff(b.Hovered(), pal.strong, pal.muted)).SingleLine()
 		})
 		if b.Clicked() {
 			a.openAuthor(a.cur(), name, id)
@@ -4345,12 +4359,9 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 					a.avatar(c, pal, it.User.Avatar, it.User.Name, 34)
 					ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-							b := ui.ButtonBase(c.Key("who")).FocusRing(false).Label(it.User.Name).Shrink(1).MinWidth(0)
+							b := ui.ButtonBase(c.Key("who")).FocusRing(false).Cursor(ui.CursorPointer).Label(it.User.Name).Shrink(1).MinWidth(0)
 							b.Children(func() {
-								t := ui.Text(c, it.User.Name).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine()
-								if b.Hovered() {
-									t.Underline()
-								}
+								ui.Text(c, it.User.Name).FontSize(13).FontWeight(600).TextColor(onOff(b.Hovered(), pal.strong, pal.text)).SingleLine()
 							})
 							if b.Clicked() {
 								a.openAuthor(a.cur(), it.User.Name, it.User.ID)
@@ -4365,12 +4376,9 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 							if it.VideoID == "" {
 								return
 							}
-							v := ui.ButtonBase(c.Key("video")).FocusRing(false).Label("查看视频")
+							v := ui.ButtonBase(c.Key("video")).FocusRing(false).Cursor(ui.CursorPointer).Label("查看视频")
 							v.Children(func() {
-								t := ui.Text(c, "查看视频").FontSize(11).TextColor(pal.muted)
-								if v.Hovered() {
-									t.Underline()
-								}
+								ui.Text(c, "查看视频").FontSize(11).TextColor(onOff(v.Hovered(), pal.strong, pal.muted))
 							})
 							if v.Clicked() {
 								a.openDouyinVideo(it.VideoID)

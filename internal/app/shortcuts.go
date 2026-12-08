@@ -32,6 +32,7 @@ const (
 	scopeDouyinOnly                 // 抖音 recommend/feedback only
 	scopeHG                         // 红果短剧's episodes
 	scopeWindow                     // the window, whatever it shows: 分屏
+	scopeBili                       // Bilibili's videos and live rooms
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
@@ -72,6 +73,7 @@ const (
 	actLocalCategory
 	actLocalTrash
 	actSplit
+	actBiliDrawer
 	actCount
 	actNone keyActionID = -1
 )
@@ -163,6 +165,7 @@ var keyActions = [actCount]keyAction{
 	actHGComments: {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
 	actHGDownload: {"hgDownload", scopeHG, "下载这一集到「下载」", []keyCombo{{ui.Shift, ui.KeyD}}, func(a *app, _ *slot) { a.hgDownload(a.hg.player, a.hg.player.epIdx) }},
 	actSplit:      {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
+	actBiliDrawer: {"biliDrawer", scopeBili, "打开/收起侧栏（评论、选集等）", key1(ui.KeyX), func(a *app, _ *slot) { a.biliToggleDrawer() }},
 }
 
 // fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
@@ -203,6 +206,7 @@ var keyGroups = []struct {
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
 	{"红果短剧", nil, []keyActionID{actHGComments, actHGDownload}},
+	{"哔哩哔哩", []fixedKey{{"F5", "刷新首页、动态等当前列表或搜索结果"}}, []keyActionID{actBiliDrawer}},
 	{"窗口", []fixedKey{
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
@@ -353,7 +357,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		b[id] = bind(combos)
 	}
 	// Existing custom bindings take precedence over defaults added later.
-	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload, actHGDownload, actLocalCategory, actLocalTrash, actSplit} {
+	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload, actHGDownload, actLocalCategory, actLocalTrash, actSplit, actBiliDrawer} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})
@@ -820,6 +824,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	case a.hgPlaying() && a.hg.player != nil:
 		scope = scopeHG
 	case a.biliPlaying() || a.biliLivePlaying():
+		scope = scopeBili
 	case a.mode == modeNetease && a.neteaseHasTrack():
 	case s != nil:
 		scope = scopeDouyin

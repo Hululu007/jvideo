@@ -622,7 +622,7 @@ func TestCommentSearchLinkIcon(t *testing.T) {
 		}
 		wantLink := color.RGBA{0xf9, 0xcc, 0x66, 255}
 		if !pal.dark {
-			wantLink = color.RGBA{0xb8, 0x6b, 0x00, 255}
+			wantLink = color.RGBA{0xa6, 0x5a, 0x00, 255}
 		}
 		for x := 0; x < img.Bounds().Dx(); x++ {
 			var isBlue, isYellow bool

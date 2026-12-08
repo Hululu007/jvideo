@@ -206,6 +206,7 @@ func (p biliHubProvider) Recent(ctx context.Context) ([]hub.Item, error) {
 			Duration:  it.Video.Duration,
 			Progress:  pos,
 			WatchedAt: it.ViewAt,
+			Ref:       it.Video.CID, // the part, as biliReportProgress records it
 		}
 		if it.Business == "pgc" {
 			if it.SeasonID <= 0 {
