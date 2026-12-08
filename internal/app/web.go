@@ -1049,7 +1049,7 @@ func (a *app) loginPanel(c *ui.Context) {
 	ui.DialogBase(c.Key("login"), &a.loginOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.55))
 		panel.Radius(16).Clip().Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 10, 30, -6, pal.cardShadow).Label(onOff(l.webviewMissing, "缺少 WebView2 运行时", "扫码登录抖音"))
+			Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl(onOff(l.webviewMissing, "缺少 WebView2 运行时", "扫码登录抖音")))
 		if l.webviewMissing {
 			panel.Width(460).Padding(18, 20, 20, 20).Gap(12)
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -1058,7 +1058,7 @@ func (a *app) loginPanel(c *ui.Context) {
 				if strings.Contains(strings.ToLower(l.webviewErr), "incomplete") {
 					title = "需要修复 WebView2 运行时"
 				}
-				ui.Text(c, title).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+				ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
 				if iconButton(c.Key("close-wv2"), iconClose, 16, pal.muted, "关闭").Clicked() {
 					a.loginOpen = false
 				}
@@ -1067,10 +1067,10 @@ func (a *app) loginPanel(c *ui.Context) {
 			if l.webviewVerifyPath != "" {
 				actionName = "完成抖音安全验证"
 			}
-			ui.Text(c, actionName+"需要系统组件 Microsoft Edge WebView2 Runtime，当前电脑未检测到可用运行时。").
+			ui.Text(c, tl(actionName+"需要系统组件 Microsoft Edge WebView2 Runtime，当前电脑未检测到可用运行时。")).
 				FontSize(13).TextColor(pal.text)
 			ui.Column(c).Gap(6).Padding(10, 12).Radius(10).Background(pal.hover).Children(func() {
-				ui.Text(c, "点击「一键安装」会自动下载并运行微软官方安装程序（约 2 MB），完成后将自动返回登录页面，无需重启 Jvideo。").
+				ui.Text(c, tl("点击「一键安装」会自动下载并运行微软官方安装程序（约 2 MB），完成后将自动返回登录页面，无需重启 Jvideo。")).
 					FontSize(12).TextColor(pal.muted)
 			})
 			if l.webviewInstalling {
@@ -1084,9 +1084,9 @@ func (a *app) loginPanel(c *ui.Context) {
 						if l.webviewProgress > 0 && l.webviewProgress < 1 {
 							right = percent(l.webviewProgress)
 						}
-						ui.Text(c, status).FontSize(12).TextColor(pal.muted).Grow(1)
+						ui.Text(c, tl(status)).FontSize(12).TextColor(pal.muted).Grow(1)
 						if right != "" {
-							ui.Text(c, right).FontSize(12).FontWeight(600).TextColor(pal.strong)
+							ui.Text(c, tl(right)).FontSize(12).FontWeight(600).TextColor(pal.strong)
 						}
 					})
 					const trackW = float32(420)
@@ -1098,20 +1098,20 @@ func (a *app) loginPanel(c *ui.Context) {
 					})
 				})
 			} else if l.webviewInstallErr != "" {
-				ui.Text(c, l.webviewInstallErr).FontSize(12).TextColor(pal.accent).MaxLines(3)
+				ui.Text(c, tl(l.webviewInstallErr)).FontSize(12).TextColor(pal.accent).MaxLines(3)
 			}
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
 				if !l.webviewInstalling {
-					browserBtn := ui.ButtonBase(c.Key("wv2-browser")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label("浏览器下载")
+					browserBtn := ui.ButtonBase(c.Key("wv2-browser")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label(tl("浏览器下载"))
 					browserBtn.Background(onOff(browserBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
-						ui.Text(c, "浏览器下载").FontSize(12.5).TextColor(pal.muted)
+						ui.Text(c, tl("浏览器下载")).FontSize(12.5).TextColor(pal.muted)
 					})
 					if browserBtn.Clicked() {
 						a.openWebView2DownloadPage()
 					}
-					copyBtn := ui.ButtonBase(c.Key("wv2-copy")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label("复制链接")
+					copyBtn := ui.ButtonBase(c.Key("wv2-copy")).Height(32).PaddingX(10).Radius(8).Center().FocusRing(false).Label(tl("复制链接"))
 					copyBtn.Background(onOff(copyBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
-						ui.Text(c, "复制链接").FontSize(12.5).TextColor(pal.muted)
+						ui.Text(c, tl("复制链接")).FontSize(12.5).TextColor(pal.muted)
 					})
 					if copyBtn.Clicked() {
 						a.copyWebView2DownloadURL()
@@ -1119,17 +1119,17 @@ func (a *app) loginPanel(c *ui.Context) {
 				}
 				ui.Box(c).Grow(1)
 				if l.webviewInstalling {
-					cancelBtn := ui.ButtonBase(c.Key("wv2-cancel")).Height(32).PaddingX(12).Radius(8).Center().FocusRing(false).Label("取消")
+					cancelBtn := ui.ButtonBase(c.Key("wv2-cancel")).Height(32).PaddingX(12).Radius(8).Center().FocusRing(false).Label(tl("取消"))
 					cancelBtn.Background(onOff(cancelBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
-						ui.Text(c, "取消").FontSize(13).TextColor(pal.muted)
+						ui.Text(c, tl("取消")).FontSize(13).TextColor(pal.muted)
 					})
 					if cancelBtn.Clicked() && l.stop != nil {
 						l.stop()
 					}
 				} else {
-					retryBtn := ui.ButtonBase(c.Key("wv2-retry")).Height(32).PaddingX(12).Radius(8).Center().FocusRing(false).Label("已安装，重试")
+					retryBtn := ui.ButtonBase(c.Key("wv2-retry")).Height(32).PaddingX(12).Radius(8).Center().FocusRing(false).Label(tl("已安装，重试"))
 					retryBtn.Background(onOff(retryBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
-						ui.Text(c, "已安装，重试").FontSize(13).TextColor(pal.text)
+						ui.Text(c, tl("已安装，重试")).FontSize(13).TextColor(pal.text)
 					})
 					if retryBtn.Clicked() {
 						a.retryAfterWebView2(a.loginGen, false)
@@ -1145,9 +1145,9 @@ func (a *app) loginPanel(c *ui.Context) {
 					primaryLabel = "重新安装"
 				}
 				primary := ui.ButtonBase(c.Key("wv2-install")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).
-					Label(primaryLabel).Disabled(l.webviewInstalling)
+					Label(tl(primaryLabel)).Disabled(l.webviewInstalling)
 				primary.Background(onOff(l.webviewInstalling, pal.hover, onOff(primary.Hovered(), pal.accent.Alpha(0.9), pal.accent))).Children(func() {
-					ui.Text(c, primaryLabel).FontSize(13).FontWeight(600).TextColor(onOff(l.webviewInstalling, pal.faint, white))
+					ui.Text(c, tl(primaryLabel)).FontSize(13).FontWeight(600).TextColor(onOff(l.webviewInstalling, pal.faint, white))
 				})
 				if primary.Clicked() {
 					a.startWebView2Install()
@@ -1160,11 +1160,11 @@ func (a *app) loginPanel(c *ui.Context) {
 			panel.Width(min(960, w-48)).Height(min(660, h-48))
 			ui.Row(c).Height(52).PaddingX(18).Gap(12).AlignItems(ui.Center).Children(func() {
 				if l.hint != "" {
-					ui.Text(c, l.hint).FontSize(13).FontWeight(600).TextColor(pal.accent).Grow(1)
+					ui.Text(c, tl(l.hint)).FontSize(13).FontWeight(600).TextColor(pal.accent).Grow(1)
 				} else {
-					ui.Text(c, "请在下方完成登录或身份验证").FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
+					ui.Text(c, tl("请在下方完成登录或身份验证")).FontSize(14).FontWeight(600).TextColor(pal.strong).Grow(1)
 				}
-				if ui.Button(c.Key("later"), "以后再说").Clicked() {
+				if ui.Button(c.Key("later"), tl("以后再说")).Clicked() {
 					a.loginOpen = false
 				}
 			})
@@ -1177,7 +1177,7 @@ func (a *app) loginPanel(c *ui.Context) {
 		}
 		ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(pal.popover).
 			Padding(22, 24, 20, 24).Gap(14).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "扫码登录抖音").FontSize(17).FontWeight(700).TextColor(pal.strong)
+			ui.Text(c, tl("扫码登录抖音")).FontSize(17).FontWeight(700).TextColor(pal.strong)
 			ui.Box(c).Size(220, 220).Radius(12).Background(white).Border(1, pal.hairline).Center().Children(func() {
 				if l.qr != nil {
 					ui.Image(c, l.qr).Size(196, 196).Opacity(onOff(strings.HasPrefix(l.status, "已扫码"), float32(0.25), 1))
@@ -1185,20 +1185,20 @@ func (a *app) loginPanel(c *ui.Context) {
 					ui.Spinner(c).TextColor(ui.Hex("#6b7280"))
 				}
 			})
-			ui.Text(c, l.status).FontSize(13.5).TextColor(pal.text)
-			ui.Text(c, "登录后可以点赞、收藏、发弹幕，看关注和我的").FontSize(11.5).TextColor(pal.faint)
+			ui.Text(c, tl(l.status)).FontSize(13.5).TextColor(pal.text)
+			ui.Text(c, tl("登录后可以点赞、收藏、发弹幕，看关注和我的")).FontSize(11.5).TextColor(pal.faint)
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if l.qrSlow && l.qr == nil {
-					if ui.Button(c.Key("retry"), "重试").Clicked() {
+					if ui.Button(c.Key("retry"), tl("重试")).Clicked() {
 						a.reloadLogin()
 					}
 				}
 				if a.web.v != nil && (l.qr != nil || l.qrSlow) {
-					if ui.Button(c.Key("weblogin"), "网页登录").Clicked() {
+					if ui.Button(c.Key("weblogin"), tl("网页登录")).Clicked() {
 						l.verify = true
 					}
 				}
-				if ui.Button(c.Key("later"), "以后再说").Clicked() {
+				if ui.Button(c.Key("later"), tl("以后再说")).Clicked() {
 					a.loginOpen = false
 				}
 			})

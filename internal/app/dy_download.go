@@ -744,18 +744,18 @@ func (a *app) downloadsDialog(c *ui.Context) {
 	ui.DialogBase(c.Key("dy-downloads"), &d.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
 		panel.Width(panelW).Height(panelH).Radius(16).Padding(20).Gap(10).Background(pal.popover).
-			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label("下载列表")
+			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("下载列表"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).Background(ui.Transparent).Grow(1).MinHeight(0).Gap(10).Children(func() {
 			ui.Row(c.Key("dy-downloads-head")).AlignItems(ui.Center).Gap(8).Children(func() {
-				ui.Text(c, "下载列表").FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
+				ui.Text(c, tl("下载列表")).FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
 				active := func(j *dyDownloadJob) bool { return j.cancel != nil || j.queued }
-				if (d.batch != nil || slices.ContainsFunc(d.jobs, active)) && ui.Button(c.Key("dy-downloads-stop"), "全部取消").Clicked() {
+				if (d.batch != nil || slices.ContainsFunc(d.jobs, active)) && ui.Button(c.Key("dy-downloads-stop"), tl("全部取消")).Clicked() {
 					a.cancelAllDownloads()
 				}
 				if slices.ContainsFunc(d.jobs, func(j *dyDownloadJob) bool { return !active(j) }) &&
-					ui.Button(c.Key("dy-downloads-clear"), "清除记录").Clicked() {
+					ui.Button(c.Key("dy-downloads-clear"), tl("清除记录")).Clicked() {
 					d.jobs = slices.DeleteFunc(d.jobs, func(j *dyDownloadJob) bool { return !active(j) })
 					a.persistDownloads()
 				}
@@ -764,12 +764,12 @@ func (a *app) downloadsDialog(c *ui.Context) {
 				}
 			})
 			if b := d.batch; b != nil {
-				ui.Text(c, fmt.Sprintf("正在批量下载「%s」：已加入 %d 个，跳过 %d 个已下载的", b.from, b.added, b.skipped)).TextColor(pal.muted).FontSize(13)
+				ui.Text(c, tl(fmt.Sprintf("正在批量下载「%s」：已加入 %d 个，跳过 %d 个已下载的", b.from, b.added, b.skipped))).TextColor(pal.muted).FontSize(13)
 			} else if d.note != "" {
-				ui.Text(c, d.note).TextColor(pal.muted).FontSize(13).MaxLines(2)
+				ui.Text(c, tl(d.note)).TextColor(pal.muted).FontSize(13).MaxLines(2)
 			}
 			if len(d.jobs) == 0 {
-				ui.Text(c, "还没有下载任务").TextColor(pal.muted)
+				ui.Text(c, tl("还没有下载任务")).TextColor(pal.muted)
 			}
 			ui.Scroll(c.Key("dy-downloads-list")).Grow(1).MinHeight(0).Children(func() {
 				for i := len(d.jobs) - 1; i >= 0; i-- {
@@ -780,27 +780,27 @@ func (a *app) downloadsDialog(c *ui.Context) {
 					}
 					ui.Row(c.Key(key)).Gap(10).Padding(10, 0).AlignItems(ui.Center).Children(func() {
 						ui.Column(c.Key("info")).Grow(1).MinWidth(0).Gap(4).Children(func() {
-							ui.Text(c, cmp.Or(strings.TrimSpace(j.Title), strings.TrimSpace(j.Author), j.ID, filepath.Base(j.Dst))).TextColor(pal.strong).SingleLine()
-							ui.Text(c, filepath.Base(j.Dst)).TextColor(pal.muted).FontSize(12).SingleLine()
-							ui.Text(c, j.state()).TextColor(pal.muted).FontSize(12).MaxLines(2)
+							ui.Text(c, tl(cmp.Or(strings.TrimSpace(j.Title), strings.TrimSpace(j.Author), j.ID, filepath.Base(j.Dst)))).TextColor(pal.strong).SingleLine()
+							ui.Text(c, tl(filepath.Base(j.Dst))).TextColor(pal.muted).FontSize(12).SingleLine()
+							ui.Text(c, tl(j.state())).TextColor(pal.muted).FontSize(12).MaxLines(2)
 						})
 						switch {
 						case j.cancel != nil:
-							if ui.Button(c.Key(key+":cancel"), "取消").Clicked() {
+							if ui.Button(c.Key(key+":cancel"), tl("取消")).Clicked() {
 								j.cancel()
 							}
 						case j.queued:
-							if ui.Button(c.Key(key+":cancel"), "取消").Clicked() {
+							if ui.Button(c.Key(key+":cancel"), tl("取消")).Clicked() {
 								j.queued = false
 								a.persistDownloads()
 								a.pumpBatch()
 							}
 						case j.Completed:
-							if ui.Button(c.Key(key+":reveal"), revealLabel).Clicked() {
+							if ui.Button(c.Key(key+":reveal"), tl(revealLabel)).Clicked() {
 								a.openDownloadPath(j.Dst, true)
 							}
 						default:
-							if ui.Button(c.Key(key+":retry"), "重试").Clicked() {
+							if ui.Button(c.Key(key+":retry"), tl("重试")).Clicked() {
 								a.retryDownloadJob(j, nil)
 							}
 						}

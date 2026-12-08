@@ -905,7 +905,7 @@ func (a *app) brandMenuLeft() float32 {
 // instead of being swallowed by a parent DragWindow region.
 func (a *app) brandSwitcher(c *ui.Context) {
 	b := ui.ButtonBase(c.Key("brand-switcher")).Row().Height(34).Padding(0, 10, 0, 6).Gap(7).Radius(10).
-		AlignItems(ui.Center).FocusRing(false).Label("切换模式")
+		AlignItems(ui.Center).FocusRing(false).Label(tl("切换模式"))
 	switch {
 	case a.brandMenuOpen:
 		b.Background(pal.press).Border(1, pal.hairline)
@@ -914,7 +914,7 @@ func (a *app) brandSwitcher(c *ui.Context) {
 	}
 	b.Children(func() {
 		ui.Image(c, a.brandLogo()).Size(22, 22)
-		ui.Text(c, a.windowTitle()).FontSize(16).FontWeight(700).TextColor(pal.text).SingleLine()
+		ui.Text(c, tl(a.windowTitle())).FontSize(16).FontWeight(700).TextColor(pal.text).SingleLine()
 		ui.Icon(c, iconChevronDown).Size(13, 13).TextColor(onOff(a.brandMenuOpen || b.Hovered(), pal.text, pal.muted))
 	})
 	if b.Clicked() {
@@ -944,7 +944,7 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			beside := a.split.on && m == a.split.side
 			title := modeTitle(m)
 			b := ui.ButtonBase(c.Key("mode:"+m.String())).Row().Padding(8, 10).Gap(10).Radius(10).
-				AlignItems(ui.Center).FocusRing(false).Label("切换到 " + title).Drag(modeDrag{mode: m})
+				AlignItems(ui.Center).FocusRing(false).Label(tl("切换到 " + title)).Drag(modeDrag{mode: m})
 			switch {
 			case b.Hovered():
 				b.Background(pal.hover)
@@ -954,10 +954,10 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			b.Children(func() {
 				ui.Image(c, modeLogo(m)).Size(24, 24)
 				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, title).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
+					ui.Text(c, tl(title)).FontSize(13.5).FontWeight(onOff(active, 700, 600)).
 						TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
 					if beside {
-						ui.Text(c, "在副栏播放 · 点这里换到主栏").FontSize(11).TextColor(pal.muted).SingleLine()
+						ui.Text(c, tl("在副栏播放 · 点这里换到主栏")).FontSize(11).TextColor(pal.muted).SingleLine()
 					}
 				})
 				ui.Box(c).Size(14, 14).Center().Children(func() {
@@ -982,14 +982,14 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			manageLabel = "添加更多功能"
 		}
 		mb := ui.ButtonBase(c.Key("mode:manage-modules")).Row().Padding(8, 10).Gap(8).Radius(10).
-			AlignItems(ui.Center).FocusRing(false).Label(manageLabel)
+			AlignItems(ui.Center).FocusRing(false).Label(tl(manageLabel))
 		if mb.Hovered() {
 			mb.Background(pal.hover)
 		}
 		mb.Children(func() {
 			ui.Icon(c, onOff(disabledCount > 0, iconPlus, iconSettings)).Size(15, 15).
 				TextColor(onOff(disabledCount > 0, pal.accent, pal.muted))
-			ui.Text(c, manageLabel).FontSize(13).FontWeight(onOff(disabledCount > 0, 600, 500)).
+			ui.Text(c, tl(manageLabel)).FontSize(13).FontWeight(onOff(disabledCount > 0, 600, 500)).
 				TextColor(onOff(disabledCount > 0, pal.accent, pal.muted)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if disabledCount > 0 {
 				ui.Text(c, fmt.Sprintf("+%d", disabledCount)).FontSize(11.5).FontWeight(600).
@@ -1003,13 +1003,13 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 
 		// 退出 Jvideo (#261): shares the same quit path as the tray's 退出.
 		qb := ui.ButtonBase(c.Key("mode:quit")).Row().Padding(8, 10).Gap(8).Radius(10).
-			AlignItems(ui.Center).FocusRing(false).Label("退出 Jvideo")
+			AlignItems(ui.Center).FocusRing(false).Label(tl("退出 Jvideo"))
 		if qb.Hovered() {
 			qb.Background(pal.hover)
 		}
 		qb.Children(func() {
 			ui.Icon(c, iconLogout).Size(15, 15).TextColor(pal.muted)
-			ui.Text(c, "退出 Jvideo").FontSize(13).FontWeight(500).
+			ui.Text(c, tl("退出 Jvideo")).FontSize(13).FontWeight(500).
 				TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 		})
 		if qb.Clicked() {

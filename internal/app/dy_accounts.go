@@ -254,13 +254,13 @@ func (a *app) accountSwitcher(c *ui.Context) {
 		a.accountChoice(c, acc)
 	}
 	b := ui.ButtonBase(c.Key("acc:add")).Row().Height(32).PaddingX(8).Gap(8).Radius(8).
-		AlignItems(ui.Center).FocusRing(false).Label("添加账号").Cursor(ui.CursorPointer)
+		AlignItems(ui.Center).FocusRing(false).Label(tl("添加账号")).Cursor(ui.CursorPointer)
 	if b.Hovered() {
 		b.Background(pal.hover)
 	}
 	b.Children(func() {
 		ui.Icon(c, iconPlus).Size(15, 15).TextColor(pal.faint)
-		ui.Text(c, "添加账号").FontSize(13).TextColor(pal.muted).Grow(1)
+		ui.Text(c, tl("添加账号")).FontSize(13).TextColor(pal.muted).Grow(1)
 	})
 	if b.Clicked() {
 		a.closeAccountCard()
@@ -272,7 +272,7 @@ func (a *app) accountChoice(c *ui.Context, acc dy.Account) {
 	current := acc.Session == a.accounts.Current
 	ui.Row(c).Gap(2).AlignItems(ui.Center).Children(func() {
 		b := ui.ButtonBase(c.Key("acc:use:" + acc.Session)).Row().Height(34).PaddingX(8).Gap(9).Radius(8).
-			AlignItems(ui.Center).FocusRing(false).Label(onOff(current, "当前账号 ", "切换到 ") + acc.Name).
+			AlignItems(ui.Center).FocusRing(false).Label(tl(onOff(current, "当前账号 ", "切换到 ") + acc.Name)).
 			Grow(1).Shrink(1).MinWidth(0)
 		if !current {
 			b.Cursor(ui.CursorPointer)
@@ -282,7 +282,7 @@ func (a *app) accountChoice(c *ui.Context, acc dy.Account) {
 		}
 		b.Children(func() {
 			a.avatar(c, pal, acc.Avatar, acc.Name, 22)
-			ui.Text(c, acc.Name).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			ui.Text(c, tl(acc.Name)).FontSize(13).TextColor(pal.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if current {
 				ui.Icon(c, iconCheck).Size(14, 14).TextColor(pal.accent)
 			}
@@ -292,12 +292,12 @@ func (a *app) accountChoice(c *ui.Context, acc dy.Account) {
 			a.switchAccount(acc.Session)
 		}
 		x := ui.ButtonBase(c.Key("acc:rm:"+acc.Session)).Size(26, 26).Center().Radius(999).
-			FocusRing(false).Label("移除账号 " + acc.Name).Cursor(ui.CursorPointer)
+			FocusRing(false).Label(tl("移除账号 " + acc.Name)).Cursor(ui.CursorPointer)
 		if x.Hovered() {
 			x.Background(pal.hover)
 		}
 		x.Children(func() { ui.Icon(c, iconClose).Size(12, 12).TextColor(pal.faint) }).
-			Tooltip(onOff(current, "退出并移除这个账号", "移除这个账号"))
+			Tooltip(tl(onOff(current, "退出并移除这个账号", "移除这个账号")))
 		if x.Clicked() {
 			a.closeAccountCard()
 			a.removeAccount(acc.Session)

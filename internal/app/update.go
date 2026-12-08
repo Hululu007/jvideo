@@ -262,12 +262,12 @@ func (a *app) updatePill(c *ui.Context) {
 	}
 
 	b := ui.ButtonBase(c.Key("update-pill")).Height(32).Padding(0, 11, 0, 9).Gap(6).Radius(16).
-		AlignItems(ui.Center).FocusRing(false).Label("有新版本 v" + u.found.Version)
+		AlignItems(ui.Center).FocusRing(false).Label(tl("有新版本 v" + u.found.Version))
 	bg := onOff(b.Hovered() || u.dialogOpen, pal.pillHoverBg, pal.pillBg)
 	bd := pal.accent.Alpha(onOff(b.Hovered() || u.dialogOpen, float32(0.75), float32(0.45)))
 	b.Background(bg).Border(1, bd).Children(func() {
 		ui.Box(c).Size(7, 7).Radius(4).Background(pal.accent)
-		ui.Text(c, text).FontSize(12).FontWeight(600).TextColor(pal.strong).SingleLine()
+		ui.Text(c, tl(text)).FontSize(12).FontWeight(600).TextColor(pal.strong).SingleLine()
 	})
 	if b.Clicked() {
 		u.dialogOpen = !u.dialogOpen
@@ -289,7 +289,7 @@ func (a *app) updateDialog(c *ui.Context) {
 	ui.DialogBase(c.Key("update-dialog"), &u.dialogOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(440).Padding(18, 20, 20, 20).Gap(12).Radius(14).Background(pal.popover).
-			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label("发现新版本")
+			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("发现新版本"))
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Size(9, 9).Radius(5).Background(pal.accent)
@@ -299,9 +299,9 @@ func (a *app) updateDialog(c *ui.Context) {
 			} else if u.busy {
 				title = "正在安装 v" + r.Version
 			}
-			ui.Text(c, title).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl(title)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
 			if cur := a.currentAppVersion(); cur != "" {
-				ui.Text(c, "当前 v"+cur).FontSize(11.5).TextColor(pal.faint)
+				ui.Text(c, tl("当前 v"+cur)).FontSize(11.5).TextColor(pal.faint)
 			}
 			if iconButton(c.Key("close-update"), iconClose, 16, pal.muted, "关闭更新窗口").Clicked() {
 				u.dialogOpen = false
@@ -311,7 +311,7 @@ func (a *app) updateDialog(c *ui.Context) {
 		items := parseReleaseNoteItems(r.Notes)
 		if len(items) > 0 {
 			ui.Column(c).Gap(8).Padding(12, 14).Radius(10).Background(pal.hover).Children(func() {
-				ui.Text(c, "更新内容").FontSize(12).FontWeight(600).TextColor(pal.muted)
+				ui.Text(c, tl("更新内容")).FontSize(12).FontWeight(600).TextColor(pal.muted)
 				ui.Scroll(c.Key("update-notes")).MaxHeight(220).Gap(8).Children(func() {
 					renderReleaseNoteItems(c, items)
 				})
@@ -321,7 +321,7 @@ func (a *app) updateDialog(c *ui.Context) {
 			if r.openOnly {
 				fallbackText = "包含最新功能改进与问题修复，点击下方按钮前往发布页下载最新版本。"
 			}
-			ui.Text(c, fallbackText).FontSize(13).TextColor(pal.muted)
+			ui.Text(c, tl(fallbackText)).FontSize(13).TextColor(pal.muted)
 		}
 
 		if u.busy {
@@ -333,9 +333,9 @@ func (a *app) updateDialog(c *ui.Context) {
 						status = "正在安装更新，完成后自动重启"
 						right = ""
 					}
-					ui.Text(c, status).FontSize(12).TextColor(pal.muted).Grow(1)
+					ui.Text(c, tl(status)).FontSize(12).TextColor(pal.muted).Grow(1)
 					if right != "" {
-						ui.Text(c, right).FontSize(12).FontWeight(600).TextColor(pal.strong)
+						ui.Text(c, tl(right)).FontSize(12).FontWeight(600).TextColor(pal.strong)
 					}
 				})
 				const trackW = float32(400)
@@ -347,14 +347,14 @@ func (a *app) updateDialog(c *ui.Context) {
 				})
 			})
 		} else if u.err != "" {
-			ui.Text(c, u.err).FontSize(12).TextColor(pal.accent).MaxLines(3)
+			ui.Text(c, tl(u.err)).FontSize(12).TextColor(pal.accent).MaxLines(3)
 		}
 
 		ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
 			if !u.busy {
-				later := ui.ButtonBase(c.Key("update-later")).Height(32).PaddingX(14).Radius(8).Center().FocusRing(false).Label("稍后再说")
+				later := ui.ButtonBase(c.Key("update-later")).Height(32).PaddingX(14).Radius(8).Center().FocusRing(false).Label(tl("稍后再说"))
 				later.Background(onOff(later.Hovered(), pal.hover, ui.Color{})).Children(func() {
-					ui.Text(c, "稍后再说").FontSize(13).TextColor(pal.muted)
+					ui.Text(c, tl("稍后再说")).FontSize(13).TextColor(pal.muted)
 				})
 				if later.Clicked() {
 					u.dialogOpen = false
@@ -374,9 +374,9 @@ func (a *app) updateDialog(c *ui.Context) {
 				btnText = "重试更新"
 			}
 			primary := ui.ButtonBase(c.Key("update-install")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).
-				Label(btnText).Disabled(u.busy)
+				Label(tl(btnText)).Disabled(u.busy)
 			primary.Background(onOff(u.busy, pal.hover, onOff(primary.Hovered(), pal.accent.Alpha(0.9), pal.accent))).Children(func() {
-				ui.Text(c, btnText).FontSize(13).FontWeight(600).TextColor(onOff(u.busy, pal.faint, white))
+				ui.Text(c, tl(btnText)).FontSize(13).FontWeight(600).TextColor(onOff(u.busy, pal.faint, white))
 			})
 			if primary.Clicked() {
 				a.installUpdate()
@@ -396,38 +396,38 @@ func (a *app) whatsNewDialog(c *ui.Context) {
 	ui.DialogBase(c.Key("whats-new-dialog"), &u.whatsNewOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(440).Padding(18, 20, 20, 20).Gap(12).Radius(14).Background(pal.popover).
-			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label("已更新至新版本")
+			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("已更新至新版本"))
 
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Box(c).Size(9, 9).Radius(5).Background(pal.accent)
-			ui.Text(c, "已更新至 v"+rel.Version).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("已更新至 v"+rel.Version)).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("close-whats-new"), iconClose, 16, pal.muted, "关闭更新说明").Clicked() {
 				u.whatsNewOpen = false
 			}
 		})
 
 		ui.Column(c).Gap(8).Padding(12, 14).Radius(10).Background(pal.hover).Children(func() {
-			ui.Text(c, "本次更新内容").FontSize(12).FontWeight(600).TextColor(pal.muted)
+			ui.Text(c, tl("本次更新内容")).FontSize(12).FontWeight(600).TextColor(pal.muted)
 			ui.Scroll(c.Key("whats-new-notes")).MaxHeight(240).Gap(8).Children(func() {
 				if rel.Intro != "" {
-					ui.Text(c, rel.Intro).FontSize(12.5).TextColor(pal.muted)
+					ui.Text(c, tl(rel.Intro)).FontSize(12.5).TextColor(pal.muted)
 				}
 				renderReleaseNoteItems(c, rel.Items)
 			})
 		})
 
 		ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Margin(4, 0, 0, 0).Children(func() {
-			all := ui.ButtonBase(c.Key("whats-new-history")).Height(32).PaddingX(14).Radius(8).Center().FocusRing(false).Label("查看历史更新")
+			all := ui.ButtonBase(c.Key("whats-new-history")).Height(32).PaddingX(14).Radius(8).Center().FocusRing(false).Label(tl("查看历史更新"))
 			all.Background(onOff(all.Hovered(), pal.hover, ui.Color{})).Children(func() {
-				ui.Text(c, "查看历史更新").FontSize(13).TextColor(pal.muted)
+				ui.Text(c, tl("查看历史更新")).FontSize(13).TextColor(pal.muted)
 			})
 			if all.Clicked() {
 				u.whatsNewOpen = false
 				a.openSettings(settingsGeneral)
 			}
-			ok := ui.ButtonBase(c.Key("whats-new-ok")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).Label("知道了")
+			ok := ui.ButtonBase(c.Key("whats-new-ok")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).Label(tl("知道了"))
 			ok.Background(onOff(ok.Hovered(), pal.accent.Alpha(0.9), pal.accent)).Children(func() {
-				ui.Text(c, "知道了").FontSize(13).FontWeight(600).TextColor(white)
+				ui.Text(c, tl("知道了")).FontSize(13).FontWeight(600).TextColor(white)
 			})
 			if ok.Clicked() {
 				u.whatsNewOpen = false

@@ -151,13 +151,13 @@ func (a *app) commentRichText(c *ui.Context, sh *sheet, cm dy.Comment, size floa
 			}
 			offset += utf8.RuneCountInString(label)
 			search := link.Kind == dy.CommentSearch
-			el := ui.Link(c.Key(fmt.Sprint(link.Start)), onOff(search, "", label), "").FontSize(size).DecorationColor(ui.Color{})
+			el := ui.Link(c.Key(fmt.Sprint(link.Start)), tl(onOff(search, "", label)), "").FontSize(size).DecorationColor(ui.Color{})
 			ink := hoverLinkInk(linkInk, el.Hovered())
 			el.TextColor(ink)
 			if search {
 				searchIcons[offset] = ink
 				offset++
-				el.Label(label).Children(func() {
+				el.Label(tl(label)).Children(func() {
 					ui.RichText(c, ui.Span{Text: label}, ui.Span{Text: "\uFFFC", ObjectWidth: size * 0.95, ObjectHeight: size * 0.85, ObjectDescent: size * 0.1})
 				})
 			}
@@ -224,33 +224,33 @@ func (a *app) commentGroupDialog(c *ui.Context) {
 	d := a.group.data
 	ui.DialogBase(c.Key("comment-group"), &a.group.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
-		panel.Width(380).Padding(18, 20).Gap(12).Radius(14).Background(pal.raised).Label("群聊邀请")
+		panel.Width(380).Padding(18, 20).Gap(12).Radius(14).Background(pal.raised).Label(tl("群聊邀请"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "群聊邀请").FontSize(16).FontWeight(700).Grow(1)
+			ui.Text(c, tl("群聊邀请")).FontSize(16).FontWeight(700).Grow(1)
 			if iconButton(c.Key("close"), iconClose, 16, pal.muted, "关闭群聊邀请").Clicked() {
 				a.group.open = false
 			}
 		})
 		switch {
 		case d.loading:
-			ui.Text(c, "正在加载群聊…").TextColor(pal.muted)
+			ui.Text(c, tl("正在加载群聊…")).TextColor(pal.muted)
 		case d.failed:
-			ui.Text(c, d.label).FontWeight(600)
-			ui.Text(c, "暂时读不到群聊详情，可以到抖音网页查看。").TextColor(pal.muted)
+			ui.Text(c, tl(d.label)).FontWeight(600)
+			ui.Text(c, tl("暂时读不到群聊详情，可以到抖音网页查看。")).TextColor(pal.muted)
 		default:
 			g := d.group
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				a.avatar(c, pal, g.Avatar, g.Name, 40)
 				ui.Column(c).Gap(4).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-					ui.Text(c, fmt.Sprintf("%s · %d 人", g.Name, g.Members)).FontWeight(700)
+					ui.Text(c, tl(fmt.Sprintf("%s · %d 人", g.Name, g.Members))).FontWeight(700)
 					if g.Owner.Name != "" {
 						label := "群主 · " + g.Owner.Name
 						if g.Owner.SecUID == "" {
-							ui.Text(c, label).FontSize(13).TextColor(pal.muted)
+							ui.Text(c, tl(label)).FontSize(13).TextColor(pal.muted)
 						} else {
-							link := ui.ButtonBase(c.Key("owner")).Role(ui.RoleLink).Label(label).Cursor(ui.CursorPointer).AlignSelf(ui.Start)
+							link := ui.ButtonBase(c.Key("owner")).Role(ui.RoleLink).Label(tl(label)).Cursor(ui.CursorPointer).AlignSelf(ui.Start)
 							link.Children(func() {
-								ui.Text(c, label).FontSize(13).TextColor(hoverLinkInk(commentLinkInk(), link.Hovered()))
+								ui.Text(c, tl(label)).FontSize(13).TextColor(hoverLinkInk(commentLinkInk(), link.Hovered()))
 							})
 							if link.Clicked() {
 								a.group.open = false
@@ -261,10 +261,10 @@ func (a *app) commentGroupDialog(c *ui.Context) {
 				})
 			})
 			if g.Desc != "" {
-				ui.Text(c, g.Desc).MaxLines(4).FontSize(13).TextColor(pal.muted)
+				ui.Text(c, tl(g.Desc)).MaxLines(4).FontSize(13).TextColor(pal.muted)
 			}
 		}
-		if ui.Button(c.Key("official"), "在抖音网页查看").AlignSelf(ui.End).Clicked() {
+		if ui.Button(c.Key("official"), tl("在抖音网页查看")).AlignSelf(ui.End).Clicked() {
 			c.OpenURL(d.pageURL)
 		}
 	})

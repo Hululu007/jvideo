@@ -199,7 +199,7 @@ func (a *app) hgDownloadAllPill(c *ui.Context, hp *hgPlayer) {
 		label = fmt.Sprintf("下载中 %d/%d · 取消", done, n)
 	}
 	b := ui.ButtonBase(c.Key("hg-drawer-download")).Height(26).PaddingX(10).Gap(4).Radius(13).
-		AlignItems(ui.Center).FocusRing(false).Label(label)
+		AlignItems(ui.Center).FocusRing(false).Label(tl(label))
 	if running {
 		b.Background(pal.accent.Alpha(0.14)).Border(1, pal.accent.Alpha(0.45))
 	} else {
@@ -207,7 +207,7 @@ func (a *app) hgDownloadAllPill(c *ui.Context, hp *hgPlayer) {
 	}
 	b.Children(func() {
 		ui.Icon(c, iconDownload).Size(12, 12).TextColor(onOff(running, pal.accent, pal.muted))
-		ui.Text(c, label).FontSize(12).FontWeight(600).TextColor(onOff(running, pal.accent, pal.text)).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(onOff(running, pal.accent, pal.text)).SingleLine()
 	})
 	if b.Clicked() {
 		if running {

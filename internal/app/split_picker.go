@@ -232,7 +232,7 @@ func (a *app) sidePicker(c *ui.Context, playing bool, w float32) {
 			field.Children(func() {
 				ui.Icon(c, iconSearch).Size(13, 13).TextColor(pal.faint)
 				in := ui.TextInputBase(c.Key("split-picker-search"), &p.query).Bind(&p.searchBox).Grow(1).Shrink(1).MinWidth(0).Margin(0, 8).
-					Placeholder("在 " + modeTitle(m) + " 里搜索").FontSize(13).Label("副栏搜索框")
+					Placeholder(tl("在 " + modeTitle(m) + " 里搜索")).FontSize(13).Label(tl("副栏搜索框"))
 				if in.Submitted() {
 					a.splitPickerSearch()
 				}
@@ -244,7 +244,7 @@ func (a *app) sidePicker(c *ui.Context, playing bool, w float32) {
 					a.splitPickerSearch()
 				}
 			})
-			if playing && ui.Button(c.Key("split-picker-back"), "返回播放").Clicked() {
+			if playing && ui.Button(c.Key("split-picker-back"), tl("返回播放")).Clicked() {
 				p.open = false
 			}
 		})
@@ -276,15 +276,15 @@ func (a *app) sidePickerResults(c *ui.Context, w float32) {
 func (a *app) sidePickerHome(c *ui.Context, m appMode, w float32) {
 	if _, mainPlaying := a.playback(a.mode); mainPlaying && sideable(a.mode) {
 		b := ui.ButtonBase(c.Key("split-pin-main")).Row().Margin(4, 10).Padding(10, 12).Gap(10).Radius(10).AlignItems(ui.Center).
-			FocusRing(false).Background(pal.raised).Border(1, pal.hairline).Label("把主栏的 " + modeTitle(a.mode) + " 放到副栏")
+			FocusRing(false).Background(pal.raised).Border(1, pal.hairline).Label(tl("把主栏的 " + modeTitle(a.mode) + " 放到副栏"))
 		if b.Hovered() {
 			b.Background(pal.hover)
 		}
 		b.Children(func() {
 			ui.Image(c, modeLogo(a.mode)).Size(20, 20)
-			ui.Text(c, "把主栏的 "+modeTitle(a.mode)+" 放到副栏").FontSize(13).FontWeight(600).TextColor(pal.text).Grow(1).Shrink(1).MinWidth(0).SingleLine()
+			ui.Text(c, tl("把主栏的 "+modeTitle(a.mode)+" 放到副栏")).FontSize(13).FontWeight(600).TextColor(pal.text).Grow(1).Shrink(1).MinWidth(0).SingleLine()
 			if k := a.splitKeyName(); k != "" {
-				ui.Text(c, "分屏快捷键："+k).FontSize(11.5).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl("分屏快捷键："+k)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 			}
 		})
 		if b.Clicked() {
@@ -314,7 +314,7 @@ func (a *app) sidePickerHome(c *ui.Context, m appMode, w float32) {
 func (a *app) sideModeSwitcher(c *ui.Context) {
 	side := a.split.side
 	b := ui.ButtonBase(c.Key("split-side-mode")).Row().Height(30).Padding(0, 7, 0, 5).Gap(6).Radius(8).Margin(0, 4, 0, 0).
-		AlignItems(ui.Center).FocusRing(false).Label("副栏模式")
+		AlignItems(ui.Center).FocusRing(false).Label(tl("副栏模式"))
 	openNow := a.split.menu == sideMenuMode
 	switch {
 	case openNow:
@@ -326,7 +326,7 @@ func (a *app) sideModeSwitcher(c *ui.Context) {
 		if side != modeNone {
 			ui.Image(c, modeLogo(side)).Size(20, 20)
 		}
-		ui.Text(c, onOff(side == modeNone, "选择模式", modeTitle(side))).FontSize(13).FontWeight(700).TextColor(pal.strong).SingleLine()
+		ui.Text(c, tl(onOff(side == modeNone, "选择模式", modeTitle(side)))).FontSize(13).FontWeight(700).TextColor(pal.strong).SingleLine()
 		ui.Icon(c, iconChevronDown).Size(12, 12).TextColor(onOff(openNow || b.Hovered(), pal.text, pal.muted))
 	})
 	if b.Clicked() {
@@ -370,16 +370,16 @@ func (a *app) sideModeItem(c *ui.Context, m appMode) {
 	}
 	idle := inMain && !mainPlaying
 	b := ui.ButtonBase(c.Key("split-side:"+m.String())).Role(ui.RoleMenuItemRadio).Checked(beside).Disabled(idle).
-		Row().Padding(7, 9).Gap(10).Radius(9).AlignItems(ui.Center).FocusRing(false).Label("副栏看 " + modeTitle(m))
+		Row().Padding(7, 9).Gap(10).Radius(9).AlignItems(ui.Center).FocusRing(false).Label(tl("副栏看 " + modeTitle(m)))
 	if !idle && (b.Hovered() || b.FocusVisible()) {
 		b.Background(pal.popoverHover)
 	}
 	b.Children(func() {
 		ui.Image(c, modeLogo(m)).Size(26, 26).Opacity(onOff(idle, float32(0.45), 1))
 		ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-			ui.Text(c, modeTitle(m)).FontSize(13).FontWeight(onOff(beside, 700, 600)).
+			ui.Text(c, tl(modeTitle(m))).FontSize(13).FontWeight(onOff(beside, 700, 600)).
 				TextColor(onOff(idle, pal.faint, onOff(beside, pal.strong, pal.text))).SingleLine()
-			ui.Text(c, sub).FontSize(11.5).TextColor(onOff(idle, pal.faint, pal.muted)).SingleLine()
+			ui.Text(c, tl(sub)).FontSize(11.5).TextColor(onOff(idle, pal.faint, pal.muted)).SingleLine()
 		})
 		ui.Box(c).Size(14, 14).Center().Children(func() {
 			if beside {
@@ -400,9 +400,9 @@ func (a *app) sideModeItem(c *ui.Context, m appMode) {
 
 func sidePickerHead(c *ui.Context, title, note string) {
 	ui.Row(c.Key("split-picker-sec:"+title)).Padding(12, 14, 4, 14).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, title).FontSize(13).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
+		ui.Text(c, tl(title)).FontSize(13).FontWeight(700).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
 		if note != "" {
-			ui.Text(c, note).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(1).MinWidth(0)
+			ui.Text(c, tl(note)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(1).MinWidth(0)
 		}
 	})
 }
@@ -477,7 +477,7 @@ func splitPickable(items []hub.Item) []hub.Item {
 func (a *app) sidePickerTile(c *ui.Context, section string, it hub.Item, w float32, portrait bool) {
 	title := hubItemTitle(it)
 	h := w * onOff(portrait, splitPosterTall, splitWideTall)
-	b := ui.ButtonBase(c.Key("split-pick:" + section + ":" + it.Key())).Column().Width(w).Shrink(0).Gap(6).AlignItems(ui.Stretch).FocusRing(false).Label(title)
+	b := ui.ButtonBase(c.Key("split-pick:" + section + ":" + it.Key())).Column().Width(w).Shrink(0).Gap(6).AlignItems(ui.Stretch).FocusRing(false).Label(tl(title))
 	hot := b.Hovered() || b.FocusVisible()
 	b.Children(func() {
 		ui.Box(c.Key("thumb")).Width(w).Height(h).Radius(8).Clip().Background(pal.well).Children(func() {
@@ -501,14 +501,14 @@ func (a *app) sidePickerTile(c *ui.Context, section string, it hub.Item, w float
 				} else {
 					pill.Bottom(5).Right(5)
 				}
-				pill.Children(func() { ui.Text(c, badge).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine() })
+				pill.Children(func() { ui.Text(c, tl(badge)).FontSize(10.5).FontWeight(600).TextColor(white).SingleLine() })
 			}
 			if it.Progress > 0 && it.Duration > 0 {
 				frac := min(1, float32(it.Progress)/float32(it.Duration))
 				ui.Box(c).Absolute().Left(0).Bottom(0).Height(3).Width(w * frac).Background(hubSourceColor(it.Source))
 			}
 		})
-		ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(onOff(hot, pal.strong, pal.text)).TextAlign(ui.Start).MaxLines(2)
+		ui.Text(c, tl(title)).FontSize(12.5).FontWeight(600).TextColor(onOff(hot, pal.strong, pal.text)).TextAlign(ui.Start).MaxLines(2)
 		var sub []string
 		if s := strings.TrimSpace(it.Author); s != "" && s != strings.TrimSpace(title) {
 			sub = append(sub, s)
@@ -520,7 +520,7 @@ func (a *app) sidePickerTile(c *ui.Context, section string, it hub.Item, w float
 			sub = append(sub, hubProgressText(it))
 		}
 		if s := strings.Join(splitNonEmpty(sub...), " · "); s != "" {
-			ui.Text(c, s).FontSize(11).TextColor(pal.muted).TextAlign(ui.Start).SingleLine()
+			ui.Text(c, tl(s)).FontSize(11).TextColor(pal.muted).TextAlign(ui.Start).SingleLine()
 		}
 	})
 	if b.Clicked() {
@@ -535,7 +535,7 @@ func (a *app) sidePickerCard(c *ui.Context, section string, it hub.Item) {
 	const thumbW, thumbH = float32(104), float32(104 * 9 / 16)
 	title := hubItemTitle(it)
 	b := ui.ButtonBase(c.Key("split-pick:"+section+":"+it.Key())).Row().Margin(0, 6).Padding(6, 8).Gap(10).Radius(10).
-		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(title)
+		AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(title))
 	if b.Hovered() {
 		b.Background(pal.hover)
 	}
@@ -550,13 +550,13 @@ func (a *app) sidePickerCard(c *ui.Context, section string, it hub.Item) {
 			}
 		})
 		ui.Column(c).Grow(1).Shrink(1).MinWidth(0).Gap(4).Children(func() {
-			ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(pal.text).MaxLines(2)
+			ui.Text(c, tl(title)).FontSize(13).FontWeight(600).TextColor(pal.text).MaxLines(2)
 			meta := hubProgressText(it)
 			if meta == "" && it.Duration > 0 {
 				meta = clock(it.Duration)
 			}
 			if sub := strings.Join(splitNonEmpty(hubItemSub(it), meta), " · "); sub != "" {
-				ui.Text(c, sub).FontSize(11.5).TextColor(pal.muted).SingleLine()
+				ui.Text(c, tl(sub)).FontSize(11.5).TextColor(pal.muted).SingleLine()
 			}
 		})
 	})

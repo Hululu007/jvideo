@@ -190,11 +190,11 @@ func (a *app) biliPGCFollowsBody(c *ui.Context, b *biliApp, inset float32) {
 		}{{bili.PGCFollowAnime, "追番"}, {bili.PGCFollowShows, "追剧"}} {
 			on := b.pgcFollowList == k.list
 			btn := ui.ButtonBase(c.Key(fmt.Sprintf("bpgcf:%d", k.list))).Height(28).PaddingX(14).Radius(14).Center().
-				FocusRing(false).AccessSelected(on).Label(k.name)
+				FocusRing(false).AccessSelected(on).Label(tl(k.name))
 			btn.Background(onOff(on, pal.accent.Alpha(0.14), onOff(btn.Hovered(), pal.pillHoverBg, pal.pillBg))).
 				Border(1, onOff(on, pal.accent.Alpha(0.5), pal.pillBorder))
 			btn.Children(func() {
-				ui.Text(c, k.name).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(onOff(on, pal.accent, pal.text)).SingleLine()
+				ui.Text(c, tl(k.name)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).TextColor(onOff(on, pal.accent, pal.text)).SingleLine()
 			})
 			if btn.Clicked() && !on {
 				a.biliSelectPGCFollowList(k.list)
@@ -586,7 +586,7 @@ func (a *app) biliResumeHintOverlay(c *ui.Context, bp *biliPlayer, controls bool
 	c.After(h.until.Sub(now))
 	ui.Row(c.Key("bili-pgc-resume")).Absolute().Left(16).Bottom(onOff(controls, rotationVODBottom+rotationButtonSize+10, 24)).
 		Height(32).PaddingStart(12).Gap(4).Radius(8).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.7)).Children(func() {
-		ui.Text(c, text).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
+		ui.Text(c, tl(text)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
 		if biliStagePill(c, "bili-pgc-from-start", "从头播放", true) {
 			a.biliResumeFromStart(bp)
 		}
@@ -735,7 +735,7 @@ func (a *app) biliPGCView(c *ui.Context, b *biliApp) {
 			if a.biliUnderlineTab(c, "bpgc:mine", "我的追番", b.pgcType == biliPGCMine) {
 				a.biliSelectPGCType(biliPGCMine)
 			}
-			ui.Text(c, "番剧影视索引").FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl("番剧影视索引")).FontSize(12).TextColor(pal.faint).SingleLine()
 		})
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 	})
@@ -795,7 +795,7 @@ func (a *app) biliPGCGrid(c *ui.Context, b *biliApp, key string, l *biliPGCList,
 					txt = "没有更多了"
 				}
 				if txt != "" {
-					ui.Text(c, txt).FontSize(12.5).TextColor(pal.faint)
+					ui.Text(c, tl(txt)).FontSize(12.5).TextColor(pal.faint)
 				}
 			})
 			return
@@ -815,7 +815,7 @@ func (a *app) biliPGCGrid(c *ui.Context, b *biliApp, key string, l *biliPGCList,
 }
 
 func (a *app) biliPGCCard(c *ui.Context, b *biliApp, s bili.PGCSeason) ui.Element {
-	card := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(7).FocusRing(false).Label(s.Title)
+	card := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(7).FocusRing(false).Label(tl(s.Title))
 	card.Children(func() {
 		poster := ui.Box(c).AspectRatio(3.0 / 4.0).Radius(6).Clip().Background(pal.well).
 			Border(1, onOff(card.Hovered(), pal.cardHoverBd, pal.cardBorder))
@@ -825,27 +825,27 @@ func (a *app) biliPGCCard(c *ui.Context, b *biliApp, s bili.PGCSeason) ui.Elemen
 			}
 			if s.Badge != "" {
 				ui.Box(c).Absolute().Top(6).Right(6).Padding(2, 6).Radius(4).Background(pal.accent).Children(func() {
-					ui.Text(c, s.Badge).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
+					ui.Text(c, tl(s.Badge)).FontSize(10).FontWeight(700).TextColor(white).SingleLine()
 				})
 			}
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(20, 8, 6, 8).Gap(6).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.78), 180).Children(func() {
 				if s.IndexShow != "" {
-					ui.Text(c, s.IndexShow).FontSize(11).FontWeight(500).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					ui.Text(c, tl(s.IndexShow)).FontSize(11).FontWeight(500).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				} else {
 					ui.Spacer(c)
 				}
 				if s.Score != "" {
-					ui.Text(c, s.Score).FontSize(12).FontWeight(800).TextColor(ui.Hex("#ffb020")).SingleLine()
+					ui.Text(c, tl(s.Score)).FontSize(12).FontWeight(800).TextColor(ui.Hex("#ffb020")).SingleLine()
 				}
 			})
 		})
-		ui.Text(c, s.Title).FontSize(14).FontWeight(500).
+		ui.Text(c, tl(s.Title)).FontSize(14).FontWeight(500).
 			TextColor(onOff(card.Hovered(), pal.accent, pal.strong)).MaxLines(2)
 		if s.Progress != "" { // 我的追番: where it was left, which a click picks up at
-			ui.Text(c, s.Progress).FontSize(12).TextColor(pal.accent.Alpha(0.85)).SingleLine()
+			ui.Text(c, tl(s.Progress)).FontSize(12).TextColor(pal.accent.Alpha(0.85)).SingleLine()
 		} else if sub := biliFirstNonEmpty(s.SeasonType, s.Areas); sub != "" {
-			ui.Text(c, sub).FontSize(12).TextColor(pal.faint).SingleLine()
+			ui.Text(c, tl(sub)).FontSize(12).TextColor(pal.faint).SingleLine()
 		}
 	})
 	if card.Clicked() {

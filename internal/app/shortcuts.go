@@ -937,7 +937,7 @@ func (a *app) boostBadge(c *ui.Context) {
 	}
 	ui.Row(c.Key("boost")).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
 		ui.Row(c).Height(30).PaddingX(14).Radius(15).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
-			ui.Text(c, fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate))).FontSize(13).FontWeight(600).TextColor(white)
+			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate)))).FontSize(13).FontWeight(600).TextColor(white)
 		})
 	})
 }
@@ -1049,11 +1049,11 @@ func (a *app) stageIndicator(c *ui.Context) {
 			Background(ui.RGBA(0, 0, 0, 0.65)).Border(1, white.Alpha(0.2)). // over a white picture, 4.8:1 for the label
 			Opacity(1-p).Scale(0.97+0.06*p, 0.97+0.06*p).TransformOrigin(0, 0.5).Children(func() {
 			if in.value == "" {
-				ui.Text(c, in.label).FontSize(13).FontWeight(600).TextColor(white)
+				ui.Text(c, tl(in.label)).FontSize(13).FontWeight(600).TextColor(white)
 				return
 			}
-			ui.Text(c, in.label).FontSize(12).TextColor(white.Alpha(0.75))
-			ui.Text(c, in.value).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(white)
+			ui.Text(c, tl(in.label)).FontSize(12).TextColor(white.Alpha(0.75))
+			ui.Text(c, tl(in.value)).FontSize(16).FontWeight(600).FontFeatures("tnum").TextColor(white)
 		})
 	})
 }
@@ -1063,7 +1063,7 @@ func (a *app) stageIndicator(c *ui.Context) {
 func (a *app) indicatorElsewhere(c *ui.Context) {
 	in := &a.indicator
 	if in.fresh && !in.drawn {
-		c.AddToast(ui.Toast{ID: "indicator", Title: strings.TrimSpace(in.label + " " + in.value)})
+		c.AddToast(ui.Toast{ID: "indicator", Title: tl(strings.TrimSpace(in.label + " " + in.value))})
 		*in = indicator{}
 	}
 	in.fresh, in.drawn = false, false

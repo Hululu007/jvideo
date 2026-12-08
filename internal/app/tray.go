@@ -147,46 +147,46 @@ func (a *app) closePromptDialog(c *ui.Context) {
 	ui.DialogBase(c.Key("close-prompt"), &a.closePromptOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.45))
 		panel.Width(panelW).Padding(20, 22, 20, 22).Gap(14).Radius(14).Background(pal.popover).
-			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label("关闭主窗口")
+			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("关闭主窗口"))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
 		ui.Themed(c, &dlgTheme).Background(ui.Transparent).Gap(14).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "关闭主窗口").FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
+				ui.Text(c, tl("关闭主窗口")).FontSize(16).FontWeight(700).TextColor(pal.strong).Grow(1)
 				if iconButton(c.Key("close-prompt-x"), iconClose, 16, pal.muted, "取消关闭").Clicked() {
 					a.closePromptOpen = false
 				}
 			})
 			ui.Column(c).Gap(6).Padding(12, 14).Radius(10).Background(pal.hover).Children(func() {
-				ui.Text(c, "是否将 Jvideo 保留在后台托盘运行？").FontSize(13.5).FontWeight(600).TextColor(pal.text)
-				ui.Text(c, "保留到后台时将自动暂停并释放视频播放器、网页内核与图片缓存，仅维持极低内存与零渲染占用；点击托盘图标可随时恢复。").
+				ui.Text(c, tl("是否将 Jvideo 保留在后台托盘运行？")).FontSize(13.5).FontWeight(600).TextColor(pal.text)
+				ui.Text(c, tl("保留到后台时将自动暂停并释放视频播放器、网页内核与图片缓存，仅维持极低内存与零渲染占用；点击托盘图标可随时恢复。")).
 					FontSize(12).TextColor(pal.muted)
 			})
-			ui.Checkbox(c.Key("close-prompt-remember"), &a.closePromptRemember, "记住我的选择（可在「设置 → 外观与窗口」中修改）").
-				Label("记住关闭主窗口的选择")
+			ui.Checkbox(c.Key("close-prompt-remember"), &a.closePromptRemember, tl("记住我的选择（可在「设置 → 外观与窗口」中修改）")).
+				Label(tl("记住关闭主窗口的选择"))
 			ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Margin(2, 0, 0, 0).Children(func() {
 				cancelBtn := ui.ButtonBase(c.Key("close-prompt-cancel")).Height(32).PaddingX(14).Radius(8).
-					Center().FocusRing(false).Label("取消")
+					Center().FocusRing(false).Label(tl("取消"))
 				cancelBtn.Background(onOff(cancelBtn.Hovered(), pal.press, pal.hover)).Children(func() {
-					ui.Text(c, "取消").FontSize(13).TextColor(pal.text).SingleLine()
+					ui.Text(c, tl("取消")).FontSize(13).TextColor(pal.text).SingleLine()
 				})
 				if cancelBtn.Clicked() {
 					a.closePromptOpen = false
 				}
 
 				quitBtn := ui.ButtonBase(c.Key("close-prompt-quit")).Height(32).PaddingX(14).Radius(8).
-					Center().FocusRing(false).Label("直接退出")
+					Center().FocusRing(false).Label(tl("直接退出"))
 				quitBtn.Background(onOff(quitBtn.Hovered(), pal.press, pal.hover)).Border(1, pal.hairline).Children(func() {
-					ui.Text(c, "直接退出").FontSize(13).TextColor(pal.text).SingleLine()
+					ui.Text(c, tl("直接退出")).FontSize(13).TextColor(pal.text).SingleLine()
 				})
 				if quitBtn.Clicked() {
 					a.confirmClosePrompt(closeActionQuit)
 				}
 
 				trayBtn := ui.ButtonBase(c.Key("close-prompt-tray")).Height(32).PaddingX(16).Radius(8).
-					Center().FocusRing(false).Label("保留到后台")
+					Center().FocusRing(false).Label(tl("保留到后台"))
 				trayBtn.Background(onOff(trayBtn.Hovered(), pal.accent.Alpha(0.9), pal.accent)).Children(func() {
-					ui.Text(c, "保留到后台").FontSize(13).FontWeight(600).TextColor(white).SingleLine()
+					ui.Text(c, tl("保留到后台")).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
 				})
 				if trayBtn.Clicked() {
 					a.confirmClosePrompt(closeActionTray)
@@ -573,7 +573,7 @@ func (a *app) ensureTray() error {
 	if a.tray != nil {
 		return nil
 	}
-	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: "Jvideo（后台运行）"})
+	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: tl("Jvideo（后台运行）")})
 	if err != nil {
 		return err
 	}
@@ -581,9 +581,9 @@ func (a *app) ensureTray() error {
 	tray.OnClick(a.showFromTray)
 	tray.OnRightClick(func() {
 		tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Label: "打开 Jvideo", Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
+			{Label: tl("打开 Jvideo"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
 			mygo.Separator(),
-			{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
+			{Label: tl("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
 		}))
 		defer tray.SetMenu(nil)
 		tray.PopUpMenu()

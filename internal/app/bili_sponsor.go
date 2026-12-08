@@ -378,7 +378,7 @@ func (a *app) biliSponsorOverlay(c *ui.Context, bp *biliPlayer, at time.Duration
 	col.Children(func() {
 		if undo {
 			ui.Row(c).Height(32).PaddingStart(12).Gap(4).Radius(8).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.7)).Children(func() {
-				ui.Text(c, fmt.Sprintf("已跳过「%s」", sp.undo.name)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
+				ui.Text(c, tl(fmt.Sprintf("已跳过「%s」", sp.undo.name))).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine()
 				if pill("bili-sponsor-undo", "撤销", true) {
 					a.biliSponsorUndo(bp)
 				}
@@ -406,10 +406,10 @@ func (a *app) biliSponsorOverlay(c *ui.Context, bp *biliPlayer, at time.Duration
 // biliStagePill is a button the stage's prompts offer over the picture, dark
 // in either theme; accent rings it in pink.
 func biliStagePill(c *ui.Context, key, label string, accent bool) bool {
-	b := ui.ButtonBase(c.Key(key)).Row().Height(32).PaddingX(12).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(label)
+	b := ui.ButtonBase(c.Key(key)).Row().Height(32).PaddingX(12).Gap(6).Radius(8).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
 	b.Background(onOff(b.Hovered(), ui.RGBA(0, 0, 0, 0.86), ui.RGBA(0, 0, 0, 0.7))).Border(1, onOff(accent, pal.accent.Alpha(0.7), ui.RGBA(255, 255, 255, 0.16)))
 	b.Children(func() {
-		ui.Text(c, label).FontSize(12.5).FontWeight(600).TextColor(onOff(accent && b.Hovered(), pal.accent, white)).SingleLine()
+		ui.Text(c, tl(label)).FontSize(12.5).FontWeight(600).TextColor(onOff(accent && b.Hovered(), pal.accent, white)).SingleLine()
 	})
 	return b.Clicked()
 }
@@ -481,9 +481,9 @@ func (a *app) biliSponsorBadges(c *ui.Context, bp *biliPlayer) {
 			continue
 		}
 		ui.Row(c.Key("bili-sponsor-full:" + sg.UUID)).Height(22).PaddingX(8).Gap(5).Radius(6).AlignItems(ui.Center).Shrink(0).
-			Background(cat.color.Alpha(0.14)).Tooltip("空降助手：整个视频都是这一类").Children(func() {
+			Background(cat.color.Alpha(0.14)).Tooltip(tl("空降助手：整个视频都是这一类")).Children(func() {
 			ui.Box(c).Size(6, 6).Radius(3).Background(cat.color)
-			ui.Text(c, fmt.Sprintf("整片 · %s", cat.name)).FontSize(11.5).FontWeight(600).TextColor(pal.text).SingleLine()
+			ui.Text(c, tl(fmt.Sprintf("整片 · %s", cat.name))).FontSize(11.5).FontWeight(600).TextColor(pal.text).SingleLine()
 		})
 	}
 }
@@ -493,7 +493,7 @@ func (a *app) biliSponsorBadges(c *ui.Context, bp *biliPlayer) {
 func (a *app) biliSponsorMenu(c *ui.Context, bp *biliPlayer) {
 	sp := &bp.sponsor
 	btn := chip(c.Key("bili-sponsor"), "空降", a.sponsor.ready())
-	btn.Label("空降助手")
+	btn.Label(tl("空降助手"))
 	if btn.Clicked() {
 		sp.menuOpen = !sp.menuOpen
 		if sp.menuOpen {
@@ -532,7 +532,7 @@ func (a *app) biliSponsorMenu(c *ui.Context, bp *biliPlayer) {
 				status = "这一 P 没有空降标注"
 			}
 			if status != "" {
-				ui.Text(c, status).FontSize(12).TextColor(vid.faint).Padding(6, 12)
+				ui.Text(c, tl(status)).FontSize(12).TextColor(vid.faint).Padding(6, 12)
 			}
 		}
 		if choice(c, "空降设置…", false).Clicked() {
@@ -556,15 +556,15 @@ func (a *app) sponsorRows(c *ui.Context, row func(string, string, func())) {
 		s.reveal = false
 	}
 	row("开启空降助手", "按社区标注跳过广告、片头片尾，需先填写服务器", func() {
-		ui.Switch(c.Key("sponsorOn"), &s.on).Label("空降助手开关")
+		ui.Switch(c.Key("sponsorOn"), &s.on).Label(tl("空降助手开关"))
 	})
 	row("服务器地址", "兼容 SponsorBlock 协议，不内置任何地址", func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Row(c.Key("sponsorServer-wrap")).Width(210).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 				Background(pal.searchTint).Border(1, onOff(c.Focused(s.serverBox), pal.focusBorder, pal.searchBorder)).Children(func() {
-				ui.TextInputBase(c.Key("sponsorServer"), &s.server).Bind(&s.serverBox).Grow(1).Placeholder("https://...").FontSize(12.5).Label("空降助手服务器地址")
+				ui.TextInputBase(c.Key("sponsorServer"), &s.server).Bind(&s.serverBox).Grow(1).Placeholder("https://...").FontSize(12.5).Label(tl("空降助手服务器地址"))
 			})
-			b := ui.Button(c.Key("sponsorTest"), onOff(s.testing, "连接中…", "测试连接"))
+			b := ui.Button(c.Key("sponsorTest"), tl(onOff(s.testing, "连接中…", "测试连接")))
 			if s.testing || strings.TrimSpace(s.server) == "" {
 				b.Disabled(true)
 			} else if b.Clicked() {
@@ -581,7 +581,7 @@ func (a *app) sponsorRows(c *ui.Context, row func(string, string, func())) {
 				}
 			}
 			cur := sponsorPolicyNames[s.policyOf(cat.key)]
-			if ui.Select(c.Key("sponsor-"+cat.key), &cur, labels).Width(104).Label(cat.name + "处理方式").Changed() {
+			if trSelect(c.Key("sponsor-"+cat.key), &cur, labels).Width(104).Label(tl(cat.name + "处理方式")).Changed() {
 				for p, name := range sponsorPolicyNames {
 					if name == cur {
 						s.setPolicy(cat.key, p)
@@ -591,7 +591,7 @@ func (a *app) sponsorRows(c *ui.Context, row func(string, string, func())) {
 		})
 	}
 	row("恢复默认", "各类片段的处理方式回到初始设置", func() {
-		if ui.Button(c.Key("sponsorReset"), "恢复默认").Disabled(len(s.policy) == 0).Clicked() {
+		if ui.Button(c.Key("sponsorReset"), tl("恢复默认")).Disabled(len(s.policy) == 0).Clicked() {
 			s.policy = nil
 		}
 	})

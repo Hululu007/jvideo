@@ -163,18 +163,18 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 	textField := func(key string, box *ui.Handle, val *string, placeholder, label string, secret bool, show *bool) {
 		ui.Row(c.Key(key+"-wrap")).Width(230).Height(32).PaddingX(10).Gap(6).Radius(8).AlignItems(ui.Center).
 			Background(pal.searchTint).Border(1, onOff(c.Focused(*box), pal.focusBorder, pal.searchBorder)).Children(func() {
-			in := ui.TextInputBase(c.Key(key), val).Bind(box).Grow(1).Placeholder(placeholder).FontSize(12.5).Label(label)
+			in := ui.TextInputBase(c.Key(key), val).Bind(box).Grow(1).Placeholder(tl(placeholder)).FontSize(12.5).Label(tl(label))
 			if secret && (show == nil || !*show) {
 				in.Password()
 			}
 			if secret && show != nil {
 				toggleLabel := onOff(*show, "隐藏", "显示")
-				b := ui.ButtonBase(c.Key(key + "-vis")).Height(22).PaddingX(6).Radius(5).Center().FocusRing(false).Label(label + toggleLabel)
+				b := ui.ButtonBase(c.Key(key + "-vis")).Height(22).PaddingX(6).Radius(5).Center().FocusRing(false).Label(tl(label + toggleLabel))
 				if b.Hovered() || b.FocusVisible() {
 					b.Background(pal.hover)
 				}
 				b.Children(func() {
-					ui.Text(c, toggleLabel).FontSize(11.5).TextColor(pal.muted).SingleLine()
+					ui.Text(c, tl(toggleLabel)).FontSize(11.5).TextColor(pal.muted).SingleLine()
 				})
 				if b.Clicked() {
 					*show = !*show
@@ -188,10 +188,10 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 			for _, p := range aisub.Presets {
 				active := strings.EqualFold(strings.TrimRight(strings.TrimSpace(a.aiSub.cfg.BaseURL), "/"), p.BaseURL)
 				b := ui.ButtonBase(c.Key("aisub-preset-"+p.Name)).Height(26).PaddingX(10).Radius(13).Center().FocusRing(false).
-					Label("填入 "+p.Name+" 模板").Border(1, onOff(active, pal.accent, pal.hairline))
+					Label(tl("填入 "+p.Name+" 模板")).Border(1, onOff(active, pal.accent, pal.hairline))
 				b.Background(onOff(active, pal.accent.Alpha(0.14), onOff(b.Hovered() || b.FocusVisible(), pal.press, pal.pillBg)))
 				b.Children(func() {
-					ui.Text(c, p.Name).FontSize(12).FontWeight(onOff(active, 600, 400)).TextColor(onOff(active, pal.accent, pal.text)).SingleLine()
+					ui.Text(c, tl(p.Name)).FontSize(12).FontWeight(onOff(active, 600, 400)).TextColor(onOff(active, pal.accent, pal.text)).SingleLine()
 				})
 				if b.Clicked() {
 					a.aiSub.cfg.BaseURL = p.BaseURL
@@ -220,7 +220,7 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 				cur = ch.label
 			}
 		}
-		if ui.Select(c.Key("aisub-lang"), &cur, labels).Width(140).Label("识别源语言").Changed() {
+		if trSelect(c.Key("aisub-lang"), &cur, labels).Width(140).Label(tl("识别源语言")).Changed() {
 			for _, ch := range aiSubLangChoices {
 				if ch.label == cur {
 					a.aiSub.cfg.Language = ch.value
@@ -230,7 +230,7 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 		}
 	})
 	row("连接测试", a.aiSubTestSummary(), func() {
-		b := ui.Button(c.Key("aisub-test"), onOff(a.aiSub.testBusy, "测试中…", "测试连接"))
+		b := ui.Button(c.Key("aisub-test"), tl(onOff(a.aiSub.testBusy, "测试中…", "测试连接")))
 		if a.aiSub.testBusy {
 			b.Disabled(true)
 		} else if b.Clicked() {
@@ -246,7 +246,7 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 				cur = ch.label
 			}
 		}
-		if ui.Select(c.Key("aisub-tr-mode"), &cur, labels).Width(140).Label("字幕翻译方式").Changed() {
+		if trSelect(c.Key("aisub-tr-mode"), &cur, labels).Width(140).Label(tl("字幕翻译方式")).Changed() {
 			for _, ch := range aiSubTranslateChoices {
 				if ch.label == cur {
 					a.aiSub.cfg.TranslateMode = ch.mode
@@ -266,7 +266,7 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 					cur = ch.label
 				}
 			}
-			if ui.Select(c.Key("aisub-target"), &cur, labels).Width(140).Label("翻译目标语言").Changed() {
+			if trSelect(c.Key("aisub-target"), &cur, labels).Width(140).Label(tl("翻译目标语言")).Changed() {
 				for _, ch := range aiSubTargetChoices {
 					if ch.label == cur {
 						a.aiSub.cfg.TargetLang = ch.value
@@ -276,11 +276,11 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 			}
 		})
 		row("双语显示", "译文下方同时显示识别原文", func() {
-			ui.Switch(c.Key("aisub-bilingual"), &a.aiSub.cfg.Bilingual).Label("AI 字幕双语显示开关")
+			ui.Switch(c.Key("aisub-bilingual"), &a.aiSub.cfg.Bilingual).Label(tl("AI 字幕双语显示开关"))
 		})
 	}
 	row("无字幕时自动开启", "视频没有自带字幕且上方接口已填好时自动启动（默认关闭，避免误消耗额度）", func() {
-		ui.Switch(c.Key("aisub-auto"), &a.aiSub.autoEnable).Label("无字幕时自动开启 AI 字幕")
+		ui.Switch(c.Key("aisub-auto"), &a.aiSub.autoEnable).Label(tl("无字幕时自动开启 AI 字幕"))
 	})
 	if a.aiSub.cfg.TranslateMode == aisub.TranslateLLM {
 		row("翻译接口地址", "将调用 /chat/completions 批量翻译字幕", func() {
@@ -421,9 +421,9 @@ func (a *app) drawAISubCue(c *ui.Context, keyPrefix string, cue aisub.Cue, bilin
 		size := a.subtitleFont(stageH)
 		ui.Column(c.Key(keyPrefix+"-ai-sub-pill")).MaxWidth(size*44).Padding(size*0.38, size*0.85).Gap(3).Radius(10).
 			AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-			ui.Text(c, primary).FontSize(size).FontWeight(600).TextColor(white).TextAlign(ui.Center).MaxLines(3).PassThrough()
+			ui.Text(c, tl(primary)).FontSize(size).FontWeight(600).TextColor(white).TextAlign(ui.Center).MaxLines(3).PassThrough()
 			if secondary != "" {
-				ui.Text(c, secondary).FontSize(size * 0.78).TextColor(ui.RGBA(255, 255, 255, 0.78)).TextAlign(ui.Center).MaxLines(2).PassThrough()
+				ui.Text(c, tl(secondary)).FontSize(size * 0.78).TextColor(ui.RGBA(255, 255, 255, 0.78)).TextAlign(ui.Center).MaxLines(2).PassThrough()
 			}
 		})
 	})
@@ -450,7 +450,7 @@ func (a *app) drawAISubStatus(c *ui.Context, keyPrefix string, st aisub.Status, 
 	ui.Row(c.Key(keyPrefix + "-ai-sub-status")).Absolute().Left(48).Right(48).Bottom(bottomInset).
 		Justify(ui.Center).AlignItems(ui.End).PassThrough().ZIndex(18).Children(func() {
 		ui.Box(c).Padding(5, 12).Radius(8).Background(bg).PassThrough().Children(func() {
-			ui.Text(c, msg).FontSize(12).FontWeight(500).TextColor(fg).MaxLines(2).TextAlign(ui.Center).PassThrough()
+			ui.Text(c, tl(msg)).FontSize(12).FontWeight(500).TextColor(fg).MaxLines(2).TextAlign(ui.Center).PassThrough()
 		})
 	})
 }

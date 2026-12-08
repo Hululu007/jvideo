@@ -473,7 +473,7 @@ func (a *app) pickLocalFolders() {
 		return
 	}
 	a.lv.picking = true
-	opts := mygo.OpenDialogOptions{Parent: a.win, Title: "选择本地视频文件夹", ButtonLabel: "添加", Directory: true, Multiple: true}
+	opts := mygo.OpenDialogOptions{Parent: a.win, Title: tl("选择本地视频文件夹"), ButtonLabel: "添加", Directory: true, Multiple: true}
 	go func() {
 		paths, _ := mygo.Dialog.Open(opts)
 		a.post(func() {
@@ -540,16 +540,16 @@ func (a *app) localHeader(c *ui.Context) {
 			}
 		})
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("local-manage"), "管理分类").Clicked() {
+			if ui.Button(c.Key("local-manage"), tl("管理分类")).Clicked() {
 				l.manageOpen = true
 			}
-			if len(p.list) > 0 && ui.Button(c.Key("local-play"), "开始刷播").Clicked() {
+			if len(p.list) > 0 && ui.Button(c.Key("local-play"), tl("开始刷播")).Clicked() {
 				a.play(p, 0)
 			}
-			if ui.Button(c.Key("local-add"), "添加文件夹").Disabled(l.picking).Clicked() {
+			if ui.Button(c.Key("local-add"), tl("添加文件夹")).Disabled(l.picking).Clicked() {
 				a.pickLocalFolders()
 			}
-			if len(l.store.Folders) > 0 && ui.Button(c.Key("local-folders"), "管理文件夹").Clicked() {
+			if len(l.store.Folders) > 0 && ui.Button(c.Key("local-folders"), tl("管理文件夹")).Clicked() {
 				a.openSettings(settingsChannels)
 			}
 		})
@@ -558,7 +558,7 @@ func (a *app) localHeader(c *ui.Context) {
 
 // localTab is a tab of localHeader, as 精选's.
 func localTab(c *ui.Context, key, label string, on bool) bool {
-	b := ui.ButtonBase(c.Key(key)).Column().Gap(5).AlignItems(ui.Center).FocusRing(false).Label(label)
+	b := ui.ButtonBase(c.Key(key)).Column().Gap(5).AlignItems(ui.Center).FocusRing(false).Label(tl(label))
 	b.Children(func() {
 		color := pal.muted
 		switch {
@@ -567,7 +567,7 @@ func localTab(c *ui.Context, key, label string, on bool) bool {
 		case b.Hovered():
 			color = pal.text
 		}
-		ui.Text(c, label).FontSize(15).FontWeight(onOff(on, 700, 500)).TextColor(color).SingleLine()
+		ui.Text(c, tl(label)).FontSize(15).FontWeight(onOff(on, 700, 500)).TextColor(color).SingleLine()
 		bar := ui.Box(c).Width(16).Height(3).Radius(2)
 		if on {
 			bar.Background(pal.accent)
@@ -597,8 +597,8 @@ func (a *app) localGrid(c *ui.Context, p *page) {
 		}
 		ui.Column(c.Key("local-empty")).Grow(1).Center().Gap(14).Padding(0, barGutter, 80, 0).Children(func() {
 			ui.Icon(c, iconFolder).Size(40, 40).TextColor(pal.faint)
-			ui.Text(c, text).FontSize(14).TextColor(pal.muted)
-			if len(l.store.Folders) == 0 && ui.Button(c.Key("local-empty-add"), "添加文件夹").Disabled(l.picking).Clicked() {
+			ui.Text(c, tl(text)).FontSize(14).TextColor(pal.muted)
+			if len(l.store.Folders) == 0 && ui.Button(c.Key("local-empty-add"), tl("添加文件夹")).Disabled(l.picking).Clicked() {
 				a.pickLocalFolders()
 			}
 		})
@@ -612,7 +612,7 @@ func (a *app) localGrid(c *ui.Context, p *page) {
 	ui.List(c.Key("local-grid"), &p.gridList, rows+1, func(row int) {
 		if row == rows {
 			ui.Row(c.Key("local-foot")).Padding(24, 0, 32, 0).Justify(ui.Center).Children(func() {
-				ui.Text(c, fmt.Sprintf("共 %d 个视频", len(p.list))).FontSize(12.5).TextColor(pal.faint)
+				ui.Text(c, tl(fmt.Sprintf("共 %d 个视频", len(p.list)))).FontSize(12.5).TextColor(pal.faint)
 			})
 			return
 		}
@@ -651,18 +651,18 @@ func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
 	path := localVideoPath(s.v)
 	dir := filepath.Base(filepath.Dir(path))
 	st := a.lv.store.Videos[path]
-	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(s.v.Desc)
+	b := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(8).FocusRing(false).Label(tl(s.v.Desc))
 	b.Children(func() {
 		tint := localTint(filepath.Dir(path))
 		ui.Box(c).AspectRatio(portraitCovers.ratio()).Radius(10).Clip().Gradient(tint[0], tint[1], 160).Children(func() {
 			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
 				ui.Icon(c, iconPlay).Size(30, 30).TextColor(white).Opacity(onOff[float32](b.Hovered(), 0.95, 0.6))
 			})
-			ui.Text(c, strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), "."))).Absolute().Top(8).Left(10).
+			ui.Text(c, tl(strings.ToUpper(strings.TrimPrefix(filepath.Ext(path), ".")))).Absolute().Top(8).Left(10).
 				FontSize(11).FontWeight(700).TextColor(ui.RGBA(255, 255, 255, 0.7))
 			ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(18, 10, 7, 10).Gap(6).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180).Children(func() {
-				ui.Text(c, fmt.Sprintf("播放 %d 次", st.Plays)).FontSize(12).FontWeight(500).TextColor(white).Grow(1)
+				ui.Text(c, tl(fmt.Sprintf("播放 %d 次", st.Plays))).FontSize(12).FontWeight(500).TextColor(white).Grow(1)
 				if st.Liked {
 					ui.Icon(c, iconHeartFill).Size(13, 13).TextColor(vid.accent)
 				}
@@ -671,11 +671,11 @@ func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
 				}
 			})
 		})
-		ui.Text(c, s.v.Desc).FontSize(14).TextColor(onOff(b.Hovered(), pal.strong, pal.text)).MaxLines(2)
+		ui.Text(c, tl(s.v.Desc)).FontSize(14).TextColor(onOff(b.Hovered(), pal.strong, pal.text)).MaxLines(2)
 		if len(st.Categories) > 0 {
 			dir += " · " + strings.Join(st.Categories, "、")
 		}
-		ui.Text(c, dir).FontSize(12).TextColor(pal.faint).SingleLine()
+		ui.Text(c, tl(dir)).FontSize(12).TextColor(pal.faint).SingleLine()
 	})
 	if b.Clicked() {
 		a.play(p, i)
@@ -700,19 +700,19 @@ func (a *app) localCaption(c *ui.Context, s *slot, alpha float32, active bool) b
 	col.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconFolder).Size(15, 15).TextColor(white)
-			ui.Text(c, filepath.Base(filepath.Dir(path))).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
-			ui.Text(c, fmt.Sprintf("· 播放 %d 次", st.Plays)).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
+			ui.Text(c, tl(filepath.Base(filepath.Dir(path)))).FontSize(16).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow).SingleLine().Shrink(1).MinWidth(0)
+			ui.Text(c, tl(fmt.Sprintf("· 播放 %d 次", st.Plays))).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.6))
 		})
 		if len(st.Categories) > 0 {
 			ui.Row(c).Gap(6).Children(func() {
 				for _, name := range st.Categories {
 					ui.Row(c.Key("cat:" + name)).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).Background(ui.RGBA(255, 255, 255, 0.16)).Children(func() {
-						ui.Text(c, name).FontSize(12).FontWeight(500).TextColor(white).SingleLine()
+						ui.Text(c, tl(name)).FontSize(12).FontWeight(500).TextColor(white).SingleLine()
 					})
 				}
 			})
 		}
-		ui.Text(c, s.v.Desc).FontSize(14).TextColor(ui.RGBA(255, 255, 255, 0.88)).MaxLines(2).TextShadow(0, 1, 2, shadow).Selectable()
+		ui.Text(c, tl(s.v.Desc)).FontSize(14).TextColor(ui.RGBA(255, 255, 255, 0.88)).MaxLines(2).TextShadow(0, 1, 2, shadow).Selectable()
 	})
 	return col.Hovered()
 }
@@ -769,22 +769,22 @@ func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
 		panel.AttachTo(anchor, ui.AnchorCenter, ui.AnchorRight).Margin(0, 34, 0, 0).
 			Width(260).Padding(12).Gap(6).Radius(12).Background(vid.popover).
 			Border(1, vid.hairline).Shadow(0, 8, 24, -4, ui.RGBA(0, 0, 0, 0.35)).
-			Role(ui.RoleDialog).Label("设置分类")
+			Role(ui.RoleDialog).Label(tl("设置分类"))
 		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			ui.Text(c, "放进分类").Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
+			ui.Text(c, tl("放进分类")).Grow(1).FontSize(14).FontWeight(600).TextColor(vid.text)
 			if menuItem(c, iconSettings, "管理").Clicked() {
 				l.catOpen, l.manageOpen = false, true
 			}
 		})
 		if len(l.store.Categories) == 0 {
-			ui.Text(c, "还没有分类，在下面新建一个").FontSize(12.5).TextColor(vid.muted)
+			ui.Text(c, tl("还没有分类，在下面新建一个")).FontSize(12.5).TextColor(vid.muted)
 		}
 		for i, name := range l.store.Categories {
 			checked := slices.Contains(in, name)
-			row := ui.CheckboxBase(c.Key("local-cat:"+name), &checked).Label(name).Height(34).PaddingX(8).Gap(8).Radius(7).AlignItems(ui.Center)
+			row := ui.CheckboxBase(c.Key("local-cat:"+name), &checked).Label(tl(name)).Height(34).PaddingX(8).Gap(8).Radius(7).AlignItems(ui.Center)
 			row.Background(onOff(row.Hovered() || row.FocusVisible(), vid.press, vid.raised)).Children(func() {
-				ui.Text(c, onOff(i < 9, fmt.Sprint(i+1), "")).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Width(12)
-				ui.Text(c, name).FontSize(13).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+				ui.Text(c, tl(onOff(i < 9, fmt.Sprint(i+1), ""))).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Width(12)
+				ui.Text(c, tl(name)).FontSize(13).TextColor(vid.text).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				ink := onOff(checked, vid.accent, vid.muted)
 				ui.Box(c).Size(17, 17).Radius(4).Center().Border(1, ink).Background(onOff(checked, ink, ui.Transparent)).Children(func() {
 					if checked {
@@ -798,7 +798,7 @@ func (a *app) localCategoryMenu(c *ui.Context, anchor ui.Element, s *slot) {
 		}
 		ui.Row(c).Height(32).PaddingX(8).Radius(7).AlignItems(ui.Center).Background(vid.raised).Children(func() {
 			in := ui.TextInputBase(c.Key("local-cat-new"), &l.catName).Bind(&l.catBox).Grow(1).FontSize(13).
-				Placeholder("新建分类，回车放进去").Label("新建分类")
+				Placeholder(tl("新建分类，回车放进去")).Label(tl("新建分类"))
 			if in.Submitted() {
 				if name := l.cleanCategory(l.catName, ""); name != "" && a.addLocalCategory(name) {
 					a.toggleLocalCategory(s, name)
@@ -822,15 +822,15 @@ func (a *app) localDialogs(c *ui.Context) {
 		title := onOff(runtime.GOOS == "darwin", "把这个视频移入废纸篓？", "把这个视频移入回收站？")
 		ui.DialogBase(c.Key("local-trash"), &open, func(back, panel ui.Element) {
 			back.Background(ui.RGBA(0, 0, 0, 0.5))
-			panel.Width(min(440, w-32)).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label(title)
-			ui.Text(c, title).FontSize(17).FontWeight(700).TextColor(pal.strong)
-			ui.Text(c, filepath.Base(localVideoPath(s.v))).FontSize(13.5).TextColor(pal.text).MaxLines(3)
-			ui.Text(c, onOff(runtime.GOOS == "darwin", "可以在废纸篓里恢复。再按一次删除快捷键也会移入。", "可以在回收站里恢复。再按一次删除快捷键也会移入。")).FontSize(12.5).TextColor(pal.muted)
+			panel.Width(min(440, w-32)).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label(tl(title))
+			ui.Text(c, tl(title)).FontSize(17).FontWeight(700).TextColor(pal.strong)
+			ui.Text(c, tl(filepath.Base(localVideoPath(s.v)))).FontSize(13.5).TextColor(pal.text).MaxLines(3)
+			ui.Text(c, tl(onOff(runtime.GOOS == "darwin", "可以在废纸篓里恢复。再按一次删除快捷键也会移入。", "可以在回收站里恢复。再按一次删除快捷键也会移入。"))).FontSize(12.5).TextColor(pal.muted)
 			ui.Row(c).Gap(8).Justify(ui.End).Margin(8, 0, 0, 0).Children(func() {
-				if ui.Button(c.Key("local-trash-cancel"), "取消").Clicked() {
+				if ui.Button(c.Key("local-trash-cancel"), tl("取消")).Clicked() {
 					l.confirm = nil
 				}
-				if ui.Button(c.Key("local-trash-ok"), onOff(runtime.GOOS == "darwin", "移入废纸篓", "移入回收站")).Clicked() {
+				if ui.Button(c.Key("local-trash-ok"), tl(onOff(runtime.GOOS == "darwin", "移入废纸篓", "移入回收站"))).Clicked() {
 					a.trashLocal(s)
 				}
 			})
@@ -857,31 +857,31 @@ func (a *app) localDialogs(c *ui.Context) {
 	}
 	ui.DialogBase(c.Key("local-manage"), &l.manageOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
-		panel.Width(min(480, w-32)).MaxHeight(h - 32).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label("管理分类")
+		panel.Width(min(480, w-32)).MaxHeight(h - 32).Radius(16).Padding(20).Gap(10).Background(pal.popover).Label(tl("管理分类"))
 		ui.Row(c).AlignItems(ui.Center).Children(func() {
-			ui.Text(c, "管理分类").FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
+			ui.Text(c, tl("管理分类")).FontSize(17).FontWeight(700).TextColor(pal.strong).Grow(1)
 			if iconButton(c.Key("local-manage-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				l.manageOpen = false
 			}
 		})
 		if len(l.store.Categories) == 0 {
-			ui.Text(c, "还没有分类").FontSize(13).TextColor(pal.muted)
+			ui.Text(c, tl("还没有分类")).FontSize(13).TextColor(pal.muted)
 		}
 		field := func(key string, text *string, placeholder string) ui.Element {
-			return ui.TextInput(c.Key(key), text).Grow(1).Height(32).Placeholder(placeholder).Label(placeholder)
+			return ui.TextInput(c.Key(key), text).Grow(1).Height(32).Placeholder(tl(placeholder)).Label(tl(placeholder))
 		}
 		var deleteCat string
 		ui.Scroll(c.Key("local-manage-list")).Shrink(1).MinHeight(0).Gap(8).Children(func() {
 			for i, name := range l.store.Categories {
 				ui.Row(c.Key(fmt.Sprint("cat", i))).Gap(8).AlignItems(ui.Center).Children(func() {
 					in := field("local-rename", &l.drafts[i], "分类名称")
-					ui.Text(c, fmt.Sprintf("%d 个视频", counts[name])).FontSize(12).TextColor(pal.faint).Width(64)
-					rename := ui.Button(c.Key("local-rename-ok"), "改名").Disabled(l.drafts[i] == name).Clicked()
+					ui.Text(c, tl(fmt.Sprintf("%d 个视频", counts[name]))).FontSize(12).TextColor(pal.faint).Width(64)
+					rename := ui.Button(c.Key("local-rename-ok"), tl("改名")).Disabled(l.drafts[i] == name).Clicked()
 					if (rename || in.Submitted()) && l.drafts[i] != name && !a.renameLocalCategory(name, l.drafts[i]) {
 						a.toast = "分类名不能为空，也不能和已有的重复"
 						l.drafts[i] = name
 					}
-					if ui.Button(c.Key("local-delete"), "删除").Label("删除分类「" + name + "」").Clicked() {
+					if ui.Button(c.Key("local-delete"), tl("删除")).Label(tl("删除分类「" + name + "」")).Clicked() {
 						deleteCat = name
 					}
 				})
@@ -893,7 +893,7 @@ func (a *app) localDialogs(c *ui.Context) {
 		}
 		ui.Row(c.Key("local-new")).Gap(8).AlignItems(ui.Center).Margin(6, 0, 0, 0).Children(func() {
 			in := field("local-new-name", &l.newName, "新分类名称")
-			if ui.Button(c.Key("local-new-ok"), "新建").Clicked() || in.Submitted() {
+			if ui.Button(c.Key("local-new-ok"), tl("新建")).Clicked() || in.Submitted() {
 				if a.addLocalCategory(l.newName) {
 					l.newName, l.drafts = "", nil
 				} else {
@@ -911,7 +911,7 @@ func (a *app) localSettings(c *ui.Context, group func(string, func()), row func(
 		var removeDir string
 		for _, dir := range l.store.Folders {
 			row(dir, "", func() {
-				if ui.Button(c.Key("local-remove:"+dir), "移除").Clicked() {
+				if ui.Button(c.Key("local-remove:"+dir), tl("移除")).Clicked() {
 					removeDir = dir
 				}
 			})
@@ -920,7 +920,7 @@ func (a *app) localSettings(c *ui.Context, group func(string, func()), row func(
 			a.removeLocalFolder(removeDir)
 		}
 		row("添加文件夹", "抖音左侧栏「本地」里刷这些文件夹（含子文件夹）的视频，优先放播放次数少的", func() {
-			if ui.Button(c.Key("local-settings-add"), "选择…").Disabled(l.picking).Clicked() {
+			if ui.Button(c.Key("local-settings-add"), tl("选择…")).Disabled(l.picking).Clicked() {
 				a.pickLocalFolders()
 			}
 		})

@@ -32,17 +32,17 @@ func (a *app) subtitleFont(h float32) float32 {
 // subtitleSizeRow picks 字幕大小 at the foot of a subtitle menu.
 func (a *app) subtitleSizeRow(c *ui.Context, key string) {
 	ui.Box(c).FillWidth().Height(1).Margin(3, 0, 3, 0).Background(ui.RGBA(255, 255, 255, 0.12))
-	ui.Row(c.Key(key)).Gap(3).Justify(ui.Center).Role(ui.RoleRadioGroup).Label("字幕大小").Children(func() {
+	ui.Row(c.Key(key)).Gap(3).Justify(ui.Center).Role(ui.RoleRadioGroup).Label(tl("字幕大小")).Children(func() {
 		cur := a.subtitleScale()
 		for _, s := range subSizes {
 			on := s.scale == cur
-			b := ui.ButtonBase(c.Key(key + ":" + s.label)).Role(ui.RoleRadio).Checked(on).Label("字幕大小：" + s.label).
+			b := ui.ButtonBase(c.Key(key + ":" + s.label)).Role(ui.RoleRadio).Checked(on).Label(tl("字幕大小：" + s.label)).
 				Height(26).PaddingX(8).Radius(6).Center().FocusRing(false)
 			if on || b.Hovered() || b.FocusVisible() {
 				b.Background(vid.press)
 			}
 			b.Children(func() {
-				ui.Text(c, s.label).FontSize(12).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, vid.accent, vid.text)).SingleLine()
+				ui.Text(c, tl(s.label)).FontSize(12).FontWeight(onOff(on, 700, 500)).TextColor(onOff(on, vid.accent, vid.text)).SingleLine()
 			})
 			if b.Clicked() {
 				a.subSize = s.scale
@@ -95,7 +95,7 @@ func (a *app) subtitleMenu(c *ui.Context, s *slot) {
 	}
 	label := onOff(a.aiSub.on, "AI 字幕", "字幕")
 	b := chip(c.Key("subtitle"), label, a.aiSub.on)
-	b.Label("字幕：" + label)
+	b.Label(tl("字幕：" + label))
 	if b.Clicked() {
 		a.subtitleOpen = !a.subtitleOpen
 		if a.subtitleOpen {

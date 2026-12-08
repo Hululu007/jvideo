@@ -237,7 +237,7 @@ func (a *app) edgeDock(c *ui.Context, px float32, over, offered bool) {
 		}
 		ui.Scroll(c.Key("mode-dock")).MaxHeight(h-16).Padding(6).Gap(4).Radius(14).
 			Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 28, -8, pal.cardShadow).
-			Transition(dockMotion).Label("切换模式").Children(func() {
+			Transition(dockMotion).Label(tl("切换模式")).Children(func() {
 			for _, m := range a.visibleModes() {
 				a.dockItem(c, m)
 			}
@@ -251,7 +251,7 @@ func (a *app) dockItem(c *ui.Context, m appMode) {
 	active := m == a.mode
 	name, about := modeAbout[m].short, modeAbout[m].sub
 	b := ui.ButtonBase(c.Key("dock:" + m.String())).Column().Width(60).PaddingY(7).Gap(4).Radius(10).
-		AlignItems(ui.Center).Label("切换到 " + modeTitle(m)).Tooltip(modeTitle(m) + " · " + about).Drag(modeDrag{mode: m})
+		AlignItems(ui.Center).Label(tl("切换到 " + modeTitle(m))).Tooltip(tl(modeTitle(m) + " · " + about)).Drag(modeDrag{mode: m})
 	switch {
 	case b.Hovered():
 		b.Background(pal.hover)
@@ -260,7 +260,7 @@ func (a *app) dockItem(c *ui.Context, m appMode) {
 	}
 	b.Children(func() {
 		ui.Image(c, modeLogo(m)).Size(26, 26)
-		ui.Text(c, name).FontSize(11).FontWeight(onOff(active, 600, 400)).TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
+		ui.Text(c, tl(name)).FontSize(11).FontWeight(onOff(active, 600, 400)).TextColor(onOff(active, pal.strong, pal.text)).SingleLine()
 	})
 	if b.Clicked() {
 		a.edge = modeDock{}
@@ -278,7 +278,7 @@ func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(s
 		lastShown := len(a.modes.shown()) == 1
 		moveBtn := func(key string, icon *ui.SVG, label string, disabled bool) bool {
 			b := ui.ButtonBase(c.Key(key)).Size(26, 26).Radius(6).Center().FocusRing(false).
-				Disabled(disabled).Label(label).Border(1, pal.hairline)
+				Disabled(disabled).Label(tl(label)).Border(1, pal.hairline)
 			if disabled {
 				b.Opacity(0.32)
 			} else if b.Hovered() || b.FocusVisible() {
@@ -301,7 +301,7 @@ func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(s
 						a.modes.move(m, 1)
 					}
 					shown := !a.modes.hidden[m]
-					sw := ui.Switch(c.Key("mode-shown:"+m.String()), &shown).Label("显示 " + modeTitle(m)).Disabled(shown && lastShown)
+					sw := ui.Switch(c.Key("mode-shown:"+m.String()), &shown).Label(tl("显示 " + modeTitle(m))).Disabled(shown && lastShown)
 					if sw.Changed() {
 						a.modes.hide(m, !shown)
 					}
@@ -310,7 +310,7 @@ func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(s
 		}
 		row("恢复默认", "顺序和显示同时用于左上角的模式菜单、左边缘浮窗和「循环切换模式」快捷键，至少留一个", func() {
 			order, hidden := a.modes.names()
-			if ui.Button(c.Key("modes-reset"), "恢复默认").Disabled(order == nil && hidden == nil).Clicked() {
+			if ui.Button(c.Key("modes-reset"), tl("恢复默认")).Disabled(order == nil && hidden == nil).Clicked() {
 				a.modes = modeLayout{}
 			}
 		})
@@ -318,7 +318,7 @@ func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(s
 	group("快捷切换", func() {
 		row("左边缘呼出频道浮窗", "播放时把鼠标停在窗口最左边，弹出上面显示的模式，点一下直接切过去", func() {
 			on := !a.dockOff
-			if ui.Switch(c.Key("edgeDock"), &on).Label("左边缘模式浮窗开关").Changed() {
+			if ui.Switch(c.Key("edgeDock"), &on).Label(tl("左边缘模式浮窗开关")).Changed() {
 				a.dockOff = !on
 			}
 		})

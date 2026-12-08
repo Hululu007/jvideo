@@ -345,7 +345,7 @@ func (a *app) extPlayerButton(c *ui.Context, key string, handoff func()) {
 	if p, ok := a.extPlayer(); ok {
 		label = "用 " + p.Name + " 打开"
 	}
-	if iconButton(c.Key(key), iconSpark, 16, white, label).Tooltip(label + "（超分、插帧在 设置 → 通用）").Clicked() {
+	if iconButton(c.Key(key), iconSpark, 16, white, label).Tooltip(tl(label + "（超分、插帧在 设置 → 通用）")).Clicked() {
 		handoff()
 	}
 }
@@ -359,11 +359,11 @@ func (a *app) extPlayerRow(c *ui.Context, row func(string, string, func())) {
 	}
 	row("外部播放器", note, func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			if ui.Button(c.Key("ext-pick"), "选择程序").Disabled(a.ext.picking).Clicked() {
+			if ui.Button(c.Key("ext-pick"), tl("选择程序")).Disabled(a.ext.picking).Clicked() {
 				a.extPick()
 			}
 			if len(ps) == 0 {
-				if ui.Button(c.Key("ext-scan"), "重新检测").Clicked() {
+				if ui.Button(c.Key("ext-scan"), tl("重新检测")).Clicked() {
 					a.ext.scanned = false
 				}
 				return
@@ -375,7 +375,7 @@ func (a *app) extPlayerRow(c *ui.Context, row func(string, string, func())) {
 					label = p.Name
 				}
 			}
-			if ui.Select(c.Key("ext-player"), &label, labels).Width(132).Label("外部播放器").Changed() {
+			if trSelect(c.Key("ext-player"), &label, labels).Width(132).Label(tl("外部播放器")).Changed() {
 				for _, p := range ps {
 					if p.Name == label {
 						a.ext.id = p.ID
@@ -392,13 +392,13 @@ func (a *app) extPlayerAdvRows(c *ui.Context, row func(string, string, func())) 
 	row("启动参数", "交给播放器的选项，对 mpv、VLC、PotPlayer 和自选的程序有效", func() {
 		ui.Row(c.Key("ext-args-wrap")).Width(240).Height(32).PaddingX(10).Radius(8).AlignItems(ui.Center).
 			Background(pal.searchTint).Border(1, onOff(c.Focused(a.ext.argsBox), pal.focusBorder, pal.searchBorder)).Children(func() {
-			ui.TextInputBase(c.Key("ext-args"), &a.ext.args).Bind(&a.ext.argsBox).Grow(1).Placeholder("例如 --fullscreen").FontSize(12.5).Label("外部播放器启动参数")
+			ui.TextInputBase(c.Key("ext-args"), &a.ext.args).Bind(&a.ext.argsBox).Grow(1).Placeholder(tl("例如 --fullscreen")).FontSize(12.5).Label(tl("外部播放器启动参数"))
 		})
 	})
 	for _, pr := range extPresets(runtime.GOOS) {
 		row(pr.name+"（mpv）", pr.note, func() {
 			on := strings.TrimSpace(a.ext.args) == pr.args
-			if ui.Button(c.Key("ext-preset:"+pr.name), onOff(on, "已填入", "填入")).Disabled(on).Clicked() {
+			if ui.Button(c.Key("ext-preset:"+pr.name), tl(onOff(on, "已填入", "填入"))).Disabled(on).Clicked() {
 				a.ext.args = pr.args
 			}
 		})
@@ -409,7 +409,7 @@ func (a *app) extPlayerAdvRows(c *ui.Context, row func(string, string, func())) 
 // portable mpv, and makes it the one used.
 func (a *app) extPick() {
 	a.ext.picking = true
-	opts := mygo.OpenDialogOptions{Parent: a.win, Title: "选择外部播放器"}
+	opts := mygo.OpenDialogOptions{Parent: a.win, Title: tl("选择外部播放器")}
 	if runtime.GOOS == "windows" {
 		opts.Filters = []mygo.FileFilter{{Name: "播放器程序", Extensions: []string{"exe"}}}
 	}

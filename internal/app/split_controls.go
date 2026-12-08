@@ -161,7 +161,7 @@ func (a *app) sideBarShows(w float32, sp sidePlay) []bool {
 func (a *app) sideControls(c *ui.Context, sp sidePlay, w float32) {
 	show := a.sideBarShows(w, sp)
 	button := func(key string, icon *ui.SVG, label string, color ui.Color) ui.Element {
-		return iconButton(c.Key(key), icon, sideBarIcon, color, label).Tooltip(label)
+		return iconButton(c.Key(key), icon, sideBarIcon, color, label).Tooltip(tl(label))
 	}
 	ui.Column(c.Key("split-side-controls")).Background(pal.raised).Children(func() {
 		if !sp.live && sp.seek != nil {
@@ -185,10 +185,10 @@ func (a *app) sideControls(c *ui.Context, sp sidePlay, w float32) {
 				ui.Row(c.Key("split-side-live")).Height(20).PaddingX(7).Gap(5).Radius(10).Margin(0, 4, 0, 6).AlignItems(ui.Center).
 					Background(ui.RGB(242, 54, 69)).Children(func() {
 					ui.Box(c).Size(6, 6).Radius(3).Background(white)
-					ui.Text(c, "直播").FontSize(11.5).FontWeight(700).TextColor(white).SingleLine()
+					ui.Text(c, tl("直播")).FontSize(11.5).FontWeight(700).TextColor(white).SingleLine()
 				})
 			} else {
-				ui.Text(c, a.sideClock(sp)).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(pal.muted).
+				ui.Text(c, tl(a.sideClock(sp))).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(pal.muted).
 					SingleLine().Margin(0, 4, 0, 6)
 			}
 			ui.Box(c).Grow(1)
@@ -223,7 +223,7 @@ func (a *app) sideControls(c *ui.Context, sp sidePlay, w float32) {
 // sideChip is a text button of the side bar in the pane's colours: lit while
 // on, pressed while its menu is open.
 func sideChip(c *ui.Context, key, text, label string, on, open bool) ui.Element {
-	b := ui.ButtonBase(c.Key(key)).Height(26).PaddingX(sideChipPadX).Radius(7).Center().Shrink(0).FocusRing(false).Label(label)
+	b := ui.ButtonBase(c.Key(key)).Height(26).PaddingX(sideChipPadX).Radius(7).Center().Shrink(0).FocusRing(false).Label(tl(label))
 	switch {
 	case on:
 		b.Background(pal.accent.Alpha(onOff(b.Hovered() || open, float32(0.2), 0.12)))
@@ -231,7 +231,7 @@ func sideChip(c *ui.Context, key, text, label string, on, open bool) ui.Element 
 		b.Background(pal.press)
 	}
 	return b.Children(func() {
-		ui.Text(c, text).FontSize(sideChipFont).FontWeight(600).TextColor(onOff(on, pal.accent, pal.text)).
+		ui.Text(c, tl(text)).FontSize(sideChipFont).FontWeight(600).TextColor(onOff(on, pal.accent, pal.text)).
 			SingleLine().MaxWidth(sideChipTextMax)
 	})
 }
@@ -291,7 +291,7 @@ func (a *app) sideEpisodesMenu(c *ui.Context, sp sidePlay, w float32) {
 	}
 	a.sideBarMenu(c, sideMenuEpisodes, b, min(240, w-16), func() {
 		opts := sp.episodes()
-		ui.Text(c, fmt.Sprintf("选集（%d）", len(opts))).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Margin(4, 10, 4, 10)
+		ui.Text(c, tl(fmt.Sprintf("选集（%d）", len(opts)))).FontSize(11.5).FontWeight(600).TextColor(vid.muted).Margin(4, 10, 4, 10)
 		ui.Scroll(c.Key("split-side-episode-list")).MaxHeight(300).Shrink(0).Gap(1).Children(func() {
 			for i, o := range opts {
 				item := sideEpisodeItem(c, i, o)
@@ -311,13 +311,13 @@ func (a *app) sideEpisodesMenu(c *ui.Context, sp sidePlay, w float32) {
 // sideEpisodeItem is episode i in 选集: its name from the left, cut short
 // where the menu is too narrow, marked while it plays.
 func sideEpisodeItem(c *ui.Context, i int, o sideOption) ui.Element {
-	b := ui.ButtonBase(c.Key(fmt.Sprintf("split-side-ep:%d", i))).Role(ui.RoleMenuItemRadio).Checked(o.on).Label(o.label).
+	b := ui.ButtonBase(c.Key(fmt.Sprintf("split-side-ep:%d", i))).Role(ui.RoleMenuItemRadio).Checked(o.on).Label(tl(o.label)).
 		Height(30).PaddingX(10).Radius(7).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false)
 	if b.Hovered() || b.FocusVisible() {
 		b.Background(vid.press)
 	}
 	return b.Children(func() {
-		ui.Text(c, o.label).FontSize(13).FontWeight(onOff(o.on, 700, 500)).TextColor(onOff(o.on, vid.accent, vid.text)).
+		ui.Text(c, tl(o.label)).FontSize(13).FontWeight(onOff(o.on, 700, 500)).TextColor(onOff(o.on, vid.accent, vid.text)).
 			SingleLine().Shrink(1).MinWidth(0)
 	})
 }
@@ -365,7 +365,7 @@ func (a *app) sideVolumeButton(c *ui.Context) {
 		ui.Text(c, strconv.Itoa(int(math.Round(v*100)))).FontSize(12).TextColor(vid.text).AlignSelf(ui.Center).Margin(4, 0)
 		const knob, track = 14, 4
 		sl := ui.SliderBase(c.Key("split-side-volume-slider"), &v, 0, 1).Vertical().Size(knob+12, 110).PaddingY(knob / 2).Step(0.01).
-			AlignSelf(ui.Center).FocusRing(false).Label("副栏音量大小")
+			AlignSelf(ui.Center).FocusRing(false).Label(tl("副栏音量大小"))
 		_, a.split.volumeHeld = sl.PressedButton()
 		if sl.Changed() {
 			a.setSideVolume(v, false)
@@ -388,7 +388,7 @@ func (a *app) sideVolumeButton(c *ui.Context) {
 // drag seeks there, the time under the pointer above it, and the bar's clock
 // follows the drag.
 func (a *app) sideSeekBar(c *ui.Context, sp sidePlay) {
-	bar := ui.Box(c.Key("split-side-seek")).Height(18).Margin(2, 12, 0, 12).Cursor(ui.CursorPointer).Label("副栏进度")
+	bar := ui.Box(c.Key("split-side-seek")).Height(18).Margin(2, 12, 0, 12).Cursor(ui.CursorPointer).Label(tl("副栏进度"))
 	w := bar.Bounds().W
 	frac := func(x float32) float32 {
 		if w <= 0 {
@@ -450,7 +450,7 @@ func (a *app) sideSeekBar(c *ui.Context, sp sidePlay) {
 		x := max(0, min(w-tipW, w*pointer-tipW/2)) // within the bar, so within the pane
 		ui.Box(c.Key("split-side-seek-tip")).Absolute().Bottom(22).Left(x).Width(tipW).Height(22).Radius(6).Center().
 			Background(ui.Hex("#2b2b2e")).Border(0.5, ui.RGBA(255, 255, 255, 0.14)).PassThrough().Children(func() {
-			ui.Text(c, tip).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white).SingleLine()
+			ui.Text(c, tl(tip)).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white).SingleLine()
 		})
 	})
 }

@@ -1610,7 +1610,7 @@ func (a *app) setPipMode(on, inactive bool) {
 	pipWork := workAreaFor(a.win.Bounds())
 	pipRect := pipDefaultRect(pipWork, a.fitZoom())
 	opts := mygo.WindowOptions{
-		Title:           "Jvideo 小窗",
+		Title:           tl("Jvideo 小窗"),
 		Width:           pipRect.Width,
 		Height:          pipRect.Height,
 		MinWidth:        pipMinW,
@@ -4219,7 +4219,7 @@ func Run() error {
 		// restore Jvideo/logs/crash.log so crashes and diagnostics stay together.
 		setCrashLog(logDir())
 		a.win = mygo.NewWindow(mygo.WindowOptions{
-			Title:     a.windowTitle(),
+			Title:     tl(a.windowTitle()),
 			Hidden:    os.Getenv("DY_LIVE_WRITE") != "",
 			Width:     1280,
 			Height:    820,

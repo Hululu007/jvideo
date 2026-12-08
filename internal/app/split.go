@@ -260,18 +260,18 @@ func (a *app) splitButton(c *ui.Context) {
 func (a *app) brandMenuSplitActions(c *ui.Context) {
 	ui.Box(c.Key("split-menu-sep")).Height(1).Margin(2, 6).Background(pal.hairline)
 	action := func(key string, icon *ui.SVG, title, sub, keys string) bool {
-		b := ui.ButtonBase(c.Key(key)).Row().Padding(8, 10).Gap(10).Radius(10).AlignItems(ui.Center).FocusRing(false).Label(title)
+		b := ui.ButtonBase(c.Key(key)).Row().Padding(8, 10).Gap(10).Radius(10).AlignItems(ui.Center).FocusRing(false).Label(tl(title))
 		if b.Hovered() {
 			b.Background(pal.hover)
 		}
 		b.Children(func() {
 			ui.Box(c).Size(24, 24).Center().Children(func() { ui.Icon(c, icon).Size(17, 17).TextColor(pal.text) })
 			ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, title).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine()
-				ui.Text(c, sub).FontSize(11).TextColor(pal.muted).SingleLine()
+				ui.Text(c, tl(title)).FontSize(13).FontWeight(600).TextColor(pal.text).SingleLine()
+				ui.Text(c, tl(sub)).FontSize(11).TextColor(pal.muted).SingleLine()
 			})
 			if keys != "" {
-				ui.Text(c, keys).FontSize(11).TextColor(pal.faint).SingleLine()
+				ui.Text(c, tl(keys)).FontSize(11).TextColor(pal.faint).SingleLine()
 			}
 		})
 		return b.Clicked()
@@ -538,7 +538,7 @@ func (a *app) splitView(c *ui.Context, main func()) {
 		limits = ui.SplitLimits{FirstMin: 320, SecondMin: 240}
 	}
 	split(c, &a.split.percent, mainPane, sidePane).SplitReset(50).
-		SplitLimits(limits).Label("分屏分隔条").Fill()
+		SplitLimits(limits).Label(tl("分屏分隔条")).Fill()
 }
 
 // sidePane is the side mode's player: whose it is, its title and buttons
@@ -555,7 +555,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 		a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen()
 	side := a.split.side
 	button := func(icon *ui.SVG, label string) bool {
-		return iconButton(c, icon, 16, pal.text, label).Tooltip(label).Clicked()
+		return iconButton(c, icon, 16, pal.text, label).Tooltip(tl(label)).Clicked()
 	}
 	// In horizontal split (and side-pane zoomed), the side pane reaches the
 	// window's top-right corner. Render an opaque pal.bg top bar matching the
@@ -597,7 +597,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 		}
 		ui.Row(c.Key("split-side-bar")).Height(44).PaddingX(10).Gap(4).AlignItems(ui.Center).Background(pal.raised).Children(func() {
 			a.sideModeSwitcher(c)
-			ui.Text(c, sp.title).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+			ui.Text(c, tl(sp.title)).FontSize(12.5).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 			if side != modeNone {
 				if button(iconSearch, "副栏搜索") {
 					a.splitSearch()
@@ -616,7 +616,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 				a.splitClose()
 			}
 		})
-		stage := ui.ButtonBase(c.Key("split-side-stage")).Grow(1).Clip().FocusRing(false).Label("副栏画面")
+		stage := ui.ButtonBase(c.Key("split-side-stage")).Grow(1).Clip().FocusRing(false).Label(tl("副栏画面"))
 		stageBg := pal.bg
 		if !picking && playing && sp.vp != nil {
 			stageBg = ui.RGB(0, 0, 0)
@@ -639,7 +639,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 				a.sideEmpty(c, sp, playing)
 			}
 			if sp.err != "" && sp.vp != nil { // without a picture, sideEmpty shows it centred
-				ui.Text(c, "播放出错："+sp.err).FontSize(12).TextColor(white).Absolute().Left(12).Right(12).Bottom(12)
+				ui.Text(c, tl("播放出错："+sp.err)).FontSize(12).TextColor(white).Absolute().Left(12).Right(12).Bottom(12)
 			}
 		})
 		if stage.Clicked() && !picking && sp.toggle != nil && sp.vp != nil {
@@ -661,31 +661,31 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 func (a *app) sideEmpty(c *ui.Context, sp sidePlay, playing bool) {
 	ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Gap(12).Padding(20).Children(func() {
 		if playing && sp.err != "" && sp.vp == nil {
-			ui.Text(c, "播放出错："+sp.err).FontSize(13).TextColor(pal.text).TextAlign(ui.Center).MaxLines(4)
-			if ui.Button(c.Key("split-side-repick"), "重新选片").Clicked() {
+			ui.Text(c, tl("播放出错："+sp.err)).FontSize(13).TextColor(pal.text).TextAlign(ui.Center).MaxLines(4)
+			if ui.Button(c.Key("split-side-repick"), tl("重新选片")).Clicked() {
 				a.split.picker.open = true
 			}
 			return
 		}
 		if playing && (sp.loading || sp.vp == nil) {
-			ui.Text(c, "正在打开…").FontSize(13).TextColor(pal.muted)
+			ui.Text(c, tl("正在打开…")).FontSize(13).TextColor(pal.muted)
 			return
 		}
-		ui.Text(c, "副栏还没有内容").FontSize(15).FontWeight(600).TextColor(pal.strong)
+		ui.Text(c, tl("副栏还没有内容")).FontSize(15).FontWeight(600).TextColor(pal.strong)
 		// A player page has no mode menu at its top left, so the way there
 		// is the player bar's button, the shortcut, or the button below
 		// while the main pane plays (#288).
-		ui.Text(c, "在主栏打开红果短剧或哔哩哔哩的视频，点播放栏里的「固定到分屏」放到这里").
+		ui.Text(c, tl("在主栏打开红果短剧或哔哩哔哩的视频，点播放栏里的「固定到分屏」放到这里")).
 			FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
 		if k := a.splitKeyName(); k != "" {
-			ui.Text(c, "分屏快捷键："+k).FontSize(12).TextColor(pal.muted)
+			ui.Text(c, tl("分屏快捷键："+k)).FontSize(12).TextColor(pal.muted)
 		}
 		if _, mainPlaying := a.playback(a.mode); mainPlaying && sideable(a.mode) {
-			if ui.Button(c.Key("split-pin-main"), "把主栏的 "+modeTitle(a.mode)+" 放到副栏").Clicked() {
+			if ui.Button(c.Key("split-pin-main"), tl("把主栏的 "+modeTitle(a.mode)+" 放到副栏")).Clicked() {
 				a.splitPin()
 			}
 		}
-		if ui.Button(c.Key("split-side-choose"), "选择副栏模式").Clicked() {
+		if ui.Button(c.Key("split-side-choose"), tl("选择副栏模式")).Clicked() {
 			a.split.menu = sideMenuMode
 		}
 	})
