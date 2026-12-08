@@ -444,3 +444,52 @@ func TestLocalKeysYieldToEarlierBindings(t *testing.T) {
 		t.Fatalf("read back as %v", got)
 	}
 }
+
+// Deleting a non-last category in 管理分类 or removing a non-last folder in
+// 设置 must not mutate the slice mid-loop (which would panic on nil drafts or
+// draw a phantom empty row).
+func TestLocalDeleteFirstCategoryAndRemoveFirstFolder(t *testing.T) {
+	a, home := localApp(t)
+	one, two := filepath.Join(home, "dir1"), filepath.Join(home, "dir2")
+	writeVideos(t, one, "a.mp4")
+	writeVideos(t, two, "b.mp4")
+	a.addLocalFolders([]string{one, two})
+	a.addLocalCategory("甲")
+	a.addLocalCategory("乙")
+	a.addLocalCategory("丙")
+
+	tt := newTester(a)
+	tt.Frame()
+	openLocal(t, a, tt, 2)
+
+	if err := tt.Click("管理分类"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("删除分类「甲」"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if got := a.lv.store.Categories; !slices.Equal(got, []string{"乙", "丙"}) {
+		t.Fatalf("after deleting first category: %q, want [乙 丙]", got)
+	}
+	a.lv.manageOpen = false
+	tt.Frame()
+
+	a.openSettings(settingsDouyin)
+	tt.Frame()
+	body, _ := tt.Find("清晰度")
+	for i := 0; ; i++ {
+		if err := tt.Click("移除"); err == nil {
+			break
+		} else if i == 12 {
+			t.Fatalf("remove first folder: %v; %q", err, tt.Texts())
+		}
+		tt.Scroll(body.X, body.Y, 0, 120)
+		tt.Frame()
+	}
+	tt.Frame()
+	if got := a.lv.store.Folders; !slices.Equal(got, []string{two}) {
+		t.Fatalf("after removing first folder: %q, want [%s]", got, two)
+	}
+}

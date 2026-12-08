@@ -870,6 +870,7 @@ func (a *app) localDialogs(c *ui.Context) {
 		field := func(key string, text *string, placeholder string) ui.Element {
 			return ui.TextInput(c.Key(key), text).Grow(1).Height(32).Placeholder(placeholder).Label(placeholder)
 		}
+		var deleteCat string
 		ui.Scroll(c.Key("local-manage-list")).Shrink(1).MinHeight(0).Gap(8).Children(func() {
 			for i, name := range l.store.Categories {
 				ui.Row(c.Key(fmt.Sprint("cat", i))).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -881,12 +882,15 @@ func (a *app) localDialogs(c *ui.Context) {
 						l.drafts[i] = name
 					}
 					if ui.Button(c.Key("local-delete"), "删除").Label("删除分类「" + name + "」").Clicked() {
-						a.deleteLocalCategory(name)
-						l.drafts = nil
+						deleteCat = name
 					}
 				})
 			}
 		})
+		if deleteCat != "" {
+			a.deleteLocalCategory(deleteCat)
+			l.drafts = nil
+		}
 		ui.Row(c.Key("local-new")).Gap(8).AlignItems(ui.Center).Margin(6, 0, 0, 0).Children(func() {
 			in := field("local-new-name", &l.newName, "新分类名称")
 			if ui.Button(c.Key("local-new-ok"), "新建").Clicked() || in.Submitted() {
@@ -904,12 +908,16 @@ func (a *app) localDialogs(c *ui.Context) {
 func (a *app) localSettings(c *ui.Context, group func(string, func()), row func(string, string, func())) {
 	l := &a.lv
 	group("本地视频", func() {
+		var removeDir string
 		for _, dir := range l.store.Folders {
 			row(dir, "", func() {
 				if ui.Button(c.Key("local-remove:"+dir), "移除").Clicked() {
-					a.removeLocalFolder(dir)
+					removeDir = dir
 				}
 			})
+		}
+		if removeDir != "" {
+			a.removeLocalFolder(removeDir)
 		}
 		row("添加文件夹", "抖音左侧栏「本地」里刷这些文件夹（含子文件夹）的视频，优先放播放次数少的", func() {
 			if ui.Button(c.Key("local-settings-add"), "选择…").Disabled(l.picking).Clicked() {
