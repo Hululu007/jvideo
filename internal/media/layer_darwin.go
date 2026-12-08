@@ -3,6 +3,7 @@ package media
 import (
 	"errors"
 	"structs"
+	"sync"
 	"unsafe"
 
 	"github.com/ebitengine/purego"
@@ -130,8 +131,14 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 		}
 		// Give video its own view, as native WebKit embedding does. AVPlayerLayer
 		// must not mutate the same backing layer that the Metal UI renderer owns.
+		// Keep the host view transparent to hitTest: so it never shadows mouse
+		// tracking (mousemove/pointermove) for an underlying WKWebView.
 		bounds := objc.Send[layerRect](surface, sel("frame"))
-		host := objc.ID(objc.GetClass("NSView")).Send(sel("alloc")).Send(sel("initWithFrame:"), bounds)
+		hostClass, err := videoHostViewClass()
+		if err != nil {
+			return err
+		}
+		host := objc.ID(hostClass).Send(sel("alloc")).Send(sel("initWithFrame:"), bounds)
 		if host == 0 {
 			return errors.New("media: cannot create native video host")
 		}
@@ -201,6 +208,43 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 	v.layer.Send(sel("setVideoGravity:"), gravity)
 	v.frame, v.cover, v.radius, v.turns = frame, cover, radius, turns
 	return nil
+}
+
+var (
+	videoHostMu    sync.Mutex
+	videoHostClass objc.Class
+)
+
+// videoHostViewClass returns an NSView subclass whose hitTest: always returns
+// nil so the full-window video host stays transparent to macOS hit testing
+// (including WebKit's WKMouseTrackingObserver mousemove/pointermove checks)
+// while native overlays above it in MyGoSurfaceView still intercept normally.
+func videoHostViewClass() (objc.Class, error) {
+	videoHostMu.Lock()
+	defer videoHostMu.Unlock()
+	if videoHostClass != 0 {
+		return videoHostClass, nil
+	}
+	const name = "JvideoVideoHostView"
+	if existing := objc.GetClass(name); existing != 0 {
+		videoHostClass = existing
+		return videoHostClass, nil
+	}
+	super := objc.GetClass("NSView")
+	if super == 0 {
+		return 0, errors.New("media: NSView class not loaded")
+	}
+	cls, err := objc.RegisterClass(name, super, nil, nil, []objc.MethodDef{
+		{
+			Cmd: sel("hitTest:"),
+			Fn:  func(_ objc.ID, _ objc.SEL, _ layerPoint) objc.ID { return 0 },
+		},
+	})
+	if err != nil {
+		return 0, err
+	}
+	videoHostClass = cls
+	return videoHostClass, nil
 }
 
 // dynamicRangeHigh is QuartzCore's CADynamicRangeHigh, or 0 before macOS 14.
