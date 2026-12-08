@@ -113,6 +113,9 @@ func (a *app) view(c *ui.Context) {
 	default:
 		a.mainVideo.off = giftOpen || a.group.open || a.picViewer.open || a.upd.modalOpen() || a.closePromptOpen || a.dl.open || a.dlConfirm != nil || a.loginOpen && a.login.verify && a.web.v != nil
 	}
+	if a.dragTrack.on && !a.split.on { // the drop zone goes over the picture, which would hide it
+		a.mainVideo.off = true
+	}
 	a.syncClip() // as the slideshow moved on, or the mode changed
 	a.syncAwake()
 	t.Accent, t.AccentText = pal.accent, white
@@ -142,7 +145,16 @@ func (a *app) view(c *ui.Context) {
 	neteaseSearchFocused := a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
 	modalOpen := a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.hubUI.open || ((a.loginOpen || a.dlConfirm != nil || a.dl.open) && a.isShortVideo())
-	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput
+	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.split.picker.searchBox)
+	if !modalOpen && !textFocused {
+		for _, k := range a.bound(actSplit).combos { // 分屏 (#288)
+			c.OnShortcut(k.mods, k.key, func() {
+				if !c.ShortcutRepeated() {
+					a.splitKey()
+				}
+			})
+		}
+	}
 	if a.isShortVideo() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.step(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.step(-1) })
@@ -176,6 +188,7 @@ func (a *app) view(c *ui.Context) {
 	themed := ui.Themed(c.Key("app-themed"), &mt).Background(ui.Transparent).Fill()
 	themed.Children(func() {
 		root := ui.Box(c).Fill()
+		a.dragTrack.watch(root)
 		shortVideoBlocked := modalOpen || textFocused
 		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 			// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
@@ -187,85 +200,96 @@ func (a *app) view(c *ui.Context) {
 				c.OnWindowShortcut(k.mods, k.key, toggle)
 			}
 		}
-		root.Children(func() {
-		if a.mode != modeDouyin {
-			a.clearPictureClicks()
-		}
-		if a.mode == modeHongguo {
-			a.hgView(c)
-			return
-		}
-		if a.mode == modeBili {
-			a.biliView(c)
-			return
-		}
-		if a.mode == modeNetease {
-			a.neteaseView(c)
-			return
-		}
-		if chat := a.liveChat; chat != nil && chat.view != nil {
-			ui.WebView(c.Key("live-web"), chat.view).Absolute().Top(0).Left(0).Size(4, 4).ZIndex(-3)
-		}
-		if a.web.v != nil && a.web.layout && !a.loginOpen { // the login lays it out itself
-			// Laid out for a script, under the app: the rows paint over it.
-			ui.WebView(c.Key("bg-web"), a.web.v).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-2)
-		}
-		a.mainVideo.background(c, pal.bg)
-		if a.theater && p.plays() { // 网页全屏: the video filling the window, its comments beside it once opened
-			ui.Row(c.Key("theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
-				a.stage(c, p)
-				if a.sheet != nil {
-					w, _ := c.Size()
-					side, resizing := a.commentsSideW(w, w-16), false
-					panel := a.theaterSide(c, "theater-comments", side, func() { resizing = a.commentPanel(c, a.sheet, side) })
-					if a.mode == modeDouyin && !resizing {
-						panel.Transition(videoSheetMotion)
-					}
-				}
-			})
-			return
-		}
-		a.chrome(c, p) // first: the focus comes to the dock first; it is drawn over the page
-		ui.Row(c.Key("main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
-			ui.Column(c.Key("main")).Grow(1).Children(func() {
-				a.topBar(c, p)
-				ui.Column(c.Key("main-body")).Grow(1).PaddingStart(contentLeft).Children(func() {
-					if !p.plays() {
-						switch {
-						case p == a.picks:
-							a.tabsRow(c)
-						case p == a.follow:
-							a.followsRow(c)
-						case a.isMine(p):
-							a.mineHeader(c)
-						case p.user != nil:
-							a.profileHeader(c, *p.user, false)
-						case len(p.users) > 0:
-							a.usersRow(c.Key("users"), p.users, nil)
+		content := func() {
+			if a.mode != modeDouyin {
+				a.clearPictureClicks()
+			}
+			if a.mode == modeHongguo {
+				a.hgView(c)
+				return
+			}
+			if a.mode == modeBili {
+				a.biliView(c)
+				return
+			}
+			if a.mode == modeNetease {
+				a.neteaseView(c)
+				return
+			}
+			if chat := a.liveChat; chat != nil && chat.view != nil {
+				ui.WebView(c.Key("live-web"), chat.view).Absolute().Top(0).Left(0).Size(4, 4).ZIndex(-3)
+			}
+			if a.web.v != nil && a.web.layout && !a.loginOpen { // the login lays it out itself
+				// Laid out for a script, under the app: the rows paint over it.
+				ui.WebView(c.Key("bg-web"), a.web.v).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(-2)
+			}
+			a.mainVideo.background(c, pal.bg)
+			if a.theater && p.plays() { // 网页全屏: the video filling the window, its comments beside it once opened
+				ui.Row(c.Key("theater-row")).Fill().AlignItems(ui.Stretch).Children(func() {
+					a.stage(c, p)
+					if a.sheet != nil {
+						w, _ := a.roomSize(c)
+						side, resizing := a.commentsSideW(w, w-16), false
+						panel := a.theaterSide(c, "theater-comments", side, func() { resizing = a.commentPanel(c, a.sheet, side) })
+						if a.mode == modeDouyin && !resizing {
+							panel.Transition(videoSheetMotion)
 						}
 					}
-					ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
-						if p.plays() {
-							a.stage(c, p)
-						} else {
-							a.grid(c, p)
+				})
+				return
+			}
+			a.chrome(c, p) // first: the focus comes to the dock first; it is drawn over the page
+			ui.Row(c.Key("main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
+				ui.Column(c.Key("main")).Grow(1).Children(func() {
+					a.topBar(c, p)
+					ui.Column(c.Key("main-body")).Grow(1).PaddingStart(contentLeft).Children(func() {
+						if !p.plays() {
+							switch {
+							case p == a.picks:
+								a.tabsRow(c)
+							case p == a.follow:
+								a.followsRow(c)
+							case a.isMine(p):
+								a.mineHeader(c)
+							case p.user != nil:
+								a.profileHeader(c, *p.user, false)
+							case len(p.users) > 0:
+								a.usersRow(c.Key("users"), p.users, nil)
+							}
 						}
-						switch {
-						case a.notes != nil:
-							a.notePanel(c, a.notes)
-						case a.dms != nil:
-							a.dmPanel(c, a.dms)
-						case a.sheet != nil && p.plays():
-							winW, _ := c.Size()
-							a.commentPanel(c, a.sheet, a.commentsSideW(winW, winW-contentLeft-16))
-						case a.liveChat != nil && !a.liveChat.hidden && !a.clear:
-							a.liveMessagePanel(c, a.liveChat)
-						}
+						ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
+							if p.plays() {
+								a.stage(c, p)
+							} else {
+								a.grid(c, p)
+							}
+							switch {
+							case a.notes != nil:
+								a.notePanel(c, a.notes)
+							case a.dms != nil:
+								a.dmPanel(c, a.dms)
+							case a.sheet != nil && p.plays():
+								winW, _ := a.roomSize(c)
+								a.commentPanel(c, a.sheet, a.commentsSideW(winW, winW-contentLeft-16))
+							case a.liveChat != nil && !a.liveChat.hidden && !a.clear:
+								a.liveMessagePanel(c, a.liveChat)
+							}
+						})
 					})
 				})
 			})
+		}
+		root.Children(func() {
+			if a.split.on {
+				a.splitView(c, content)
+				return
+			}
+			content()
 		})
-	})
+		if a.split.search { // 副栏搜索 opened the side's picker
+			a.split.search = false
+			c.Resolve(a.split.picker.searchBox).Focus()
+		}
 	if a.isShortVideo() && c.Focused(a.searchBox) {
 		a.searchList(c)
 	}
@@ -280,6 +304,10 @@ func (a *app) view(c *ui.Context) {
 	}
 	a.downloadProgressOverlay(c)
 	a.brandMenu(c, a.brandMenuLeft())
+	a.modeDropZone(c)
+	if a.dragTrack.settle() {
+		c.Invalidate()
+	}
 	a.settingsDialog(c)
 	a.closePromptDialog(c)
 	a.updateDialog(c)
@@ -341,7 +369,7 @@ const (
 // and width, centered over the content where it has the room, else as wide as
 // the room allows, against the buttons at the right.
 func (a *app) searchField(c *ui.Context) (left, width float32) {
-	w, _ := c.Size()
+	w, _ := a.roomSize(c)
 	l, r := a.topLeftEnd, a.topRightX
 	if l <= 0 { // not laid out yet: the brand's width
 		l = brandBarLeft() + 150
@@ -359,14 +387,16 @@ func (a *app) searchField(c *ui.Context) (left, width float32) {
 }
 
 // topLeftMax is the most the top bar's left group (back and the title) takes,
-// so that the search field keeps searchMinW.
+// so that the search field keeps enough width without forcing the fixed-width
+// brand switcher and refresh button to overflow under the search field.
 func (a *app) topLeftMax(c *ui.Context) float32 {
-	w, _ := c.Size()
+	w, _ := a.roomSize(c)
 	r := a.topRightX
 	if r <= 0 {
 		r = w - 330
 	}
-	return max(80, r-2*topGap-searchMinW-brandBarLeft())
+	minSearch := min(float32(searchMinW), max(120, r-brandBarLeft()-210))
+	return max(80, r-2*topGap-minSearch-brandBarLeft())
 }
 
 // measured keeps v, a size laid out last frame that the next one lays out
@@ -870,7 +900,7 @@ func (s coverShape) minWidth() float32 {
 // first video is a big card that plays, silent, as Douyin's does. Virtualized
 // via ui.List so off-screen covers are not built or retained in memory.
 func (a *app) grid(c *ui.Context, p *page) {
-	w, _ := c.Size()
+	w, _ := a.roomSize(c)
 	inner := w - contentLeft - 24 - barGutter - 16 // the grid's padding, the row's
 	if a.notes != nil || a.dms != nil {
 		inner -= 360 + 16
@@ -1822,7 +1852,7 @@ func (a *app) commentsPanel(c *ui.Context) theaterPanel {
 	if a.sheet == nil {
 		return theaterPanel{}
 	}
-	w, _ := c.Size()
+	w, _ := a.roomSize(c)
 	return theaterPanel{w: a.commentsSideW(w, w-16), close: func() { a.sheet = nil }}
 }
 
@@ -2081,10 +2111,10 @@ func (a *app) theaterSide(c *ui.Context, key string, w float32, panel func()) ui
 	// edges. Where the window's own buttons sit over its top (Windows' on the
 	// right, or macOS's when the window leaves no room left of it), it starts
 	// below them, so its own close button stays in reach.
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	pad := onOff(winW > 0 && winW < 420, float32(8), 16)
 	top := pad
-	if bar := c.TitleBar(); bar.Right > 0 || winW-pad-w < bar.Left {
+	if bar := c.TitleBar(); (!a.splitHorizontal() && bar.Right > 0) || winW-pad-w < bar.Left {
 		top = max(top, bar.Bottom+8)
 	}
 	box := ui.Row(c.Key(key)).Padding(top, pad, pad, pad).AlignItems(ui.Stretch)
@@ -2333,7 +2363,7 @@ func (a *app) fitSize(c *ui.Context, vw, vh int, sw, base float32, side theaterP
 	if !a.canFit() || sw-base < fitButtonW {
 		return nil
 	}
-	winW, winH := c.Size() // in 网页全屏 the stage is the window's height
+	winW, winH := a.roomSize(c) // in 网页全屏 the stage is the window's height
 	if vw <= 0 || vh <= 0 || winW <= 0 || winH <= 0 {
 		return nil
 	}

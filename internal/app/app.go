@@ -273,6 +273,9 @@ func (a *app) setClear(on bool) {
 type app struct {
 	win                 *mygo.Window
 	mainVideo, pipVideo nativeSurface
+	splitVideo          nativeSurface // 分屏's side pane, in the main window (split.go)
+	split               splitState
+	dragTrack           modeDragTrack // a mode dragged out of the menu to go beside (split_drag.go)
 	videoRotation       videoRotation
 	captureMu           sync.Mutex
 	c                   *dy.Client
@@ -1431,8 +1434,8 @@ func (a *app) applyVolume(v float64, muted bool) {
 			a.clip.pl.live.SetVolume(g)
 		}
 	}
-	a.hgApplyVolume(g, muted)
-	a.biliApplyVolume(g, muted)
+	a.hgApplyVolume(a.sound(modeHongguo))
+	a.biliApplyVolume(a.sound(modeBili))
 	a.neteaseApplyVolume(g, muted)
 }
 
@@ -2291,6 +2294,14 @@ func (a *app) escape() {
 	}
 	if a.brandMenuOpen {
 		a.brandMenuOpen = false
+		return
+	}
+	if a.split.on && a.split.menu != sideMenuNone { // the side bar's menu, before the side's full screen
+		a.split.menu = sideMenuNone
+		return
+	}
+	if a.split.zoomed {
+		a.split.zoomed = false
 		return
 	}
 	if a.picViewer.open {
@@ -3566,6 +3577,9 @@ func (a *app) syncAwake() {
 		on, display = vp != nil && vp.Playing(), true
 	case a.neteasePlaying():
 		on, display = true, false
+	}
+	if sp, ok := a.sidePlayback(); !on && ok && sp.vp != nil && sp.vp.Playing() { // 分屏's side plays on
+		on, display = true, true
 	}
 	if on == (a.awake != nil) && (!on || display == a.awakeDisplay) {
 		return

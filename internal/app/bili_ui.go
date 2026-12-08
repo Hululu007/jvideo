@@ -34,7 +34,7 @@ func (a *app) biliView(c *ui.Context) {
 	b := a.ensureBili()
 	a.biliEnsureActiveLoaded()
 
-	_, winH := c.Size()
+	_, winH := a.roomSize(c)
 	ui.Box(c.Key("bili-root")).Fill().Children(func() {
 		a.mainVideo.background(c, pal.bg)
 		if a.theater && (a.biliPlaying() || a.biliLivePlaying()) {
@@ -324,7 +324,7 @@ func (a *app) biliErrorBanner(c *ui.Context, key, msg string, onRetry func()) {
 // paired with the floating left Dock for root navigation.
 func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 	l := b.homeList(b.partitionID)
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 
 	// Authentic bilibili.com 2-row Channel Tile Grid + stacked 换一换
@@ -422,7 +422,7 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 }
 
 func (a *app) biliPopularView(c *ui.Context, b *biliApp) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	ui.Row(c.Key("bili-popular-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "综合热门").FontSize(17).FontWeight(700).TextColor(pal.strong)
@@ -448,7 +448,7 @@ func (a *app) biliPopularView(c *ui.Context, b *biliApp) {
 }
 
 func (a *app) biliRankView(c *ui.Context, b *biliApp) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	ui.ScrollHorizontal(c.Key("bili-rank-cats")).Height(42+barGutter).Padding(6, inset+barGutter, barGutter, inset).Gap(8).AlignItems(ui.Center).Children(func() {
 		for _, rc := range bili.RankCategories {
@@ -644,7 +644,7 @@ func (a *app) biliRankCard(c *ui.Context, b *biliApp, idx int, v bili.Video) {
 }
 
 func (a *app) biliSearchView(c *ui.Context, b *biliApp, p *biliPage) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	ui.Column(c.Key("bili-search-head-wrap")).FillWidth().Children(func() {
 		ui.Row(c.Key("bili-search-head")).Height(44).Padding(0, inset+barGutter, 0, inset).Gap(22).AlignItems(ui.Center).Children(func() {
@@ -699,7 +699,7 @@ func (a *app) biliSearchUsersList(c *ui.Context, b *biliApp, p *biliPage) {
 	if l == nil {
 		return
 	}
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	nItems := len(l.items)
 	totalRows := nItems + 1
@@ -774,7 +774,7 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 	if l == nil {
 		return
 	}
-	w, _ := c.Size()
+	w, _ := a.roomSize(c)
 	inset := biliPageInset(w)
 	inner := max(480, w-contentLeft-inset*2-barGutter)
 	// Cards no narrower than biliCardMinW, as bilibili.com's: three across

@@ -179,10 +179,11 @@ func (a *app) biliReleaseLive() {
 		a.biliDropStackKind(biliPageLive)
 	}
 	a.clearDanmakuCanvases()
-	a.mainVideo.hide()
-	a.mainVideo.player = nil
-	a.pipVideo.hide()
-	a.pipVideo.player = nil
+	a.dropPicture(modeBili)
+	if a.mode == modeBili {
+		a.pipVideo.hide()
+		a.pipVideo.player = nil
+	}
 }
 
 func (a *app) biliStopLive() {
@@ -459,7 +460,7 @@ func (a *app) biliLoadLiveStream(lp *biliLivePlayer) {
 			lp.pl = pl
 			lp.errMsg = ""
 			volumeNow.Store(a.loudness())
-			lp.applyVolume(a.loudness(), a.muted)
+			lp.applyVolume(a.sound(modeBili))
 			if lp.resumePaused || pauseOnOpen() {
 				lp.resumePaused = false
 				lp.paused = true
@@ -640,11 +641,27 @@ func (a *app) biliToggleLivePlay() {
 	} else {
 		volumeNow.Store(a.loudness())
 		lp.pl.vp.Play()
-		lp.applyVolume(a.loudness(), a.muted)
+		lp.applyVolume(a.sound(modeBili))
 		if lp.pl.live != nil {
 			lp.pl.live.Play()
 		}
 	}
+}
+
+// biliLiveSetQuality plays the room in opt's definition.
+func (a *app) biliLiveSetQuality(lp *biliLivePlayer, opt bili.LiveQuality) {
+	lp.wantQN = opt.QN
+	a.toast = "直播清晰度：" + opt.Label
+	a.biliLoadLiveStream(lp)
+}
+
+// biliLiveFly is the bullet comments flying over the room's picture, w×h,
+// for a frame late as danmakuLayer gives it.
+func (a *app) biliLiveFly(lp *biliLivePlayer, w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+	t := time.Since(lp.startedAt) - late
+	return flyDanmakuArea(a, &lp.dm, lp.screenDMs, func(d bili.Danmaku) dy.Danmaku {
+		return dy.Danmaku{At: d.At, Text: d.Text}
+	}, t, w, h, pt)
 }
 
 // --- Live Lobby View ---
@@ -654,7 +671,7 @@ func (a *app) biliLiveLobbyView(c *ui.Context, b *biliApp) {
 		b.liveLobby = newBiliLiveList()
 	}
 	l := b.liveLobby
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	inset := biliPageInset(winW)
 	ui.Row(c.Key("bili-live-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(12).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "bilibili 直播").FontSize(17).FontWeight(700).TextColor(pal.strong)
@@ -681,7 +698,7 @@ func (a *app) biliLiveRoomGrid(c *ui.Context, b *biliApp, key string, l *biliLiv
 	if l == nil {
 		return
 	}
-	w, _ := c.Size()
+	w, _ := a.roomSize(c)
 	inset := biliPageInset(w)
 	inner := max(480, w-contentLeft-inset*2-barGutter)
 	cols := max(3, min(5, int((inner+18)/(248+18))))
@@ -796,7 +813,7 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 		lp = &biliLivePlayer{room: p.live, startedAt: time.Now()}
 		b.live = lp
 	}
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	if !lp.drawerInit {
 		lp.drawerOpen = winW >= biliDrawerDefaultMinW
 		lp.drawerInit = true
@@ -994,10 +1011,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				if overBar {
 					pt = dmPointer{}
 				}
-				t := time.Since(lp.startedAt) - late
-				return flyDanmakuArea(a, &lp.dm, lp.screenDMs, func(d bili.Danmaku) dy.Danmaku {
-					return dy.Danmaku{At: d.At, Text: d.Text}
-				}, t, w, h, pt)
+				return a.biliLiveFly(lp, w, h, late, pt)
 			})
 		}
 		if lp.pl.vp != nil && !lp.paused {
@@ -1077,7 +1091,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 			}
 			fit := a.fitFor(c, lp.pl.vp, bounds.W, base, sidePanel(&lp.drawerOpen, 332))
 			show := fitBar(bounds.W-fit.width(), base, []float32{
-				biliLiveBarDrawer: 63, biliLiveBarPip: onOff(portrait, float32(0), 38), biliLiveBarPortrait: onOff(portrait, float32(0), 38),
+				biliLiveBarDrawer: 63, biliLiveBarSplit: onOff(portrait, float32(0), 38), biliLiveBarPip: onOff(portrait, float32(0), 38), biliLiveBarPortrait: onOff(portrait, float32(0), 38),
 				biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75,
 			})
 			bar.Children(func() {
@@ -1115,9 +1129,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 						for _, opt := range lp.pb.AcceptQualities {
 							if choice(c, opt.Label, opt.QN == lp.pb.Quality).Clicked() {
 								lp.qualityOpen = false
-								lp.wantQN = opt.QN
-								a.toast = "直播清晰度：" + opt.Label
-								a.biliLoadLiveStream(lp)
+								a.biliLiveSetQuality(lp, opt)
 							}
 						}
 					})
@@ -1134,6 +1146,9 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				}
 				if !portrait {
 					a.fitButton(c, "blive-fit", fit)
+					if show[biliLiveBarSplit] {
+						a.splitButton(c)
+					}
 					if iconButton(c.Key("blive-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, "网页全屏").Clicked() {
 						a.toggleTheater()
 					}
@@ -1208,6 +1223,7 @@ func (a *app) biliLiveSubtitleMenu(c *ui.Context, lp *biliLivePlayer) {
 // 网页全屏 and 全屏 always show.
 const (
 	biliLiveBarDrawer = iota
+	biliLiveBarSplit  // 分屏 (#166)
 	biliLiveBarPip
 	biliLiveBarPortrait
 	biliLiveBarDanmaku
@@ -1245,7 +1261,7 @@ func (a *app) biliLiveVolumeButton(c *ui.Context, lp *biliLivePlayer) {
 			AlignSelf(ui.Center).FocusRing(false).Label("音量大小")
 		if sl.Changed() {
 			a.setVolume(v, false)
-			lp.applyVolume(a.loudness(), a.muted)
+			lp.applyVolume(a.sound(modeBili))
 		}
 		accent := pal.accent
 		sl.Draw(func(p *ui.Painter, r ui.Rect) {
@@ -1262,13 +1278,13 @@ func (a *app) biliLiveVolumeButton(c *ui.Context, lp *biliLivePlayer) {
 				a.volume = 0.5
 			}
 			a.setVolume(a.volume, !a.muted)
-			lp.applyVolume(a.loudness(), a.muted)
+			lp.applyVolume(a.sound(modeBili))
 		}
 	})
 }
 
 func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, showAnchor bool) {
-	winW, _ := c.Size()
+	winW, _ := a.roomSize(c)
 	drawerW := float32(332)
 	if a.theater {
 		drawerW = clampedDrawerW(winW, 332)

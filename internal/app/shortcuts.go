@@ -31,10 +31,11 @@ const (
 	scopeDouyin                     // 抖音 short videos
 	scopeDouyinOnly                 // 抖音 recommend/feedback only
 	scopeHG                         // 红果短剧's episodes
+	scopeWindow                     // the window, whatever it shows: 分屏
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
-	return s == o || s == scopePlayer || o == scopePlayer ||
+	return s == o || s == scopePlayer || o == scopePlayer || s == scopeWindow || o == scopeWindow ||
 		s == scopeDouyin && o == scopeDouyinOnly || s == scopeDouyinOnly && o == scopeDouyin
 }
 
@@ -67,6 +68,7 @@ const (
 	actRotateVideo
 	actResetRotation
 	actDownload
+	actSplit
 	actCount
 	actNone keyActionID = -1
 )
@@ -149,6 +151,7 @@ var keyActions = [actCount]keyAction{
 	actResetRotation: {"resetRotation", scopePlayer, "画面回正", []keyCombo{{ui.Shift, ui.KeyR}}, func(a *app, _ *slot) { a.videoRotation.rotate(true) }},
 
 	actHGComments: {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
+	actSplit:      {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
 }
 
 // fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
@@ -192,7 +195,7 @@ var keyGroups = []struct {
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, nil},
+	}, []keyActionID{actSplit}},
 }
 
 // keyName is a key a shortcut can be bound to: id as settings save it,
@@ -338,7 +341,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		b[id] = bind(combos)
 	}
 	// Existing custom bindings take precedence over defaults added later.
-	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload} {
+	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload, actSplit} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})

@@ -230,7 +230,19 @@ func (a *app) pausePlayback() func() {
 	if toggle != nil {
 		toggle()
 	}
-	return toggle
+	var sideToggle func()
+	if sp, ok := a.sidePlayback(); ok && sp.vp != nil && !sp.paused && sp.toggle != nil {
+		sideToggle = sp.toggle
+		sideToggle()
+	}
+	switch {
+	case toggle != nil && sideToggle != nil:
+		return func() { toggle(); sideToggle() }
+	case sideToggle != nil:
+		return sideToggle
+	default:
+		return toggle
+	}
 }
 
 // playToggle is what pauses the player showing, nil while none plays.
@@ -447,6 +459,7 @@ func (a *app) hibernateForTray() {
 		a.win.SetFullScreen(false)
 	}
 	a.brandMenuOpen = false
+	a.split.menu = sideMenuNone
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
 	a.cancelLogin()
 	a.dl.open = false
@@ -471,6 +484,8 @@ func (a *app) hibernateForTray() {
 
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
+	a.splitVideo.hide()
+	a.splitVideo.player = nil
 
 	// Destroy hidden WebView immediately instead of waiting for webIdle.
 	a.web.destroy()
