@@ -67,6 +67,7 @@ const (
 	actRotateVideo
 	actResetRotation
 	actDownload
+	actHGDownload
 	actCount
 	actNone keyActionID = -1
 )
@@ -149,6 +150,7 @@ var keyActions = [actCount]keyAction{
 	actResetRotation: {"resetRotation", scopePlayer, "画面回正", []keyCombo{{ui.Shift, ui.KeyR}}, func(a *app, _ *slot) { a.videoRotation.rotate(true) }},
 
 	actHGComments: {"hgComments", scopeHG, "打开/关闭评论", key1(ui.KeyX), func(a *app, _ *slot) { a.hgToggleComments(a.hg.player) }},
+	actHGDownload: {"hgDownload", scopeHG, "下载这一集到「下载」", []keyCombo{{ui.Shift, ui.KeyD}}, func(a *app, _ *slot) { a.hgDownload(a.hg.player, a.hg.player.epIdx) }},
 }
 
 // fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
@@ -187,7 +189,7 @@ var keyGroups = []struct {
 		{"?", "快捷键列表"},
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
-	{"红果短剧", nil, []keyActionID{actHGComments}},
+	{"红果短剧", nil, []keyActionID{actHGComments, actHGDownload}},
 	{"窗口", []fixedKey{
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
@@ -338,7 +340,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		b[id] = bind(combos)
 	}
 	// Existing custom bindings take precedence over defaults added later.
-	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload} {
+	for _, id := range []keyActionID{actNotInterested, actRecommend, actRotateVideo, actResetRotation, actDownload, actHGDownload} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured && len(keyOwners(&b, id, actNone, act.keys[0])) > 0 {
 			b[id] = bind([]keyCombo{})

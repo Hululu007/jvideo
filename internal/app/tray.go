@@ -275,11 +275,11 @@ const blurSettle = 150 * time.Millisecond
 
 func (a *app) blurPipBlocked() bool {
 	if a.portrait || a.pickingDownloadDir || a.settingsOpen || a.closePromptOpen ||
-		a.upd.modalOpen() || a.picViewer.open || a.hubUI.open ||
+		a.upd.modalOpen() || a.picViewer.open || a.hubUI.open || a.dl.open ||
 		a.hgModalOpen() || a.biliModalOpen() {
 		return true
 	}
-	if a.isShortVideo() && (a.loginOpen || a.dlConfirm != nil || a.dl.open || a.group.open || a.relations.open || (a.liveChat != nil && a.liveChat.gifts.open)) {
+	if a.isShortVideo() && (a.loginOpen || a.dlConfirm != nil || a.group.open || a.relations.open || (a.liveChat != nil && a.liveChat.gifts.open)) {
 		return true
 	}
 	return false

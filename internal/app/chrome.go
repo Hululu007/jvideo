@@ -461,6 +461,12 @@ func (a *app) topRight(c *ui.Context) {
 		if a.pinButton(c).Clicked() {
 			a.toggleAlwaysOnTop()
 		}
+		if a.mode == modeHongguo && a.hg != nil && a.hg.showsGrid() {
+			// Smaller cards, about twice the dramas to a screen (#199).
+			if iconButton(c.Key("hg-dense"), iconGridDense, 16, onOff(a.hgDenseGrid, pal.strong, pal.muted), onOff(a.hgDenseGrid, "标准排列", "紧凑排列")).Clicked() {
+				a.hgDenseGrid = !a.hgDenseGrid
+			}
+		}
 		if a.isShortVideo() {
 			switch {
 			case a.signedIn || a.me.Name != "":

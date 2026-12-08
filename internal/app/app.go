@@ -570,6 +570,7 @@ type app struct {
 	hgSignerURL          string
 	hgSignerToken        string
 	hgSourceReader       bool // Media Engine here rejected 红果's HEVC: open episodes with Source Reader (#52)
+	hgDenseGrid          bool // 红果's series grids show smaller cards, more to a screen (#199)
 	hgSignerURLBox       ui.Handle
 	hgSignerTokenBox     ui.Handle
 	hgSignerURLFocused   bool
