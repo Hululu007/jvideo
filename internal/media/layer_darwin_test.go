@@ -231,3 +231,54 @@ func TestLayerMasksOnlyWhenCropped(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The video host view sits above embedded WKWebViews in the content view
+// hierarchy, so its hitTest: must return nil; otherwise WebKit's
+// WKMouseTrackingObserver drops mousemove/pointermove events (MyDouyin #363).
+func TestVideoHostViewTransparentToHitTest(t *testing.T) {
+	if _, err := purego.Dlopen("/System/Library/Frameworks/AppKit.framework/AppKit", purego.RTLD_NOW|purego.RTLD_GLOBAL); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	block := objc.NewBlock(func(_ objc.Block) {
+		defer autorelease()()
+		cls, err := videoHostViewClass()
+		if err != nil {
+			done <- err
+			return
+		}
+		rect := layerRect{W: 400, H: 300}
+		parent := objc.ID(objc.GetClass("NSView")).Send(sel("alloc")).Send(sel("initWithFrame:"), rect)
+		defer parent.Send(sel("release"))
+		under := objc.ID(objc.GetClass("NSView")).Send(sel("alloc")).Send(sel("initWithFrame:"), rect)
+		defer under.Send(sel("release"))
+		host := objc.ID(cls).Send(sel("alloc")).Send(sel("initWithFrame:"), rect)
+		defer host.Send(sel("release"))
+		parent.Send(sel("addSubview:"), under)
+		parent.Send(sel("addSubview:"), host)
+
+		pt := layerPoint{X: 200, Y: 150}
+		if hit := host.Send(sel("hitTest:"), pt); hit != 0 {
+			done <- errors.New("video host view returned non-nil from hitTest:")
+			return
+		}
+		if hit := parent.Send(sel("hitTest:"), pt); hit != under {
+			done <- errors.New("parent hitTest: did not fall through video host view to underlying view")
+			return
+		}
+		done <- nil
+	})
+	defer block.Release()
+	func() {
+		defer autorelease()()
+		objc.ID(objc.GetClass("NSOperationQueue")).Send(sel("mainQueue")).Send(sel("addOperationWithBlock:"), block)
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("main queue did not execute hitTest check")
+	}
+}
