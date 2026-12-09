@@ -2038,7 +2038,7 @@ func (p *streamProxy) serveVODCached(
 				return true
 			}
 			if pos > 0 {
-				if _, err := io.CopyN(io.Discard, resp.Body, pos); err != nil {
+				if _, err := io.CopyN(io.Discard, &progressReader{r: resp.Body, onBytes: route.noteBytes}, pos); err != nil {
 					_ = resp.Body.Close()
 					stop()
 					cancel()

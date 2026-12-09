@@ -1532,6 +1532,9 @@ func (a *app) biliSeekRelative(delta time.Duration) {
 
 func (a *app) setBiliDefaultQuality(qn int) {
 	qn = parseBiliQuality(qn)
+	if a.bili != nil {
+		setBiliPreferredQN(a.bili, qn)
+	}
 	if a.biliQuality == qn {
 		return
 	}

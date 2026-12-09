@@ -527,6 +527,9 @@ func (r *vodHybridReader) Read(p []byte) (int, error) {
 	if r.closed || r.pos > r.end {
 		return 0, io.EOF
 	}
+	if len(p) == 0 {
+		return 0, nil
+	}
 	if len(r.buf) > 0 {
 		n := copy(p, r.buf)
 		r.buf = r.buf[n:]
@@ -581,11 +584,24 @@ func (r *vodHybridReader) Read(p []byte) (int, error) {
 	}
 	switch resp.StatusCode {
 	case http.StatusPartialContent:
+		rs, re, total, ok := parseContentRange(resp.Header.Get("Content-Range"))
+		if !ok || rs != r.pos {
+			_ = resp.Body.Close()
+			return 0, fmt.Errorf("media: upstream Content-Range mismatch %q at %d", resp.Header.Get("Content-Range"), r.pos)
+		}
+		if wantTotal := r.cache.totalSize(); wantTotal > 0 && total != wantTotal {
+			_ = resp.Body.Close()
+			return 0, fmt.Errorf("media: upstream Content-Range total %d != %d", total, wantTotal)
+		}
 		r.upBody = resp.Body
-		r.upEnd = holeEnd
+		r.upEnd = min(holeEnd, re)
 	case http.StatusOK:
+		if wantTotal := r.cache.totalSize(); wantTotal > 0 && resp.ContentLength >= 0 && resp.ContentLength != wantTotal {
+			_ = resp.Body.Close()
+			return 0, fmt.Errorf("media: upstream Content-Length %d != %d", resp.ContentLength, wantTotal)
+		}
 		if r.pos > 0 {
-			if _, err := io.CopyN(io.Discard, resp.Body, r.pos); err != nil {
+			if _, err := io.CopyN(io.Discard, &progressReader{r: resp.Body, onBytes: r.cache.onBytes}, r.pos); err != nil {
 				_ = resp.Body.Close()
 				return 0, err
 			}

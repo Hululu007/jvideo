@@ -3610,3 +3610,80 @@ func TestBiliDASHTimeoutDegradesToLowerBitrate(t *testing.T) {
 		}
 	})
 }
+
+func TestBiliDefaultQualitySettingOverridesSessionPreferredQN(t *testing.T) {
+	t.Parallel()
+	var (
+		mu       sync.Mutex
+		reqCalls []int
+	)
+	svc := &stubBiliService{
+		playURLFn: func(_ context.Context, bvid string, cid int64, qn int) (bili.Playback, error) {
+			mu.Lock()
+			reqCalls = append(reqCalls, qn)
+			mu.Unlock()
+			gotQN := qn
+			if gotQN == 0 {
+				gotQN = 116
+			}
+			return bili.Playback{
+				BVID:         bvid,
+				CID:          cid,
+				Quality:      gotQN,
+				QualityLabel: bili.QualityLabel(gotQN),
+				URL:          fmt.Sprintf("https://cdn.example/%s-%d.m4s", bvid, gotQN),
+				Duration:     2 * time.Minute,
+				DASH: &bili.DASHStream{
+					Video: bili.DASHMedia{ID: gotQN, URLs: []string{fmt.Sprintf("https://cdn.example/%s-%d.m4s", bvid, gotQN)}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.64001f"},
+				},
+			}, nil
+		},
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	a.switchMode(modeBili)
+
+	// Pick 480P (32) in the player, then return to browse list (player == nil).
+	a.biliOpenVideo(bili.Video{AID: 1, BVID: "BV1defq0001", CID: 101, Title: "视频一"})
+	waitUntil(t, a, tt, "first video ready", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil
+	})
+	a.biliSetQuality(32, "480P")
+	waitUntil(t, a, tt, "switched to 480P", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil && a.bili.player.pb.Quality == 32
+	})
+	a.biliStopPlayer()
+	if a.bili.player != nil {
+		t.Fatal("expected player closed before changing default quality setting")
+	}
+
+	// Changing Settings -> Bilibili default quality to 1080P (80) must replace session 32.
+	a.setBiliDefaultQuality(80)
+	a.biliOpenVideo(bili.Video{AID: 2, BVID: "BV1defq0002", CID: 102, Title: "视频二"})
+	waitUntil(t, a, tt, "second video opened at 1080P", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil
+	})
+	if got := a.bili.player.wantQN; got != 80 {
+		t.Fatalf("after setBiliDefaultQuality(80): wantQN = %d, want 80", got)
+	}
+
+	// Pick 480P again, close player, then reset Settings back to 智能 (0).
+	a.biliSetQuality(32, "480P")
+	waitUntil(t, a, tt, "switched back to 480P", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil && a.bili.player.pb.Quality == 32
+	})
+	a.biliStopPlayer()
+	a.setBiliDefaultQuality(0)
+	a.biliOpenVideo(bili.Video{AID: 3, BVID: "BV1defq0003", CID: 103, Title: "视频三"})
+	waitUntil(t, a, tt, "third video opened at auto (0)", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil
+	})
+	if got := a.bili.player.wantQN; got != 0 {
+		t.Fatalf("after setBiliDefaultQuality(0): wantQN = %d, want 0", got)
+	}
+	mu.Lock()
+	lastQN := reqCalls[len(reqCalls)-1]
+	mu.Unlock()
+	if lastQN != 0 {
+		t.Fatalf("third video PlayURL qn = %d, want 0", lastQN)
+	}
+}
