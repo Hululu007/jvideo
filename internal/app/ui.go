@@ -91,6 +91,9 @@ func (a *app) view(c *ui.Context) {
 	if m := a.collectFolders; m != nil && (a.mode != modeDouyin || p == nil || !p.plays() || a.clear || p.idx >= len(p.list) || p.list[p.idx] != m.slot) {
 		a.collectFolders = nil
 	}
+	if a.spaceTap.held && !c.KeyDown(ui.KeySpace) {
+		a.spaceTap.held = false
+	}
 	if confirm := a.followConfirmation; confirm.slot != nil {
 		if left := confirm.until.Sub(a.clockNow()); left > 0 && a.signedIn && a.mode == modeDouyin && a.shownVideo() == confirm.slot {
 			c.After(left)
@@ -221,8 +224,12 @@ func (a *app) view(c *ui.Context) {
 			// which would take Space as a click; on the window, as nothing has
 			// the focus.
 			for _, k := range a.bound(actPlayPause).combos {
-				root.OnShortcut(k.mods, k.key, toggle)
-				c.OnWindowShortcut(k.mods, k.key, toggle)
+				fn := toggle
+				if a.isShortVideo() && k.mods == 0 && k.key == ui.KeySpace {
+					fn = func() { a.pressSpacePlayPause(c) }
+				}
+				root.OnShortcut(k.mods, k.key, fn)
+				c.OnWindowShortcut(k.mods, k.key, fn)
 			}
 		}
 		content := func() {
@@ -1418,6 +1425,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		s := p.list[p.idx]
 		bounds := box.Bounds()
+		if bounds.W > 0 && bounds.H > 0 {
+			a.pictureBounds = bounds
+		}
 		now := c.Now()
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && (py >= bounds.H-68 || a.overVideoRotation(px, py, bounds, onOff(s.v.Live != nil, rotationLiveBottom, rotationVODBottom)))
@@ -1505,6 +1515,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 				}
 				a.loadDanmaku(s, at)
 			}
+		}
+		if !a.listen && !a.pipOn {
+			a.drawSeekBuffering(c, s, at)
 		}
 		if !s.v.IsAlbum() {
 			subAt := at
@@ -1674,6 +1687,22 @@ const listFade = 24
 func listFoot(c *ui.Context) {
 	ui.Box(c).Absolute().Left(0).Right(barGutter).Bottom(0).Height(listFade).ZIndex(1).
 		Gradient(pal.raised.Alpha(0), pal.raised, 180).PassThrough()
+}
+
+func (a *app) drawSeekBuffering(c *ui.Context, s *slot, at time.Duration) {
+	show, wait := a.seekBuffering(s, at, a.clockNow())
+	if wait > 0 {
+		c.After(wait)
+		return
+	}
+	if !show {
+		return
+	}
+	ui.Column(c.Key("seek-buffering")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
+		ui.Row(c).Height(34).PaddingX(16).Radius(17).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.62)).Children(func() {
+			ui.Text(c, tl("正在缓冲…")).FontSize(13).FontWeight(600).TextColor(white)
+		})
+	})
 }
 
 func (a *app) playbackStatus(c *ui.Context, s *slot) {
@@ -2230,7 +2259,7 @@ func (a *app) pipView(c *ui.Context) {
 			step = func(d int) { a.stepVideo(p, d, time.Now()) }
 			canPrev, canNext = p.idx > 0, p.idx+1 < len(p.list)
 		}
-		if fly != nil && !a.clear {
+		if fly != nil && (hp != nil || !a.clear) {
 			a.danmakuLayer(c, "pip-danmaku", !paused, func(w, h float32, late time.Duration, _ dmPointer) ([]dmFlying, time.Duration) {
 				return fly(w, h, late)
 			})
@@ -2324,6 +2353,36 @@ func (a *app) theaterSide(c *ui.Context, key string, w float32, panel func()) ui
 // theaterVideoW is the least the video keeps beside a panel in 网页全屏: room
 // for a bar's always-shown controls and 去黑边.
 const theaterVideoW = 360
+
+// dialogCaptionSafeTop returns the top inset a centered DialogBase backdrop
+// needs so the dialog panel (and its top-right close button) sits below native
+// top-right window caption buttons (Windows/Linux minimize/maximize/close).
+func dialogCaptionSafeTop(c *ui.Context) float32 {
+	if bar := c.TitleBar(); bar.Right > 0 {
+		return max(bar.Bottom, bar.Height, float32(36)) + 8
+	}
+	if runtime.GOOS == "windows" {
+		return topBarHeight + 8
+	}
+	return 0
+}
+
+// dialogSafeSize computes a centered DialogBase panel's size and backdrop top
+// padding so the panel stays inside compact viewports and clears native
+// top-right window caption buttons.
+func dialogSafeSize(c *ui.Context, wantW, wantH, marginX, marginY float32) (panelW, panelH, topPad float32) {
+	w, h := c.Size()
+	topPad = dialogCaptionSafeTop(c)
+	availW := max(float32(160), w-marginX)
+	panelW = min(wantW, availW)
+	bottomPad := float32(0)
+	if topPad > 0 {
+		bottomPad = 16
+	}
+	availH := max(float32(160), h-max(marginY, topPad+bottomPad))
+	panelH = min(wantH, availH)
+	return panelW, panelH, topPad
+}
 
 // panelBeside tells whether theaterSide lays a panel w wide beside the video
 // in a window winW wide, rather than over it.

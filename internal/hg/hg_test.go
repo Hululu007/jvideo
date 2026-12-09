@@ -1263,3 +1263,53 @@ func TestHistoryFinishedSeries(t *testing.T) {
 		t.Fatalf("back on episode 1 still Finished: %+v", e)
 	}
 }
+
+func TestGetSeriesBatchFiltersInvalidIDsAndMapsHeat(t *testing.T) {
+	var seenBody string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.Contains(r.URL.Path, "device_register"):
+			fmt.Fprint(w, `{"device_id":7100000000000001,"install_id":7200000000000001,"device_id_str":"7100000000000001","install_id_str":"7200000000000001"}`)
+		case strings.Contains(r.URL.Path, "multi_video_detail"):
+			b, _ := io.ReadAll(r.Body)
+			seenBody = string(b)
+			fmt.Fprint(w, `{"code":0,"data":{
+				"7100000000000011":{"video_data":{"series_id":"7100000000000011","series_title":"热剧甲","episode_cnt":80,"series_status":1,"hot_score":3800000}},
+				"7100000000000012":{"video_data":{"series_id":"7100000000000012","series_title":"冷剧乙","episode_cnt":50,"series_status":1,"hot_score":0}}
+			}}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	sc, err := sdk.NewClient(sdk.Options{
+		Transport: newSDKTransport(true), ProfileStore: newProfileStore(""),
+		APIOrigin: srv.URL, RegisterOrigin: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{clientRuntime: clientRuntime{sdk: sc}}
+
+	got, err := c.GetSeriesBatch(t.Context(), []string{"bad-id", "7100000000000011", "7100000000000011", "7100000000000012"})
+	if err != nil {
+		t.Fatalf("GetSeriesBatch error = %v", err)
+	}
+	if strings.Contains(seenBody, "bad-id") {
+		t.Fatalf("invalid ID leaked into batch request: %s", seenBody)
+	}
+	if len(got) != 2 {
+		t.Fatalf("GetSeriesBatch len = %d, want 2: %+v", len(got), got)
+	}
+	if got[0].ID != "7100000000000011" || got[0].Score != "380.0万热度" || got[0].EpisodeCount != 80 {
+		t.Fatalf("got[0] = %+v", got[0])
+	}
+	if got[1].ID != "7100000000000012" || got[1].Score != "" || got[1].EpisodeCount != 50 {
+		t.Fatalf("got[1] = %+v", got[1])
+	}
+	if empty, err := c.GetSeriesBatch(t.Context(), []string{"not-numeric", ""}); err != nil || len(empty) != 0 {
+		t.Fatalf("all-invalid batch = (%+v, %v), want (nil, nil)", empty, err)
+	}
+}

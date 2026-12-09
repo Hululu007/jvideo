@@ -670,11 +670,12 @@ func (a *app) hgNewView(c *ui.Context, h *hgApp) {
 			}
 		})
 	}
-	l := h.newResult
-	a.hgSeriesGrid(c, h, "new:"+h.newDate, l, "该日期暂无上新剧集", func() {
+	a.hgNewKindFilterBar(c, h)
+	l := a.hgBuildFilteredNewList(h)
+	a.hgSeriesGrid(c, h, a.hgNewGridKey(h), l, h.newFilter.kind.emptyText(), func() {
 		a.hgLoadNewReleases(false)
 	}, func() {
-		a.hgLoadNewReleases(len(l.items) == 0)
+		a.hgLoadNewReleases(len(h.newResult.items) == 0)
 	})
 }
 
@@ -1212,7 +1213,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 		// Related recommendations
 		if len(p.recommends) > 0 {
 			ui.Column(c.Key("hg-recs")).Gap(12).Children(func() {
-				ui.Text(c, tl("相关推荐")).FontSize(15).FontWeight(700).TextColor(pal.strong)
+				ui.Text(c, tl(hgDetailRecTitle(p))).FontSize(15).FontWeight(700).TextColor(pal.strong)
 				ui.ScrollHorizontal(c.Key("hg-recs-row")).Height(268+barGutter).Padding(0, 0, barGutter, 0).Gap(14).AlignItems(ui.Start).Children(func() {
 					for i, rec := range p.recommends {
 						a.hgSeriesCard(c.Key(fmt.Sprintf("rec:%s:%d", rec.ID, i)), h, rec).Width(154)
@@ -1365,16 +1366,18 @@ func (a *app) hgSeriesCard(c *ui.Context, h *hgApp, s hg.Series) ui.Element {
 			if s.IsUpcoming() && a.hgReserved(s.ID) {
 				badge = "已预约 · " + badge
 			}
-			if badge != "" || s.Score != "" {
+			score := strings.TrimSpace(s.Score)
+			if badge != "" || score != "" {
+				metaFont := onOff(dense, float32(10), 11)
 				ui.Row(c).Absolute().Left(0).Right(0).Bottom(0).Padding(22, 8, 7, 8).Gap(6).AlignItems(ui.Center).
 					Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.72), 180).Children(func() {
 					if badge != "" {
-						ui.Text(c, tl(badge)).FontSize(11).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+						ui.Text(c, tl(badge)).FontSize(metaFont).FontWeight(600).TextColor(white).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					} else {
 						ui.Spacer(c)
 					}
-					if s.Score != "" {
-						ui.Text(c, tl(s.Score)).FontSize(11).FontWeight(600).TextColor(ui.Hex("#ffd166")).SingleLine()
+					if score != "" {
+						ui.Text(c, tl(score)).FontSize(metaFont).FontWeight(600).TextColor(ui.Hex("#ffd166")).SingleLine().Shrink(1).MinWidth(0).MaxWidth(onOff(dense, float32(72), 116))
 					}
 				})
 			}

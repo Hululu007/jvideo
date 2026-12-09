@@ -876,28 +876,39 @@ func (a *app) biliLiveFollowButton(c *ui.Context, b *biliApp, lp *biliLivePlayer
 		ui.Text(c, tl(lbl)).FontSize(12.5).FontWeight(600).TextColor(onOff(lp.following, pal.muted, white)).SingleLine()
 	})
 	if fb.Clicked() {
-		if a.biliRequireLogin("请先扫码登录 B 站账号") {
-			target := !lp.following
-			lp.followBusy = true
-			uid, svc := lp.room.UID, b.svc
-			go func() {
-				ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
-				err := svc.FollowAuthor(ctx, uid, target)
-				cancel()
-				a.post(func() {
-					if a.bili != b || b.live != lp {
-						return
-					}
-					lp.followBusy = false
-					if err != nil {
-						a.toast = err.Error()
-						return
-					}
-					lp.following = target
-				})
-			}()
-		}
+		a.biliToggleLiveFollow(lp)
 	}
+}
+
+func (a *app) biliToggleLiveFollow(lp *biliLivePlayer) {
+	b := a.bili
+	if !a.biliRequireLogin("请先扫码登录 B 站账号") || b == nil || b.svc == nil || lp == nil || lp.followBusy || lp.room.UID <= 0 {
+		return
+	}
+	target := !lp.following
+	lp.followBusy = true
+	uid, svc := lp.room.UID, b.svc
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
+		err := svc.FollowAuthor(ctx, uid, target)
+		cancel()
+		a.post(func() {
+			if a.bili != b || b.live != lp {
+				return
+			}
+			lp.followBusy = false
+			if err != nil {
+				a.toast = err.Error()
+				return
+			}
+			lp.following = target
+			if target {
+				a.toast = "已关注 " + lp.room.UName
+			} else {
+				a.toast = "已取消关注"
+			}
+		})
+	}()
 }
 
 func (a *app) biliLiveHeaderBar(c *ui.Context, b *biliApp, lp *biliLivePlayer) {

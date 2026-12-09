@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/aes"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1510,5 +1511,100 @@ func TestBuildDASHMuxedInitRenamesHEV1ToHVC1WithoutMutatingInput(t *testing.T) {
 	}
 	if bytes.Contains(initMP4, []byte("hev1")) {
 		t.Fatalf("init.mp4 still contains hev1 box type")
+	}
+}
+
+// #408: slow links actively trickle-feeding DASH init+sidx must complete past
+// dashInitIdle without hitting context.DeadlineExceeded, while a silent server
+// still fails with context.DeadlineExceeded.
+func TestDASHInitSlowTrickleSurvivesIdleTimeout(t *testing.T) {
+	oldIdle, oldMax, oldRetryDelay := dashInitIdle, dashInitMax, proxyRetryDelay
+	dashInitIdle = 120 * time.Millisecond
+	dashInitMax = 2 * time.Second
+	proxyRetryDelay = 10 * time.Millisecond
+	t.Cleanup(func() {
+		dashInitIdle, dashInitMax, proxyRetryDelay = oldIdle, oldMax, oldRetryDelay
+	})
+
+	vInit := makeSynthVideoInit(1000, 0)
+	vSidx := makeSynthSIDX(0, 1000, 0, 0, []struct{ size, dur uint32 }{{size: 64, dur: 1000}})
+	vFile := append(bytes.Clone(vInit), vSidx...)
+	vFile = append(vFile, make([]byte, 64)...)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/dead.m4s" {
+			<-r.Context().Done()
+			return
+		}
+		start, end, partial, ok := parseSingleByteRange(r.Header.Get("Range"), int64(len(vFile)))
+		if !ok {
+			http.Error(w, "bad range", http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		if partial {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(vFile)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		fl, _ := w.(http.Flusher)
+		chunk := max((end-start+1)/6, 1)
+		for pos := start; pos <= end; pos += chunk {
+			hi := min(pos+chunk, end+1)
+			if _, err := w.Write(vFile[pos:hi]); err != nil {
+				return
+			}
+			if fl != nil {
+				fl.Flush()
+			}
+			time.Sleep(45 * time.Millisecond) // 6 chunks ≈ 270 ms > 120 ms idle
+		}
+	}))
+	defer srv.Close()
+
+	initRange := fmt.Sprintf("0-%d", len(vInit)-1)
+	indexRange := fmt.Sprintf("%d-%d", len(vInit), len(vInit)+len(vSidx)-1)
+	pu, rel, err := localProxy.registerOptions(t.Context(), "", StreamOptions{
+		Client: srv.Client(),
+		DASH: &DASHSource{
+			Video: DASHTrack{
+				URLs:       []string{srv.URL + "/slow.m4s"},
+				InitRange:  initRange,
+				IndexRange: indexRange,
+				Codecs:     "avc1.64001f",
+				Width:      640,
+				Height:     360,
+			},
+			ForceMuxedFMP4: true,
+		},
+	}, true)
+	if err != nil {
+		t.Fatalf("slow DASH init should succeed via progress-aware deadline, got: %v", err)
+	}
+	route := localProxy.routeOf(pu)
+	if b, last := route.progress(); b < int64(len(vInit)+len(vSidx)) || last.IsZero() {
+		rel()
+		t.Fatalf("DASH route progress = (%d, %v), want >= %d", b, last, len(vInit)+len(vSidx))
+	}
+	rel()
+
+	// Truly silent server must still fail promptly with context.DeadlineExceeded.
+	_, relDead, err := localProxy.registerOptions(t.Context(), "", StreamOptions{
+		Client: srv.Client(),
+		DASH: &DASHSource{
+			Video: DASHTrack{
+				URLs:       []string{srv.URL + "/dead.m4s"},
+				InitRange:  initRange,
+				IndexRange: indexRange,
+				Codecs:     "avc1.64001f",
+			},
+			ForceMuxedFMP4: true,
+		},
+	}, true)
+	if relDead != nil {
+		relDead()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("dead DASH server err = %v, want context.DeadlineExceeded", err)
 	}
 }

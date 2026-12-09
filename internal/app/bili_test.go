@@ -3447,3 +3447,166 @@ func TestBiliFullScreenHidesTheSidePanel(t *testing.T) {
 		t.Fatal("leaving 全屏 opened the side panel the user had closed")
 	}
 }
+
+
+// #408: a user-chosen low Bilibili quality (e.g. 480P/360P) must stay sticky
+// when opening subsequent videos instead of jumping back to 4K/1080P60.
+func TestBiliChosenQualityPersistsAcrossVideos(t *testing.T) {
+	t.Parallel()
+	var (
+		mu       sync.Mutex
+		reqCalls []struct {
+			bvid string
+			qn   int
+		}
+	)
+	svc := &stubBiliService{
+		playURLFn: func(_ context.Context, bvid string, cid int64, qn int) (bili.Playback, error) {
+			mu.Lock()
+			reqCalls = append(reqCalls, struct {
+				bvid string
+				qn   int
+			}{bvid: bvid, qn: qn})
+			mu.Unlock()
+			gotQN := qn
+			if gotQN == 0 {
+				gotQN = 116
+			}
+			return bili.Playback{
+				BVID:         bvid,
+				CID:          cid,
+				Quality:      gotQN,
+				QualityLabel: bili.QualityLabel(gotQN),
+				URL:          fmt.Sprintf("https://cdn.example/%s-%d.m4s", bvid, gotQN),
+				Duration:     3 * time.Minute,
+				DASH: &bili.DASHStream{
+					Video: bili.DASHMedia{ID: gotQN, URLs: []string{fmt.Sprintf("https://cdn.example/%s-%d.m4s", bvid, gotQN)}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.64001f"},
+				},
+			}, nil
+		},
+	}
+	a, tt, _ := newBiliTestApp(t, svc)
+	a.switchMode(modeBili)
+
+	a.biliOpenVideo(bili.Video{AID: 1, BVID: "BV1first0001", CID: 101, Title: "第一个视频"})
+	waitUntil(t, a, tt, "first video opened", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil && a.bili.player.pb.Quality == 116
+	})
+
+	// User explicitly switches down to 480P (qn=32).
+	a.biliSetQuality(32, "480P")
+	waitUntil(t, a, tt, "first video switched to 480P", func() bool {
+		return a.bili.player != nil && a.bili.player.pl.vp != nil && a.bili.player.pb.Quality == 32
+	})
+
+	// Opening a second video must keep qn=32 instead of jumping back to 116/120.
+	a.biliOpenVideo(bili.Video{AID: 2, BVID: "BV1second002", CID: 202, Title: "第二个视频"})
+	waitUntil(t, a, tt, "second video opened at sticky 480P", func() bool {
+		return a.bili.player != nil && a.bili.player.video.BVID == "BV1second002" && a.bili.player.pl.vp != nil
+	})
+	if got := a.bili.player.pb.Quality; got != 32 {
+		t.Fatalf("second video quality = %d, want sticky 32 (480P)", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	last := reqCalls[len(reqCalls)-1]
+	if last.bvid != "BV1second002" || last.qn != 32 {
+		t.Fatalf("second video PlayURL call = %+v, want {BV1second002 32}", last)
+	}
+}
+
+// #408: when a high-bitrate DASH rendition times out loading its index,
+// biliLoadStream skips same-tier alternate codecs and automatically degrades
+// to a lower-bitrate rendition (including re-requesting a lower AcceptQualities
+// tier when FallbackDASH has no lower tier).
+func TestBiliDASHTimeoutDegradesToLowerBitrate(t *testing.T) {
+	t.Parallel()
+
+	// Case 1: 4K AVC times out -> skips 4K HEVC (same tier) -> succeeds on 720P.
+	t.Run("skips-same-tier-codec-on-timeout", func(t *testing.T) {
+		svc := &stubBiliService{
+			playURLFn: func(_ context.Context, bvid string, cid int64, _ int) (bili.Playback, error) {
+				return bili.Playback{
+					BVID: bvid, CID: cid, Quality: 120, Duration: 5 * time.Minute,
+					DASH: &bili.DASHStream{Video: bili.DASHMedia{ID: 120, URLs: []string{"https://cdn.example/4k-avc.m4s"}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.640033"}},
+					FallbackDASH: []*bili.DASHStream{
+						{Video: bili.DASHMedia{ID: 120, URLs: []string{"https://cdn.example/4k-hevc.m4s"}, InitRange: "0-9", IndexRange: "10-19", Codecs: "hev1.1.6.L153.90"}},
+						{Video: bili.DASHMedia{ID: 64, URLs: []string{"https://cdn.example/720p.m4s"}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.64001f"}},
+					},
+				}, nil
+			},
+		}
+		a, tt, _ := newBiliTestApp(t, svc)
+		open := a.openBiliStream
+		var tried []string
+		a.openBiliStream = func(ctx context.Context, u string, opts media.StreamOptions, native bool) (players, error) {
+			tried = append(tried, u)
+			if strings.Contains(u, "4k-") {
+				return players{}, fmt.Errorf("media: load DASH video index: %w", context.DeadlineExceeded)
+			}
+			return open(ctx, u, opts, native)
+		}
+		a.switchMode(modeBili)
+		a.biliOpenVideo(bili.Video{AID: 1, BVID: "BV1slow4k001", CID: 11, Title: "慢网4K"})
+		waitUntil(t, a, tt, "degraded to 720P", func() bool {
+			return a.bili.player != nil && a.bili.player.pl.vp != nil
+		})
+		if got := a.bili.player.pb.Quality; got != 64 {
+			t.Fatalf("quality = %d, want 64", got)
+		}
+		for _, u := range tried {
+			if strings.Contains(u, "4k-hevc") {
+				t.Fatalf("should have skipped same-tier 4k-hevc after 4k timeout, tried=%v", tried)
+			}
+		}
+	})
+
+	// Case 2: primary 1080P60 times out with no lower FallbackDASH -> re-queries
+	// PlayURL at lower AcceptQualities tier (64/720P) and succeeds.
+	t.Run("requeries-lower-accept-quality-on-timeout", func(t *testing.T) {
+		var requestedQNs []int
+		svc := &stubBiliService{
+			playURLFn: func(_ context.Context, bvid string, cid int64, qn int) (bili.Playback, error) {
+				requestedQNs = append(requestedQNs, qn)
+				accept := []bili.QualityOption{
+					{QN: 116, Label: "1080P60"},
+					{QN: 64, Label: "720P"},
+					{QN: 32, Label: "480P"},
+				}
+				if qn == 64 {
+					return bili.Playback{
+						BVID: bvid, CID: cid, Quality: 64, QualityLabel: "720P",
+						AcceptQualities: accept,
+						Duration:        5 * time.Minute,
+						DASH:            &bili.DASHStream{Video: bili.DASHMedia{ID: 64, URLs: []string{"https://cdn.example/720p.m4s"}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.64001f"}},
+					}, nil
+				}
+				return bili.Playback{
+					BVID: bvid, CID: cid, Quality: 116, QualityLabel: "1080P60",
+					AcceptQualities: accept,
+					Duration:        5 * time.Minute,
+					DASH:            &bili.DASHStream{Video: bili.DASHMedia{ID: 116, URLs: []string{"https://cdn.example/1080p60.m4s"}, InitRange: "0-9", IndexRange: "10-19", Codecs: "avc1.640032"}},
+				}, nil
+			},
+		}
+		a, tt, _ := newBiliTestApp(t, svc)
+		open := a.openBiliStream
+		a.openBiliStream = func(ctx context.Context, u string, opts media.StreamOptions, native bool) (players, error) {
+			if strings.Contains(u, "1080p60") {
+				return players{}, fmt.Errorf("media: load DASH video index: %w", context.DeadlineExceeded)
+			}
+			return open(ctx, u, opts, native)
+		}
+		a.switchMode(modeBili)
+		a.biliOpenVideo(bili.Video{AID: 2, BVID: "BV1slow60002", CID: 22, Title: "慢网60帧"})
+		waitUntil(t, a, tt, "re-queried and played 720P", func() bool {
+			return a.bili.player != nil && a.bili.player.pl.vp != nil && a.bili.player.errMsg == ""
+		})
+		if got := a.bili.player.pb.Quality; got != 64 {
+			t.Fatalf("quality = %d, want 64", got)
+		}
+		if len(requestedQNs) != 2 || requestedQNs[0] != 0 || requestedQNs[1] != 64 {
+			t.Fatalf("PlayURL qn sequence = %v, want [0 64]", requestedQNs)
+		}
+	})
+}

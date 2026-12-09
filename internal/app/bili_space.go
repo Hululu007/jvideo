@@ -542,6 +542,11 @@ func (a *app) biliLoadFavFolderVideos(folderID int64, reset bool) {
 			l.appendUnique(items)
 			l.page = reqPage + 1
 			l.hasMore = hasMore
+			if b.player != nil && b.player.playlist != nil &&
+				b.player.playlist.source == biliPlaylistFavFolder &&
+				b.player.playlist.folderID == folderID {
+				b.player.playlist.appendItems(items, hasMore)
+			}
 		})
 	}()
 }
@@ -836,10 +841,28 @@ func (a *app) biliMineFavoritesBody(c *ui.Context, b *biliApp, m *biliMineState)
 
 	if m.activeFolderID > 0 {
 		fl := m.favList(m.activeFolderID)
-		a.biliVideoGrid(c, b, fmt.Sprintf("fav:%d", m.activeFolderID), fl, "该收藏夹暂无视频", func() {
-			a.biliLoadFavFolderVideos(m.activeFolderID, false)
+		folderID := m.activeFolderID
+		folderTitle := ""
+		folderCount := 0
+		for _, f := range m.folders {
+			if f.ID == folderID {
+				folderTitle = f.Title
+				folderCount = f.Count
+				break
+			}
+		}
+		if len(fl.items) > 0 {
+			a.biliPlaylistActionBar(c, fmt.Sprintf("fav-%d", folderID), inset, max(len(fl.items), folderCount), func(order biliPlayOrder) {
+				a.biliOpenFavFolderPlaylist(folderID, folderTitle, fl, -1, order)
+			})
+		}
+		fl.onOpen = func(idx int, _ bili.Video) {
+			a.biliOpenFavFolderPlaylist(folderID, folderTitle, fl, idx, biliPlayOrderSeq)
+		}
+		a.biliVideoGrid(c, b, fmt.Sprintf("fav:%d", folderID), fl, "该收藏夹暂无视频", func() {
+			a.biliLoadFavFolderVideos(folderID, false)
 		}, func() {
-			a.biliLoadFavFolderVideos(m.activeFolderID, len(fl.items) == 0)
+			a.biliLoadFavFolderVideos(folderID, len(fl.items) == 0)
 		})
 	}
 }
@@ -854,6 +877,11 @@ func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState
 		return
 	}
 	nItems := len(m.watchLater)
+	if nItems > 0 {
+		a.biliPlaylistActionBar(c, "wl", inset, nItems, func(order biliPlayOrder) {
+			a.biliOpenWatchLaterPlaylist(m.watchLater, -1, order)
+		})
+	}
 	cols := biliWideCols(winW, inset)
 	nRows := (nItems + cols - 1) / cols
 	m.watchLaterList.KeepOffset = true
@@ -895,7 +923,7 @@ func (a *app) biliMineWatchLaterBody(c *ui.Context, b *biliApp, m *biliMineState
 					}
 				},
 			}) {
-				a.biliOpenVideo(v)
+				a.biliOpenWatchLaterPlaylist(m.watchLater, i, biliPlayOrderSeq)
 			}
 		})
 	}).Grow(1).Padding(8, 0, 0, 0)

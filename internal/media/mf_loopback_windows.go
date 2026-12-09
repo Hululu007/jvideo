@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -35,13 +36,16 @@ var (
 	iidIMFNetProxyLocatorFactory = mfGUID{0xe9cd0384, 0xa268, 0x4bb4, [8]byte{0x82, 0xde, 0x65, 0x8d, 0x53, 0x57, 0x4d, 0x41}}
 	iidIPropertyStore            = mfGUID{0x886d8eeb, 0x8cf2, 0x4446, [8]byte{0x8d, 0x02, 0xcd, 0xba, 0x1d, 0xbd, 0xcf, 0x99}}
 
-	mfNetSourceProxyLocatorFactory = mfPropertyKey{mfGUID{0x3cb1f283, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
-	mfNetSourceProxySettings       = mfPropertyKey{mfGUID{0x3cb1f287, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+	mfNetSourceProxyLocatorFactory  = mfPropertyKey{mfGUID{0x3cb1f283, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+	mfNetSourceProxyBypassForLocal  = mfPropertyKey{mfGUID{0x3cb1f286, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+	mfNetSourceProxySettings        = mfPropertyKey{mfGUID{0x3cb1f287, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
+	mfNetSourceProxyRerunAutoDetect = mfPropertyKey{mfGUID{0x3cb1f289, 0x0505, 0x4c5d, [8]byte{0xae, 0x71, 0x0a, 0x55, 0x63, 0x44, 0xef, 0xa1}}, 0}
 
-	directProxyOnce sync.Once
-	directProxyVtbl [4]uintptr
-	directProxyObj  uintptr // the COM object: a pointer to directProxyVtbl
-	directProxy     uintptr // &directProxyObj, the IMFNetProxyLocatorFactory; 0 where the system has none
+	directProxyOnce           sync.Once
+	directProxyVtbl           [4]uintptr
+	directProxyObj            uintptr // the COM object: a pointer to directProxyVtbl
+	directProxy               uintptr // &directProxyObj, the IMFNetProxyLocatorFactory; 0 where the system has none
+	loopbackProxyLocatorCalls atomic.Uint64
 )
 
 // mfOpenError is a Source Reader that did not open on path, with the
@@ -100,15 +104,22 @@ func isLoopbackURL(rawURL string) bool {
 	return err == nil && a.IsLoopback()
 }
 
-// newMFPropertyStore returns an in-memory IPropertyStore holding v under
-// key, or 0.
-func newMFPropertyStore(key mfPropertyKey, v propVariant) uintptr {
+type mfPropEntry struct {
+	key mfPropertyKey
+	val propVariant
+}
+
+// newMFPropertyStore returns an in-memory IPropertyStore holding entries, or 0.
+func newMFPropertyStore(entries ...mfPropEntry) uintptr {
 	var store uintptr
 	if hr, _, _ := procPSCreateMemoryPropertyStore.Call(uintptr(unsafe.Pointer(&iidIPropertyStore)), uintptr(unsafe.Pointer(&store))); mfFailed(hr) {
 		return 0
 	}
-	if mfFailed(mfCall(store, vtStoreSetValue, uintptr(unsafe.Pointer(&key)), uintptr(unsafe.Pointer(&v)))) {
-		mfRelease(&store)
+	for i := range entries {
+		if mfFailed(mfCall(store, vtStoreSetValue, uintptr(unsafe.Pointer(&entries[i].key)), uintptr(unsafe.Pointer(&entries[i].val)))) {
+			mfRelease(&store)
+			return 0
+		}
 	}
 	return store
 }
@@ -120,12 +131,14 @@ func directProxyFactory() uintptr {
 		if procMFCreateProxyLocator.Find() != nil || procPSCreateMemoryPropertyStore.Find() != nil {
 			return
 		}
-		addRef := syscall.NewCallback(func(this uintptr) uintptr { return 1 })
+		addRefFn := func(this uintptr) uintptr { return 1 }
+		addRef := syscall.NewCallback(addRefFn)
 		directProxyVtbl = [4]uintptr{
 			syscall.NewCallback(func(this, riid, out uintptr) uintptr {
 				g := *(*mfGUID)(mfCPtr(riid))
 				if g == iidIUnknown || g == iidIMFNetProxyLocatorFactory {
 					*(*uintptr)(mfCPtr(out)) = this
+					addRefFn(this)
 					return 0
 				}
 				*(*uintptr)(mfCPtr(out)) = 0
@@ -144,7 +157,12 @@ func directProxyFactory() uintptr {
 // createLoopbackProxyLocator is IMFNetProxyLocatorFactory.CreateProxyLocator,
 // which Media Foundation calls on threads of its own.
 func createLoopbackProxyLocator(this, protocol, out uintptr) uintptr {
-	config := newMFPropertyStore(mfNetSourceProxySettings, propVariant{vt: vtI4, val: mfNetProxySettingNone})
+	loopbackProxyLocatorCalls.Add(1)
+	config := newMFPropertyStore(
+		mfPropEntry{mfNetSourceProxySettings, propVariant{vt: vtI4, val: mfNetProxySettingNone}},
+		mfPropEntry{mfNetSourceProxyRerunAutoDetect, propVariant{vt: vtI4, val: 1}},
+		mfPropEntry{mfNetSourceProxyBypassForLocal, propVariant{vt: vtI4, val: 1}},
+	)
 	if config == 0 {
 		return 0x80004005 // E_FAIL
 	}
@@ -161,7 +179,12 @@ func createLoopbackSourceReader(path string, attrs uintptr) (reader uintptr, ok 
 	if factory == 0 || procMFCreateSourceResolver.Find() != nil || procMFCreateSourceReaderFromMediaSource.Find() != nil {
 		return 0, false, nil
 	}
-	props := newMFPropertyStore(mfNetSourceProxyLocatorFactory, propVariant{vt: vtUnknown, val: int64(factory)})
+	props := newMFPropertyStore(
+		mfPropEntry{mfNetSourceProxyLocatorFactory, propVariant{vt: vtUnknown, val: int64(factory)}},
+		mfPropEntry{mfNetSourceProxySettings, propVariant{vt: vtI4, val: mfNetProxySettingNone}},
+		mfPropEntry{mfNetSourceProxyRerunAutoDetect, propVariant{vt: vtI4, val: 1}},
+		mfPropEntry{mfNetSourceProxyBypassForLocal, propVariant{vt: vtI4, val: 1}},
+	)
 	if props == 0 {
 		return 0, false, nil
 	}

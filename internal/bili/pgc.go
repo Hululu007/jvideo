@@ -131,7 +131,7 @@ func (c *Client) SearchPGC(ctx context.Context, keyword string, page int) ([]PGC
 	}
 
 	var (
-		wg            sync.WaitGroup
+		wg               sync.WaitGroup
 		bgItems, ftItems []PGCSeason
 		bgMore, ftMore   bool
 		bgErr, ftErr     error
@@ -459,7 +459,23 @@ func (c *Client) pgcPlayURL(ctx context.Context, epID, cid int64, qn int, sdrOnl
 	if epID <= 0 || cid <= 0 {
 		return Playback{}, errors.New("bili: missing ep_id or cid")
 	}
-	loggedIn := c.LoggedIn()
+	for _, vip := range c.vipStreamCandidates() {
+		pb, err := c.pgcPlayURLWithSession(ctx, epID, cid, qn, sdrOnly, vip.Session, true, true)
+		if err == nil && (pb.DASH != nil || strings.TrimSpace(pb.URL) != "") && !vipStreamLooksUnauthed(pb, qn) {
+			pb.VIPProviderName = vip.DisplayName()
+			pb.VIPProviderMID = parseMIDInt64(vip.MID)
+			return pb, nil
+		}
+	}
+	c.mu.RLock()
+	sess := c.session
+	loggedIn := sessionValid(sess)
+	isVIP := c.isActiveVIPLocked()
+	c.mu.RUnlock()
+	return c.pgcPlayURLWithSession(ctx, epID, cid, qn, sdrOnly, sess, loggedIn, isVIP)
+}
+
+func (c *Client) pgcPlayURLWithSession(ctx context.Context, epID, cid int64, qn int, sdrOnly bool, sess Session, loggedIn, isVIP bool) (Playback, error) {
 	wantDASH := loggedIn || qn == -1
 	reqQN := qn
 	if reqQN <= 0 {
@@ -483,7 +499,7 @@ func (c *Client) pgcPlayURL(ctx context.Context, epID, cid int64, qn int, sdrOnl
 		"fourk": "1",
 	}
 
-	cookie := c.cookieHeader(ctx)
+	cookie := c.cookieHeaderForSession(ctx, sess)
 	var env struct {
 		Code    int             `json:"code"`
 		Message string          `json:"message"`
@@ -504,5 +520,5 @@ func (c *Client) pgcPlayURL(ctx context.Context, epID, cid int64, qn int, sdrOnl
 	if json.Unmarshal(env.Result, &wrapper) == nil && len(wrapper.VideoInfo) > 2 && string(wrapper.VideoInfo) != "null" {
 		streamData = wrapper.VideoInfo
 	}
-	return c.parsePlayURLPayload(streamData, "ep"+strconv.FormatInt(epID, 10), cid, qn, ref, loggedIn, sdrOnly)
+	return c.parsePlayURLPayload(streamData, "ep"+strconv.FormatInt(epID, 10), cid, qn, ref, loggedIn, isVIP, sdrOnly)
 }

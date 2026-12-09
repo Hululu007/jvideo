@@ -53,7 +53,11 @@ type slot struct {
 	stallReloadAt time.Time
 	seekTarget    time.Duration
 	seeking       bool
-	dmGen         int // counts seeks: bullet comments loaded before one are let go
+	seekAt        time.Time     // when a.seek last started, for buffering HUD (#392)
+	seekWait      bool          // waiting for playback to land and resume after seek
+	seekLanded    bool          // seek landed at target; waiting for position to advance
+	seekLandedAt  time.Duration // playback position when seek landed
+	dmGen         int           // counts seeks: bullet comments loaded before one are let go
 
 	danmaku   []dy.Danmaku  // the bullet comments loaded, in time order
 	dm        dmField       // where they fly
@@ -289,12 +293,15 @@ type app struct {
 	paused              bool
 	held                *slot // at most one paused video behind a grid or child page
 	preload             nextVideo
+	prewarm             connPrewarm
 	lastNav             time.Time
 	slide               *slide    // the step to the video shown, sliding in over the last, or nil
 	slides              int       // steps so far, each slide's own
 	swipeAt             time.Time // the last trackpad scroll of the swipe on the stage
 	picturePress        picturePress
 	pendingPictureClick pendingPictureClick
+	spaceTap            spaceTap
+	pictureBounds       ui.Rect
 	likeBurst           likeHeartBurst
 	likeHearts          []likeHeart
 	likeHeartSeq        int
@@ -1382,6 +1389,8 @@ func (a *app) seek(s *slot, t time.Duration) {
 	}
 	s.lastAt = t // not a loop, which 连播 would take for the end
 	s.seekTarget, s.seeking = t, true
+	s.seekAt, s.seekWait = a.clockNow(), true
+	s.seekLanded, s.seekLandedAt = false, 0
 	s.clearDanmaku()
 	s.dmTo, s.dmLoading = max(0, t-a.dmVideoFlight())/(32*time.Second)*(32*time.Second), false
 	s.dmGen++
@@ -2778,6 +2787,7 @@ func (a *app) more(p *page) {
 				return
 			}
 			p.msg, p.done, p.verified = "", len(vs) == 0, false
+			prevLen := len(p.list)
 			existing := make(map[string]bool, len(p.list))
 			for _, s := range p.list {
 				if s.v.ID != "" {
@@ -2814,6 +2824,9 @@ func (a *app) more(p *page) {
 			}
 			if added > 0 {
 				p.emptyBatches = 0
+				if prevLen == 0 {
+					a.prewarmListHead(p, 0, prewarmListCount)
+				}
 			}
 			var c *page
 			if len(a.pages) > 0 {
@@ -2877,7 +2890,7 @@ func (a *app) fill() {
 		}
 		a.prepare(s)
 	}
-	if len(p.list)-p.idx <= ahead+2 {
+	if p.idx >= len(p.list)-2 || len(p.list)-p.idx <= ahead+2 {
 		a.more(p)
 	}
 	a.sync()
@@ -3627,6 +3640,7 @@ func (a *app) release(s *slot) {
 		s.comments = nil
 	}
 	s.dmLoading, s.seeking = false, false
+	s.seekAt, s.seekWait, s.seekLanded, s.seekLandedAt = time.Time{}, false, false, 0
 	s.dmTo = max(0, s.resume-a.dmVideoFlight()) / (32 * time.Second) * (32 * time.Second)
 	s.dmGen++
 }
@@ -3882,6 +3896,45 @@ func (a *app) advanceAfterFrame(p *page, s *slot) {
 	})
 }
 
+// seekBufferDelay is how long playback may stall after a seek before showing
+// the centered buffering pill (#392).
+const seekBufferDelay = 300 * time.Millisecond
+
+// seekBuffering updates s's post-seek buffering state against playback position
+// at and reports whether the centered buffering pill should be shown now, or
+// how long to wait before re-checking.
+func (a *app) seekBuffering(s *slot, at time.Duration, now time.Time) (show bool, wait time.Duration) {
+	if !s.seekWait {
+		return false, 0
+	}
+	if a.paused {
+		s.seekWait, s.seekLanded = false, false
+		return false, 0
+	}
+	if !s.opened() || s.v.Live != nil || s.v.IsAlbum() || s.err != nil || (s.vp != nil && s.vp.Err() != nil) {
+		return false, 0
+	}
+	stillSeeking := s.seeking || (s.live != nil && s.live.Seeking())
+	if !stillSeeking {
+		if !s.seekLanded {
+			if at > s.seekTarget+50*time.Millisecond {
+				s.seekWait = false
+				return false, 0
+			}
+			s.seekLanded = true
+			s.seekLandedAt = at
+		} else if at != s.seekLandedAt {
+			s.seekWait, s.seekLanded = false, false
+			return false, 0
+		}
+	}
+	elapsed := now.Sub(s.seekAt)
+	if elapsed < seekBufferDelay {
+		return false, seekBufferDelay - elapsed
+	}
+	return true, 0
+}
+
 // watch follows where s plays, at, and reports whether it has looped back
 // to its start with 连播 on: the next video is to play instead.
 func (a *app) watch(s *slot, at time.Duration) bool {
@@ -3920,6 +3973,7 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 
 func (a *app) toggle() {
 	a.clearPendingPictureClick()
+	a.spaceTap.slot = nil
 	a.paused = !a.paused
 	a.sync()
 	a.preloadNextVideo(a.cur())

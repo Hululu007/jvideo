@@ -65,14 +65,16 @@ type Client struct {
 	passportURL string
 	webURL      string
 
-	mu      sync.RWMutex
-	buvid3  string
-	buvid4  string
-	session Session
-	wbiKey  string
-	wbiAt   time.Time
-	buvidMu sync.Mutex
-	wbiMu   sync.Mutex
+	mu        sync.RWMutex
+	buvid3    string
+	buvid4    string
+	session   Session
+	activeMID string
+	accounts  []SavedAccount
+	wbiKey    string
+	wbiAt     time.Time
+	buvidMu   sync.Mutex
+	wbiMu     sync.Mutex
 
 	// Test hooks.
 	nowFn     func() time.Time
@@ -170,10 +172,18 @@ func (c *Client) sleepBackoff(ctx context.Context, attempt int) error {
 }
 
 func (c *Client) cookieHeader(ctx context.Context) string {
-	b3, b4 := c.ensureBuvid(ctx)
 	c.mu.RLock()
 	sess := c.session
 	c.mu.RUnlock()
+	return c.cookieHeaderForSession(ctx, sess)
+}
+
+func (c *Client) deviceCookieHeader(ctx context.Context) string {
+	return c.cookieHeaderForSession(ctx, Session{})
+}
+
+func (c *Client) cookieHeaderForSession(ctx context.Context, sess Session) string {
+	b3, b4 := c.ensureBuvid(ctx)
 
 	var parts []string
 	if b3 != "" {
@@ -288,10 +298,13 @@ func (c *Client) getAPI(ctx context.Context, path string, params map[string]stri
 }
 
 func (c *Client) getAPIAt(ctx context.Context, host, path string, params map[string]string, sign bool, referer string) (json.RawMessage, int, error) {
+	return c.getAPIAtWithCookie(ctx, host, path, params, sign, referer, c.cookieHeader(ctx))
+}
+
+func (c *Client) getAPIAtWithCookie(ctx context.Context, host, path string, params map[string]string, sign bool, referer, cookie string) (json.RawMessage, int, error) {
 	if referer == "" {
 		referer = defaultReferer
 	}
-	cookie := c.cookieHeader(ctx)
 	refreshedWBI := false
 
 	for attempt := 0; attempt <= 2; attempt++ {
@@ -883,7 +896,23 @@ func (c *Client) playURL(ctx context.Context, bvid string, cid int64, qn int, sd
 	if bvid == "" || cid <= 0 {
 		return Playback{}, errors.New("bili: missing bvid or cid")
 	}
-	loggedIn := c.LoggedIn()
+	for _, vip := range c.vipStreamCandidates() {
+		pb, err := c.playURLWithSession(ctx, bvid, cid, qn, sdrOnly, vip.Session, true, true)
+		if err == nil && (pb.DASH != nil || strings.TrimSpace(pb.URL) != "") && !vipStreamLooksUnauthed(pb, qn) {
+			pb.VIPProviderName = vip.DisplayName()
+			pb.VIPProviderMID = parseMIDInt64(vip.MID)
+			return pb, nil
+		}
+	}
+	c.mu.RLock()
+	sess := c.session
+	loggedIn := sessionValid(sess)
+	isVIP := c.isActiveVIPLocked()
+	c.mu.RUnlock()
+	return c.playURLWithSession(ctx, bvid, cid, qn, sdrOnly, sess, loggedIn, isVIP)
+}
+
+func (c *Client) playURLWithSession(ctx context.Context, bvid string, cid int64, qn int, sdrOnly bool, sess Session, loggedIn, isVIP bool) (Playback, error) {
 	wantDASH := loggedIn || qn == -1 // -1 lets tests/callers explicitly request DASH even as guest
 	reqQN := qn
 	if reqQN <= 0 {
@@ -908,16 +937,17 @@ func (c *Client) playURL(ctx context.Context, bvid string, cid int64, qn int, sd
 		// asks for volume (measured_i, measured_tp), which is null without it
 		"voice_balance": "1",
 	}
-	data, _, err := c.getAPI(ctx, "/x/player/wbi/playurl", params, true, ref)
+	cookie := c.cookieHeaderForSession(ctx, sess)
+	data, _, err := c.getAPIAtWithCookie(ctx, c.baseURL, "/x/player/wbi/playurl", params, true, ref, cookie)
 	if err != nil {
 		return Playback{}, err
 	}
-	return c.parsePlayURLPayload(data, bvid, cid, qn, ref, loggedIn, sdrOnly)
+	return c.parsePlayURLPayload(data, bvid, cid, qn, ref, loggedIn, isVIP, sdrOnly)
 }
 
 // parsePlayURLPayload reads a playurl answer; sdrOnly leaves 125 HDR and 126
 // Dolby Vision out of the qualities offered and the tracks picked.
-func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int64, qn int, ref string, loggedIn, sdrOnly bool) (Playback, error) {
+func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int64, qn int, ref string, loggedIn, isVIP, sdrOnly bool) (Playback, error) {
 
 	type rawDashSegBase struct {
 		Initialization  string `json:"initialization"`
@@ -1037,7 +1067,6 @@ func (c *Client) parsePlayURLPayload(data json.RawMessage, bvid string, cid int6
 		pb.Loudness = media.NewLoudnessMeta(*v.MeasuredI, peak)
 	}
 
-	isVIP := c.CurrentAccount().IsVIP()
 	seenQN := map[int]bool{}
 	for i, aq := range payload.AcceptQuality {
 		if seenQN[aq] {

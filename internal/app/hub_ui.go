@@ -504,8 +504,12 @@ func (a *app) hubOverlay(c *ui.Context) {
 	if !a.hubUI.open {
 		return
 	}
-	w, h := c.Size()
-	panelW := min(hubPanelMaxW, w-64)
+	w, _ := c.Size()
+	marginX := float32(64)
+	if w < 640 {
+		marginX = 24
+	}
+	panelW, panelH, topPad := dialogSafeSize(c, hubPanelMaxW, 720, marginX, 56)
 	cols := 1
 	if panelW >= hubTwoColMinW {
 		cols = 2
@@ -516,7 +520,10 @@ func (a *app) hubOverlay(c *ui.Context) {
 	}
 	ui.DialogBase(c.Key("hub"), &a.hubUI.open, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.5))
-		panel.Width(panelW).Height(min(720, h-56)).Radius(16).Clip().Background(pal.popover).
+		if topPad > 0 {
+			back.Padding(topPad, 0, 16, 0)
+		}
+		panel.Width(panelW).Height(panelH).Radius(16).Clip().Background(pal.popover).
 			Border(1, pal.popoverBd).Shadow(0, 24, 64, -12, pal.cardShadow).Label(tl(title))
 		dlgTheme := *c.Theme()
 		dlgTheme.Background = pal.popover
