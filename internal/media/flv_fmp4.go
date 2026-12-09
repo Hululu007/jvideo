@@ -327,13 +327,21 @@ func (p *flvPlan) startFrags(ctx context.Context) {
 	if started {
 		return
 	}
-	ready := func() bool {
+	p.wait(ctx, fragCatchUp, func() bool {
+		return p.caught && p.startLocked() >= 0
+	})
+	p.mu.Lock()
+	if p.startSeq < 0 {
+		p.startSeq = p.startLocked()
+	}
+	p.mu.Unlock()
+	hasHold := func() bool {
 		if p.startSeq < 0 {
-			if !p.caught || p.startLocked() < 0 {
+			if s := p.startLocked(); s >= 0 {
+				p.startSeq = s
+			} else {
 				return false
 			}
-			// Picked once: a newer keyframe would want its hold anew.
-			p.startSeq = p.startLocked()
 		}
 		var held int64
 		for _, s := range p.segs {
@@ -343,7 +351,8 @@ func (p *flvPlan) startFrags(ctx context.Context) {
 		}
 		return held > 0 && held >= fragStartHold
 	}
-	if !p.wait(ctx, fragCatchUp+fragStartHold*time.Millisecond, ready) {
+	holdWait := max(time.Duration(fragStartHold)*time.Millisecond, 2*fragTarget*time.Millisecond)
+	if !p.wait(ctx, holdWait, hasHold) {
 		p.wait(ctx, 20*time.Second, func() bool { return len(p.segs) > 0 })
 	}
 	p.mu.Lock()

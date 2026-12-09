@@ -332,6 +332,7 @@ func (a *app) leftApp() {
 			a.blurPip = a.pipOn
 		}
 	}
+	a.syncFollowAway()
 }
 
 // cameBack undoes leftApp as the main window has the keyboard again: what
@@ -348,6 +349,7 @@ func (a *app) cameBack() {
 		a.blurPip = false
 		a.setPip(false)
 	}
+	a.syncFollowAway()
 }
 
 // pauseOnScreenLock pauses what plays when Windows locks the screen (#212).
@@ -361,6 +363,7 @@ func (a *app) pauseOnScreenLock() {
 		a.setPip(false)
 	}
 	a.pausePlayback()
+	a.syncFollowAway()
 	a.syncAwake()
 	a.redraw()
 }
@@ -606,6 +609,7 @@ func (a *app) hideToTray() {
 	}
 	a.setInTray(true)
 	a.hibernateForTray()
+	a.syncFollowAway()
 	if a.win != nil {
 		a.win.Hide()
 		mygo.App.Dock.Hide()
@@ -624,6 +628,9 @@ func (a *app) showFromTray() {
 		a.win.Focus()
 		mygo.App.Focus()
 	}
+	a.awayMainOff = false
+	a.awayMainMin = a.win != nil && a.win.IsMinimized()
+	a.syncFollowAway()
 	if wasInTray {
 		a.resumeFromTray()
 	}

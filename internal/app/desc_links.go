@@ -64,24 +64,41 @@ func descLinkInk(kind byte, color ui.Color, hovered bool) ui.Color {
 
 // descText keeps captions and signatures in a single wrapping paragraph.
 func (a *app) descText(c *ui.Context, p *page, s *slot, text string, size float32, color, hover ui.Color, hovered *bool) {
+	a.descTextAt(c, "", p, s, text, size, 2, color, hover, hovered)
+}
+
+// descTextAt renders text with #话题 and @某人 links clamped to lines (0 for
+// unrestricted) and returns the paragraph element so callers can check Truncated().
+func (a *app) descTextAt(c *ui.Context, key string, p *page, s *slot, text string, size float32, lines int, color, hover ui.Color, hovered *bool) ui.Element {
 	var mentions []dy.Mention
 	if s != nil {
 		mentions = s.v.Mentions
 	}
 	links := splitDescLinks(text, mentions...)
 	style := func(e ui.Element) ui.Element {
-		e = e.FontSize(size).TextColor(color).MaxLines(2)
+		e = e.FontSize(size).TextColor(color).Selectable()
+		if lines > 0 {
+			e = e.MaxLines(lines)
+		}
 		if s != nil {
 			e.TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
 		}
 		return e
 	}
 	if len(links) == 0 {
-		style(ui.Text(c, tl(text)))
-		return
+		if key != "" {
+			return style(ui.Text(c.Key(key), tl(text)))
+		}
+		return style(ui.Text(c, tl(text)))
 	}
 	first := links[0].start
-	style(ui.RichText(c, ui.Span{Text: text[:first]})).Children(func() {
+	var rt ui.Element
+	if key != "" {
+		rt = ui.RichText(c.Key(key), ui.Span{Text: text[:first]})
+	} else {
+		rt = ui.RichText(c, ui.Span{Text: text[:first]})
+	}
+	return style(rt).Children(func() {
 		last := first
 		for _, link := range links {
 			if last < link.start {

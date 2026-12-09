@@ -814,6 +814,7 @@ func (a *app) hgPlayEpisode(idx int) {
 	a.ensureEmojis()
 
 	a.hgLoadEpisodeStream(hp, ep, cachedPB, warm, warmURL, resume, hgPlaybackStart{})
+	a.syncFollowAway()
 	a.hgLoadCommentFeed(hp.epComments, false)
 	if hp.drawerOpen && hp.drawerTab == hgDrawerTabComments && hp.commentTab == hgCommentTabSeries {
 		a.hgEnsureActiveComments(hp)
@@ -1262,6 +1263,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				hp.paused = false
 				hp.playMedia(a.sound(modeHongguo))
 			}
+			a.syncFollowAway()
 			if h.hist != nil && hp.series.ID != "" {
 				dur := hp.duration()
 				if dur > 0 && ep.Duration <= 0 {
@@ -1368,6 +1370,7 @@ func (a *app) hgTogglePlay() {
 		a.hgSeek(hp, 0)
 		hp.paused = false
 		hp.playMedia(a.sound(modeHongguo))
+		a.syncFollowAway()
 		return
 	}
 	hp.paused = !hp.paused
@@ -1378,6 +1381,7 @@ func (a *app) hgTogglePlay() {
 		volumeNow.Store(a.loudness())
 		hp.playMedia(a.sound(modeHongguo))
 	}
+	a.syncFollowAway()
 }
 
 func (a *app) hgStepEpisode(delta int) {
@@ -1877,10 +1881,7 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 }
 
 func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
-	radius := float32(12)
-	if a.theater && !hp.drawerOpen {
-		radius = 0
-	}
+	radius := onOff(a.theater, float32(0), 12)
 	box := ui.Box(c.Key("hg-stage")).Grow(1).Radius(radius).Clip().Background(ui.RGB(0, 0, 0))
 	if nativePlayer(hp.pl.vp) && !a.pipOn {
 		box.Background(ui.Color{})

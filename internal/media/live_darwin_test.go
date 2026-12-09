@@ -409,3 +409,47 @@ func TestLiveDASHPlaysEveryPictureAt3x(t *testing.T) {
 		t.Fatalf("at 3×: %.1f pictures a second, the clock at %.2f×; want about 90 and 3×", pictures, clock)
 	}
 }
+
+// #437: OpenNative + WaitReady on an audio-only VOD stream must return
+// (0, 0, nil) once ready rather than waiting 20 s and failing with
+// errLiveNoPicture, while a video stream still returns its picture size.
+func TestWaitReadyAudioOnlyVOD(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	wav := filepath.Join(dir, "song.wav")
+	writeToneWAV(t, wav, 1)
+
+	start := time.Now()
+	audio, err := OpenNative(t.Context(), "file://"+wav, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer audio.Close()
+	w, h, err := audio.WaitReady()
+	if err != nil {
+		t.Fatalf("audio-only WaitReady failed after %v: %v", time.Since(start), err)
+	}
+	if w != 0 || h != 0 {
+		t.Fatalf("audio-only WaitReady size = %dx%d, want 0x0", w, h)
+	}
+	if took := time.Since(start); took > 5*time.Second {
+		t.Fatalf("audio-only WaitReady took %v, expected immediate readiness", took)
+	}
+
+	videoPath, err := filepath.Abs("../../testdata/silent.mp4")
+	if err != nil {
+		t.Fatal(err)
+	}
+	vid, err := OpenNative(t.Context(), "file://"+videoPath, nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vid.Close()
+	vw, vh, err := vid.WaitReady()
+	if err != nil {
+		t.Fatalf("video WaitReady failed: %v", err)
+	}
+	if vw != 160 || vh != 90 {
+		t.Fatalf("video WaitReady size = %dx%d, want 160x90", vw, vh)
+	}
+}

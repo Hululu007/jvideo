@@ -1,0 +1,222 @@
+package app
+
+import (
+	"context"
+	"io"
+	"testing"
+	"time"
+
+	"douyin/internal/hg"
+)
+
+func drainPostedUntil(t *testing.T, a *app, timeout time.Duration, until func() bool) {
+	t.Helper()
+	deadline := time.After(timeout)
+	for !until() {
+		select {
+		case fn := <-a.posted:
+			fn()
+		case <-deadline:
+			t.Fatal("timed out waiting for background condition")
+		}
+	}
+}
+
+// #439: Hongguo episode auto-next must continue playing Episode 2 and Episode 3
+// without requiring any UI frame while minimized or occluded in the background
+// (even with all window blur behaviors left off).
+func TestHongguoBackgroundAndMinimizedAutoNextMultiEpisode(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name      string
+		awaySetup func(a *app)
+	}{
+		{
+			name:      "minimized",
+			awaySetup: func(a *app) { a.awayMainMin = true },
+		},
+		{
+			name: "background_occluded",
+			awaySetup: func(a *app) {
+				a.blurAction = blurKeep
+				a.awayMainOff = true
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			const epDur = 90 * time.Second
+			svc := &playerStubHGService{
+				resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+					return hg.Playback{
+						EpisodeID: epID,
+						Duration:  epDur,
+						ExpiresAt: time.Now().Add(10 * time.Minute),
+						Streams: []hg.Stream{{
+							Definition: "720p",
+							Codec:      "h264",
+							URL:        "https://cdn.example/" + epID + ".mp4",
+							Height:     720,
+						}},
+					}, nil
+				},
+			}
+			a, tt, opened, mu := newHGPlayerTestEnv(t, svc, epDur)
+			t.Cleanup(func() { a.followAway(false) })
+
+			a.switchMode(modeHongguo)
+			tt.Frame()
+			a.hgOpenPlayer(
+				hg.Series{ID: "bg-s1", Title: "后台连播测试剧", EpisodeCount: 3},
+				[]hg.Episode{{ID: "ep-1", Index: 1}, {ID: "ep-2", Index: 2}, {ID: "ep-3", Index: 3}},
+				0,
+			)
+			tt.Frame()
+			waitUntil(t, a, tt, "episode 1 playing", func() bool {
+				return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading && !a.hg.player.paused
+			})
+
+			tc.awaySetup(a)
+			a.syncFollowAway()
+			if a.awayStop == nil {
+				t.Fatal("followAway did not start when window moved away with active playback")
+			}
+
+			finishCurrentEpisode := func(wantNextIdx int) *fakeHGVideoPlayer {
+				t.Helper()
+				mu.Lock()
+				cur := (*opened)[len(*opened)-1].player
+				prevCount := len(*opened)
+				mu.Unlock()
+				cur.mu.Lock()
+				cur.pos = epDur
+				cur.err = io.EOF
+				cur.mu.Unlock()
+
+				a.followVideo()
+				drainPostedUntil(t, a, 2*time.Second, func() bool {
+					mu.Lock()
+					n := len(*opened)
+					mu.Unlock()
+					hp := a.hg.player
+					return hp != nil && hp.epIdx == wantNextIdx && n > prevCount && !hp.loading && hp.pl.vp != nil
+				})
+				mu.Lock()
+				next := (*opened)[len(*opened)-1].player
+				mu.Unlock()
+				return next
+			}
+
+			ep2 := finishCurrentEpisode(1)
+			if !ep2.Playing() || a.hg.player.paused || a.hg.player.finished {
+				t.Fatalf("episode 2 not actively playing in background: playing=%v paused=%v finished=%v",
+					ep2.Playing(), a.hg.player.paused, a.hg.player.finished)
+			}
+
+			ep3 := finishCurrentEpisode(2)
+			if !ep3.Playing() || a.hg.player.paused || a.hg.player.finished {
+				t.Fatalf("episode 3 not actively playing in background: playing=%v paused=%v finished=%v",
+					ep3.Playing(), a.hg.player.paused, a.hg.player.finished)
+			}
+
+			ep3.mu.Lock()
+			ep3.pos = epDur
+			ep3.err = io.EOF
+			ep3.mu.Unlock()
+			a.followVideo()
+			if !a.hg.player.finished || !a.hg.player.paused {
+				t.Fatalf("after final episode: finished=%v paused=%v, want true/true",
+					a.hg.player.finished, a.hg.player.paused)
+			}
+			a.followVideo()
+			if a.awayStop != nil {
+				t.Fatal("followAway stayed running after series finished")
+			}
+		})
+	}
+}
+
+// Verify followAway runs only while a window is away AND playback is active,
+// stops its ticker goroutine cleanly on focus/pause/blurPause/restore/tray,
+// and avoids wasted ticks while focused or paused.
+func TestFollowAwayLifecycleAndCleanup(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 2)
+	a := withRoots(&app{
+		pages:  []*page{p},
+		posted: make(chan func(), 64),
+	})
+	ready(t, p.list[0])
+	t.Cleanup(func() {
+		a.followAway(false)
+		if p.list[0].vp != nil {
+			p.list[0].vp.Close()
+		}
+	})
+	a.sync()
+
+	if a.awayStop != nil {
+		t.Fatal("followAway started while window was focused and visible")
+	}
+
+	a.awayMainOff = true
+	a.syncFollowAway()
+	stop1 := a.awayStop
+	if stop1 == nil {
+		t.Fatal("followAway did not start when focused window blurred while playing")
+	}
+
+	a.toggle()
+	if a.awayStop != nil {
+		t.Fatal("followAway stayed running while paused and blurred")
+	}
+	select {
+	case <-stop1:
+	default:
+		t.Fatal("first followAway stop channel was not closed on pause")
+	}
+
+	a.toggle()
+	stop2 := a.awayStop
+	if stop2 == nil {
+		t.Fatal("followAway did not restart when resumed while blurred")
+	}
+
+	a.blurAction = blurPause
+	a.leftApp()
+	if !a.paused || a.awayStop != nil {
+		t.Fatalf("after blurPause leftApp: paused=%v awayStop=%v", a.paused, a.awayStop != nil)
+	}
+	select {
+	case <-stop2:
+	default:
+		t.Fatal("second followAway stop channel was not closed on blurPause")
+	}
+
+	a.awayMainOff = false
+	a.cameBack()
+	if a.paused {
+		t.Fatal("cameBack did not resume playback paused by blurPause")
+	}
+	if a.awayStop != nil {
+		t.Fatal("followAway running after window regained focus")
+	}
+
+	a.awayMainMin = true
+	a.syncFollowAway()
+	stop3 := a.awayStop
+	if stop3 == nil {
+		t.Fatal("followAway did not start on minimize")
+	}
+	a.awayMainMin = false
+	a.syncFollowAway()
+	if a.awayStop != nil {
+		t.Fatal("followAway stayed running after restore")
+	}
+	select {
+	case <-stop3:
+	default:
+		t.Fatal("third followAway stop channel was not closed on restore")
+	}
+}

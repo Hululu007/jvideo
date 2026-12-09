@@ -233,3 +233,32 @@ func TestHGDiscoverAfterSwitchToBili(t *testing.T) {
 		t.Fatalf("late Hongguo Discover started %d cover loads in Bilibili", len(h.img.m))
 	}
 }
+
+func TestSwitchModeCoalescesHeapTrim(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	var trims int
+	a := withRoots(&app{
+		mode:           modeDouyin,
+		pages:          []*page{stub("推荐", 1)},
+		posted:         make(chan func(), 16),
+		newBiliService: func(bili.Config) bili.Service { return &stubBiliService{} },
+		heapTrimFn: func() {
+			trims++
+			started <- struct{}{}
+			<-release
+		},
+	})
+
+	a.switchMode(modeBili)
+	<-started
+	// While the first trim is still running, another switch coalesces instead of spawning a second scavenge.
+	a.switchMode(modeDouyin)
+	close(release)
+	for a.heapTrimBusy.Load() {
+	}
+	if trims != 1 {
+		t.Fatalf("coalesced trims = %d, want 1", trims)
+	}
+}

@@ -7,6 +7,8 @@ import (
 	"image"
 	"io"
 	"math"
+	"net/url"
+	"path"
 	"strings"
 	"structs"
 	"sync"
@@ -22,12 +24,13 @@ import (
 // PreferH264 prefers H.264 HLS live variants compatible with system decoders.
 const PreferH264 = true
 
-// A live FLV's first playlist (flv_fmp4.go) starts at the newest keyframe
-// and holds 2 s: AVPlayer plays what it is given at once, then waits on
-// its next reload, which stalled it 0.4 to 0.5 s in 3 of 6 rooms at 1.2 s
-// and none at 2 s.
+// A live FLV's first playlist (flv_fmp4.go) starts at the newest keyframe of
+// the CDN's GOP cache that already has 2 s after it and holds 2 s: AVPlayer
+// plays what it is given at once, then waits on its next reload, which stalled
+// it 0.4 to 0.5 s in 3 of 6 rooms at 1.2 s and none at 2 s. Reusing the CDN's
+// GOP cache avoids waiting 2 s in real time before the first frame (#419).
 const (
-	fragStartBack = 0    // ms
+	fragStartBack = 2000 // ms
 	fragStartHold = 2000 // ms
 )
 
@@ -90,8 +93,9 @@ type Live struct {
 	mu       sync.Mutex // Close against a Next on the player's goroutine
 	closed   bool
 	last     float64 // the host time of the last picture handed out
-	vod      bool
-	tuned    bool // the buffer suits the length and size, known once the item is ready
+	vod       bool
+	audioOnly bool
+	tuned     bool // the buffer suits the length and size, known once the item is ready
 	paused   bool
 	speed    float32
 	capped   bool // playing at maxRateUnready until the item is ready and shown
@@ -170,17 +174,39 @@ func OpenNativeWithOptions(ctx context.Context, url string, opts StreamOptions, 
 	return openStreamOptions(ctx, url, opts, vod, false)
 }
 
+func urlNeedsDarwinProxy(rawURL string, vod bool) bool {
+	isHTTP := strings.HasPrefix(rawURL, "http://") || strings.HasPrefix(rawURL, "https://")
+	if !isHTTP {
+		return false
+	}
+	ext := urlExt(rawURL, "")
+	if ext == ".m3u8" || ext == ".mpd" || ext == ".mkv" || ext == ".webm" || isFLVURL(rawURL) ||
+		ext == "" || (!vod && ext == ".ts") {
+		return true
+	}
+	if u, err := url.Parse(rawURL); err == nil {
+		lp := strings.ToLower(u.Path)
+		switch path.Ext(lp) {
+		case ".image", ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp":
+			return true
+		}
+		if strings.Contains(lp, "/m3u8/") || strings.Contains(strings.ToLower(u.RawQuery), ".m3u8") {
+			return true
+		}
+	}
+	return false
+}
+
+func streamNeedsDarwinProxy(rawURL string, opts StreamOptions, vod bool) bool {
+	return len(opts.DecryptKey) != 0 || opts.Client != nil || opts.DASH != nil || opts.SABR != nil || opts.FilterAds || urlNeedsDarwinProxy(rawURL, vod)
+}
+
 func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod, pixels bool) (*Live, error) {
 	if opts.SABR != nil && opts.SABR.Live {
 		vod = false // a broadcast's playlist grows from a few segments: AVPlayer must treat it as live
 	}
-	isHTTP := strings.HasPrefix(url, "http://") || strings.HasPrefix(url, "https://")
 	ext := urlExt(url, "")
-	// A live address with no extension or .ts may be an endless MPEG-TS,
-	// which AVPlayer cannot play and the proxy cuts into HLS (#30).
-	needsProxy := isHTTP && (ext == ".m3u8" || ext == ".mpd" || ext == ".mkv" || ext == ".webm" || isFLVURL(url) ||
-		!vod && (ext == "" || ext == ".ts"))
-	if len(opts.DecryptKey) == 0 && opts.Client == nil && opts.DASH == nil && opts.SABR == nil && !opts.FilterAds && !needsProxy { // AVFoundation fetches it itself
+	if !streamNeedsDarwinProxy(url, opts, vod) { // AVFoundation fetches it itself
 		l, err := openStream(url, opts.Headers, vod, pixels)
 		if err == nil {
 			l.setLoudness(opts, ext == ".m3u8")
@@ -655,14 +681,39 @@ func (l *Live) tuneBufferLocked(end cmTime) {
 }
 
 // WaitReady waits until the item can play and returns its picture size, for
-// streams opened without pixels.
+// streams opened without pixels. Audio-only VOD items have no picture and
+// return (0, 0, nil) once ready (#437).
 func (l *Live) WaitReady() (int, int, error) {
+	var audioOnlySince time.Time
 	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
-		if w, h, err := l.ready(); err != nil || w > 0 && h > 0 {
+		w, h, audioOnly, isHLS, err := l.ready()
+		if err != nil || w > 0 && h > 0 {
 			return w, h, err
+		}
+		if audioOnly {
+			if !isHLS {
+				l.markAudioOnly()
+				return 0, 0, nil
+			}
+			if audioOnlySince.IsZero() {
+				audioOnlySince = time.Now()
+			} else if time.Since(audioOnlySince) >= 500*time.Millisecond {
+				l.markAudioOnly()
+				return 0, 0, nil
+			}
+		} else {
+			audioOnlySince = time.Time{}
 		}
 	}
 	return 0, 0, errLiveNoPicture
+}
+
+func (l *Live) markAudioOnly() {
+	l.mu.Lock()
+	if !l.closed {
+		l.audioOnly = true
+	}
+	l.mu.Unlock()
 }
 
 // Player returns nil on macOS, where Live presents through AVPlayerLayer or
@@ -690,25 +741,54 @@ func (l *Live) Sync() {
 // it at the end.
 func (l *Live) SetLoop(bool) {}
 
-func (l *Live) ready() (int, int, error) {
+func (l *Live) ready() (int, int, bool, bool, error) {
 	defer autorelease()()
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.closed {
-		return 0, 0, io.EOF
+		return 0, 0, false, false, io.EOF
 	}
 	l.levelLocked()
 	switch objc.Send[int](l.item, sel("status")) {
 	case 2:
-		return 0, 0, itemError(l.item)
+		return 0, 0, false, false, itemError(l.item)
 	case 1:
 		sz := objc.Send[struct {
 			_    structs.HostLayout
 			W, H float64
 		}](l.item, sel("presentationSize"))
-		return int(sz.W), int(sz.H), nil
+		w, h := int(sz.W), int(sz.H)
+		if w > 0 && h > 0 {
+			return w, h, false, l.hls, nil
+		}
+		return 0, 0, l.vod && itemAudioOnly(l.item), l.hls, nil
 	}
-	return 0, 0, nil
+	return 0, 0, false, l.hls, nil
+}
+
+func itemAudioOnly(item objc.ID) bool {
+	tracks := item.Send(sel("tracks"))
+	if tracks == 0 {
+		return false
+	}
+	hasAudio := false
+	for i := range objc.Send[int](tracks, sel("count")) {
+		at := tracks.Send(sel("objectAtIndex:"), i).Send(sel("assetTrack"))
+		if at == 0 {
+			continue
+		}
+		mt := at.Send(sel("mediaType"))
+		if mt == 0 {
+			continue
+		}
+		if objc.Send[bool](mt, sel("isEqualToString:"), nsString("vide")) {
+			return false
+		}
+		if objc.Send[bool](mt, sel("isEqualToString:"), nsString("soun")) {
+			hasAudio = true
+		}
+	}
+	return hasAudio
 }
 
 func noCompatibleDisplayVideo(nserr objc.ID) bool {

@@ -286,10 +286,12 @@ func (b *biliApp) initImages(a *app) {
 // Bilibili keeps more pictures than the other modes' default (keepPictures,
 // pictureBudget): its 首页 shows some 30 covers of 672x378, about 1 MB each,
 // which beyond the default would all go while a video's page shows, to be
-// decoded again, one after another, on the way back (#349).
+// decoded again, one after another, on the way back (#349). 40 MiB / 80 items
+// holds the full home grid plus a watch page's avatars and recommendations
+// without retaining 80 MiB of off-screen GPU textures.
 const (
-	biliPictureKeep   = 200
-	biliPictureBudget = 80 << 20
+	biliPictureKeep   = 80
+	biliPictureBudget = 40 << 20
 )
 
 func (b *biliApp) top() *biliPage {

@@ -63,8 +63,11 @@ type slot struct {
 	reported  bool          // queued to tell Douyin it was watched (watched.go)
 	comments  *sheet        // its comments, fetched ahead once it played a moment
 
-	clock       albumClock // a 图文 post's slideshow (album.go)
-	photosFresh bool       // its pictures were read again once one failed to load
+	clock        albumClock // a 图文 post's slideshow (album.go)
+	photosFresh  bool       // its pictures were read again once one failed to load
+	descOpen     bool
+	descScroll   ui.ScrollState
+	descMeasured string
 }
 
 // players are what plays a video once it is opened: vp shows it, ap plays
@@ -200,8 +203,13 @@ type page struct {
 	// verifyPath is the read the app's page asks to pass Douyin's
 	// verification when next is held back for it (dy.ErrVerify), a search's;
 	// verified, that it passed once: held back again, it is not asked again.
+	// verifying pauses auto-fetch while a verification modal is open;
+	// verifyHold halts auto-fetch after cancelled or post-verify held-back
+	// attempts until the user searches or refreshes again (#421).
 	verifyPath string
 	verified   bool
+	verifying  bool
+	verifyHold bool
 
 	query string // a Douyin search's keyword, which its 综合/视频 select searches anew (#358)
 }
@@ -293,6 +301,7 @@ type app struct {
 	slide               *slide    // the step to the video shown, sliding in over the last, or nil
 	slides              int       // steps so far, each slide's own
 	swipeAt             time.Time // the last trackpad scroll of the swipe on the stage
+	descScrollHit       bool      // current wheel event hit an unfolded caption scroll box (#424)
 	picturePress        picturePress
 	pendingPictureClick pendingPictureClick
 	likeBurst           likeHeartBurst
@@ -453,6 +462,9 @@ type app struct {
 	closePromptRemember bool
 	inTray              bool
 	inTrayAtom          atomic.Bool
+	awayStop            chan struct{} // ends following the video while no frame does (followAway)
+	awayMainMin         bool          // main window minimized
+	awayMainOff         bool          // main window unfocused (may be occluded)
 	trayTrimGen         int
 	trayTrimTimer       *time.Timer
 	mainWatchCancel     context.CancelFunc
@@ -460,6 +472,8 @@ type app struct {
 	quitFn              func()
 	uiScale             float32 // 界面大小, one of uiScales; 0 for 100% (#37)
 	tray                *mygo.Tray
+	heapTrimBusy        atomic.Bool
+	heapTrimFn          func() // nil uses debug.FreeOSMemory when a.win != nil
 	// screenLocked is set while Windows shows the lock screen; screenLocks
 	// counts the locks so a stream that opens after an unlock still stays
 	// paused if the screen locked while it was opening (#212).
@@ -1882,15 +1896,16 @@ type commentRow struct {
 
 // sheet is the comments of the current video, loaded a page at a time.
 type sheet struct {
-	total    int
-	items    []dy.Comment
-	next     dy.Pager[dy.Comment]
-	fetching bool
-	done     bool
-	msg      string
-	verified bool // Douyin's verification passed for comments once: not asked again
-	list     ui.ListState
-	rows     []commentRow
+	total     int
+	items     []dy.Comment
+	next      dy.Pager[dy.Comment]
+	fetching  bool
+	verifying bool // awaiting Douyin verification panel (#421)
+	done      bool
+	msg       string
+	verified  bool // Douyin's verification passed for comments once: not asked again
+	list      ui.ListState
+	rows      []commentRow
 
 	threads map[string]*thread // the replies of comments, by comment ID, once asked for
 	liking  map[string]bool    // the comments, by ID, whose like is on its way
@@ -2014,6 +2029,7 @@ type thread struct {
 	next       dy.Pager[dy.Comment]
 	open       bool
 	fetching   bool
+	verifying  bool // awaiting Douyin verification panel (#421)
 	done       bool
 	msg        string
 	verified   bool // Douyin's verification passed for it once: not asked again
@@ -2184,7 +2200,7 @@ func (a *app) toggleReplies(cm dy.Comment) {
 
 // moreReplies loads the next page of th.
 func (a *app) moreReplies(th *thread) {
-	if th.fetching || th.done {
+	if th.fetching || th.verifying || th.done {
 		return
 	}
 	th.fetching = true
@@ -2201,8 +2217,18 @@ func (a *app) moreReplies(th *thread) {
 					th.verified = false
 				default:
 					th.msg += "，完成后会自动载入"
-					a.verify("/aweme/v1/web/comment/list/reply/?device_platform=webapp&aid=6383&channel=channel_pc_web&item_id="+th.video+
-						"&comment_id="+th.cid+"&cut_version=1&cursor=0&count=20&item_type=0", func() { th.verified = true; a.moreReplies(th) })
+					th.verifying = true
+					path := "/aweme/v1/web/comment/list/reply/?device_platform=webapp&aid=6383&channel=channel_pc_web&item_id=" + th.video +
+						"&comment_id=" + th.cid + "&cut_version=1&cursor=0&count=20&item_type=0"
+					if !a.verifyFor(th, path, func() {
+						th.verifying, th.verified = false, true
+						a.moreReplies(th)
+					}, func() {
+						th.verifying = false
+						th.msg = dy.ErrVerify.Error()
+					}) {
+						th.verifying = false
+					}
 				}
 				return
 			}
@@ -2274,7 +2300,14 @@ func (a *app) moreFeed(sh *sheet, t sheetTab) {
 			}
 			p.done = f.done
 			for _, v := range vs {
-				p.list = append(p.list, &slot{v: v})
+				s := &slot{v: v}
+				if v.Live != nil && (len(v.Live.Streams) > 0 || v.Live.HLS != "") {
+					// Feed entries already carry fresh live stream URLs; stamp them
+					// so prepare opens playback immediately instead of blocking up to
+					// 6 s on a redundant LiveRoom fetch (#419).
+					s.liveFreshAt = time.Now()
+				}
+				p.list = append(p.list, s)
 			}
 		})
 	}()
@@ -2320,7 +2353,7 @@ func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 }
 
 func (a *app) moreComments(sh *sheet) {
-	if sh == nil || sh.fetching || sh.done {
+	if sh == nil || sh.fetching || sh.verifying || sh.done {
 		return
 	}
 	sh.fetching = true
@@ -2338,8 +2371,18 @@ func (a *app) moreComments(sh *sheet) {
 				default:
 					if a.sheet == sh {
 						sh.msg += "，完成后会自动载入"
-						a.verify("/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id="+sh.v.ID+
-							"&cursor=0&count=20&item_type=0&insert_ids=&whale_cut_token=&cut_version=1&rcFT=", func() { sh.verified = true; a.moreComments(sh) })
+						sh.verifying = true
+						path := "/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=" + sh.v.ID +
+							"&cursor=0&count=20&item_type=0&insert_ids=&whale_cut_token=&cut_version=1&rcFT="
+						if !a.verifyFor(sh, path, func() {
+							sh.verifying, sh.verified = false, true
+							a.moreComments(sh)
+						}, func() {
+							sh.verifying = false
+							sh.msg = dy.ErrVerify.Error()
+						}) {
+							sh.verifying = false
+						}
 					}
 				}
 				return
@@ -2752,7 +2795,7 @@ func (a *app) post(fn func()) {
 
 // more fetches the next page of p's list.
 func (a *app) more(p *page) {
-	if p.fetching || p.done || p.next == nil || (a.filters(p) && p.emptyBatches >= maxEmptySkipBatches) {
+	if p.fetching || p.verifying || p.verifyHold || p.done || p.next == nil || (a.filters(p) && p.emptyBatches >= maxEmptySkipBatches) {
 		return
 	}
 	p.fetching = true
@@ -2769,15 +2812,28 @@ func (a *app) more(p *page) {
 				p.msg = err.Error()
 				switch {
 				case !errors.Is(err, dy.ErrVerify) || p.verifyPath == "":
-				case p.verified: // passed, and held back still: asking again would only flash the verification
-					p.msg, p.verified = "验证过了，抖音仍没给结果，稍后再搜一次", false
+				case p.verified: // passed, and held back still: stop auto-fetching so the panel never flashes (#421)
+					p.msg, p.verified, p.verifyHold = "验证过了，抖音仍没给结果，稍后再搜一次", false, true
 				default:
 					p.msg += "，完成后会自动载入"
-					a.verify(p.verifyPath, func() { p.verified = true; a.more(p) })
+					p.verifying = true
+					if !a.verifyFor(p, p.verifyPath, func() {
+						if gen == p.gen {
+							p.verifying, p.verified = false, true
+							a.more(p)
+						}
+					}, func() {
+						if gen == p.gen {
+							p.verifying, p.verifyHold = false, true
+							p.msg = "验证没有完成"
+						}
+					}) {
+						p.verifying, p.verifyHold = false, true
+					}
 				}
 				return
 			}
-			p.msg, p.done, p.verified = "", len(vs) == 0, false
+			p.msg, p.done, p.verified, p.verifyHold = "", len(vs) == 0, false, false
 			existing := make(map[string]bool, len(p.list))
 			for _, s := range p.list {
 				if s.v.ID != "" {
@@ -2806,7 +2862,14 @@ func (a *app) more(p *page) {
 						shown = append(shown, v.ID)
 					}
 				}
-				p.list = append(p.list, &slot{v: v})
+				s := &slot{v: v}
+				if v.Live != nil && (len(v.Live.Streams) > 0 || v.Live.HLS != "") {
+					// Feed entries already carry fresh live stream URLs; stamp them
+					// so prepare opens playback immediately instead of blocking up to
+					// 6 s on a redundant LiveRoom fetch (#419).
+					s.liveFreshAt = time.Now()
+				}
+				p.list = append(p.list, s)
 				added++
 			}
 			if len(shown) > 0 {
@@ -3033,6 +3096,9 @@ func (a *app) refresh(p *page) {
 func (a *app) empty(p *page) {
 	p.gen++
 	p.fetching = false
+	p.verifying = false
+	p.verifyHold = false
+	p.verified = false
 	p.emptyBatches = 0
 	for _, s := range p.list {
 		a.release(s)
@@ -3148,14 +3214,20 @@ func (a *app) prepare(s *slot) {
 	}
 	gen, v, quality, resume, from, cached := s.loadGen, s.v, a.quality, s.resume, s.liveFrom, s.cached
 	var fetchLive func(context.Context, string) (dy.Video, error)
+	var liveFallbackFetch func(context.Context, string) (dy.Video, error)
 	if v.Live != nil {
 		quality = a.liveQuality
 		lv := *v.Live
 		v.Live = &lv
-		if v.Live.WebRID != "" && (s.liveFreshAt.IsZero() || time.Since(s.liveFreshAt) > 2*time.Minute) {
-			fetchLive = a.fetchLiveRoom
-			if fetchLive == nil && a.c != nil {
-				fetchLive = a.c.LiveRoom
+		if v.Live.WebRID != "" {
+			fn := a.fetchLiveRoom
+			if fn == nil && a.c != nil {
+				fn = a.c.LiveRoom
+			}
+			if s.liveFreshAt.IsZero() || time.Since(s.liveFreshAt) > 2*time.Minute || len(liveCandidates(v, quality, media.PreferH264)) == 0 {
+				fetchLive = fn
+			} else {
+				liveFallbackFetch = fn
 			}
 		}
 	}
@@ -3175,24 +3247,27 @@ func (a *app) prepare(s *slot) {
 				refreshedVideo = &fv
 			}
 		}
+		postLiveEnded := func() {
+			a.post(func() {
+				if gen != s.loadGen || s.gone {
+					cancel()
+					return
+				}
+				s.loading, s.cancel = false, nil
+				cancel()
+				if s.v.Live != nil {
+					s.v.Live.Ended = true
+				}
+				s.err = dy.ErrLiveEnded
+				a.fill()
+			})
+		}
 		if fetchLive != nil {
 			rctx, rcancel := context.WithTimeout(ctx, 6*time.Second)
 			fv, ferr := fetchLive(rctx, v.Live.WebRID)
 			rcancel()
 			if errors.Is(ferr, dy.ErrLiveEnded) {
-				a.post(func() {
-					if gen != s.loadGen || s.gone {
-						cancel()
-						return
-					}
-					s.loading, s.cancel = false, nil
-					cancel()
-					if s.v.Live != nil {
-						s.v.Live.Ended = true
-					}
-					s.err = dy.ErrLiveEnded
-					a.fill()
-				})
+				postLiveEnded()
 				return
 			}
 			if ferr != nil && len(liveCandidates(v, quality, media.PreferH264)) == 0 {
@@ -3210,6 +3285,23 @@ func (a *app) prepare(s *slot) {
 		err := liveRefreshErr
 		if err == nil {
 			pl, err = a.build(ctx, v, quality, resume, from, preload)
+		}
+		if err != nil && liveFallbackFetch != nil && v.Live != nil && ctx.Err() == nil {
+			rctx, rcancel := context.WithTimeout(ctx, 6*time.Second)
+			fv, ferr := liveFallbackFetch(rctx, v.Live.WebRID)
+			rcancel()
+			if errors.Is(ferr, dy.ErrLiveEnded) {
+				postLiveEnded()
+				return
+			}
+			if ferr == nil && fv.Live != nil {
+				fresh = &fv
+				freshAt = time.Now()
+				lv := *fv.Live
+				v.Live = &lv
+				v.Qualities = fv.Qualities
+				pl, err = a.build(ctx, v, quality, resume, 0, nil)
+			}
 		}
 		if err != nil && cached && refreshedVideo == nil && v.Live == nil && v.ID != "" && a.c != nil && ctx.Err() == nil {
 			if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.PlayURL != "" {
@@ -3658,6 +3750,7 @@ func (a *app) sync() {
 	}
 	a.syncClip()
 	a.syncPhotos(p)
+	a.syncFollowAway()
 }
 
 // syncAwake keeps the computer from sleeping while the video shown plays,
@@ -3767,6 +3860,10 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 		prev = p.sheetAway
 	}
 	p.sheetAway = nil
+	if p.idx < len(p.list) {
+		p.list[p.idx].descOpen = false
+		p.list[p.idx].descScroll = ui.ScrollState{}
+	}
 	if p.idx < len(p.list) && i < len(p.list) {
 		a.slides++
 		a.slide = &slide{n: a.slides, from: p.list[p.idx].v.Poster, to: p.list[i], dir: d}
@@ -3786,40 +3883,100 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 // minimizedTick is how often a minimized window follows its video.
 const minimizedTick = 250 * time.Millisecond
 
-// followWhileMinimized follows the feed's video while w is minimized, as
-// its stage does each frame, which a minimized window builds none of
-// (#153): the sound Windows plays apart from the picture keeps with it and
-// starts again as it loops, rather than falling silent until the window
-// shows and seeking there, and 连播 moves on as the video ends, not as
-// the window shows again.
+// followWhileMinimized follows active playback while w is minimized or
+// unfocused (occluded behind another app), as its stage does each frame,
+// which an unseen window builds none of (#153, #439): the sound Windows plays
+// apart from the picture keeps with it and starts again as it loops, and
+// 连播 / 下一集 advances on time rather than waiting for the window to return.
 func (a *app) followWhileMinimized(w *mygo.Window) {
-	var stop chan struct{}
-	halt := func() {
-		if stop != nil {
-			close(stop)
-			stop = nil
-		}
-	}
 	w.OnMinimize(func() {
-		if stop != nil {
-			return
-		}
-		stop = make(chan struct{})
-		go func(stop chan struct{}) {
-			t := time.NewTicker(minimizedTick)
-			defer t.Stop()
-			for {
-				select {
-				case <-stop:
-					return
-				case <-t.C:
-					a.post(a.followVideo)
-				}
-			}
-		}(stop)
+		a.awayMainMin = true
+		a.syncFollowAway()
 	})
-	w.OnRestore(halt)
-	w.OnClosed(halt)
+	w.OnRestore(func() {
+		a.awayMainMin = false
+		a.syncFollowAway()
+	})
+	w.OnBlur(func() {
+		a.awayMainOff = true
+		a.syncFollowAway()
+	})
+	w.OnFocus(func() {
+		a.awayMainOff = false
+		a.syncFollowAway()
+	})
+	w.OnClosed(func() {
+		a.awayMainMin, a.awayMainOff = false, false
+		a.followAway(false)
+	})
+}
+
+// windowAway reports whether the main window may not be rendering UI frames
+// (minimized or unfocused/occluded).
+func (a *app) windowAway() bool {
+	if a.awayMainMin || a.awayMainOff {
+		return true
+	}
+	if a.win != nil && a.win.IsMinimized() {
+		return true
+	}
+	return false
+}
+
+// awayPlaybackActive reports whether any player is actively playing (or
+// loading its next episode/video) and needs periodic background ticks.
+func (a *app) awayPlaybackActive() bool {
+	if a.inTray {
+		return false
+	}
+	if sp, ok := a.sidePlayback(); ok && !sp.paused {
+		return true
+	}
+	switch {
+	case a.isShortVideo():
+		return !a.paused && len(a.pages) > 0 && a.cur().plays()
+	case a.hgPlaying():
+		return a.hg.player != nil && !a.hg.player.paused && !a.hg.player.finished
+	case a.biliPlaying() || a.biliHasVideoInPip():
+		return a.bili.player != nil && !a.bili.player.paused && !a.bili.player.finished
+	case a.biliLivePlaying() || a.biliHasLiveInPip():
+		return a.bili.live != nil && !a.bili.live.paused
+	}
+	return false
+}
+
+// syncFollowAway runs the background tick loop only while a window is away
+// and playback is active, stopping cleanly once focused, paused, or hibernated.
+func (a *app) syncFollowAway() {
+	a.followAway(a.windowAway() && a.awayPlaybackActive())
+}
+
+// followAway starts following the video with no frame to do it, or stops.
+func (a *app) followAway(on bool) {
+	if !on {
+		if a.awayStop != nil {
+			close(a.awayStop)
+			a.awayStop = nil
+		}
+		return
+	}
+	if a.awayStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	a.awayStop = stop
+	go func() {
+		t := time.NewTicker(minimizedTick)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				a.post(a.followVideo)
+			}
+		}
+	}()
 }
 
 // followVideo does for the video showing what its stage does each frame:
@@ -3827,7 +3984,8 @@ func (a *app) followWhileMinimized(w *mygo.Window) {
 // feed 连播 once it looped, and in 红果 the next episode once one ended.
 // Hongguo's Source Reader plays its sound apart too.
 func (a *app) followVideo() {
-	if a.inTray {
+	if a.inTray || !a.awayPlaybackActive() {
+		a.syncFollowAway()
 		return
 	}
 	follow := func(vp videoPlayer) {
@@ -3835,19 +3993,22 @@ func (a *app) followVideo() {
 			s.update()
 		}
 	}
+	if sp, ok := a.sidePlayback(); ok && !sp.paused && sp.tick != nil {
+		sp.tick()
+	}
 	switch {
 	case a.hgPlaying():
-		if hp := a.hg.player; hp != nil {
+		if hp := a.hg.player; hp != nil && !hp.paused {
 			follow(hp.pl.vp)
-			a.hgTick(hp, hp.at(), hp.duration()) // 下一集 as one ends, with 小窗 playing it (#177)
+			a.hgTick(hp, hp.at(), hp.duration()) // 下一集 as one ends, with 小窗 playing it (#177, #439)
 		}
 	case a.biliPlaying() || a.biliHasVideoInPip():
-		if bp := a.bili.player; bp != nil {
+		if bp := a.bili.player; bp != nil && !bp.paused {
 			follow(bp.pl.vp)
 			a.biliTick(bp, bp.at(), bp.duration()) // the next part, episode or 合集 video, and the progress, with 小窗 playing it (#297)
 		}
 	case a.biliLivePlaying() || a.biliHasLiveInPip():
-		if lp := a.bili.live; lp != nil {
+		if lp := a.bili.live; lp != nil && !lp.paused {
 			follow(lp.pl.vp)
 		}
 	case a.isShortVideo() && !a.paused && len(a.pages) > 0:
