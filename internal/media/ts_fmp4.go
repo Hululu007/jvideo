@@ -1685,7 +1685,7 @@ func firstMediaSegmentRange(body string, base *url.URL) (segURL string, brStart,
 			afterExtinf = true
 			continue
 		}
-		if afterExtinf && strings.HasPrefix(line, "#EXT-X-BYTERANGE:") {
+		if strings.HasPrefix(line, "#EXT-X-BYTERANGE:") {
 			pendingBR = strings.TrimPrefix(line, "#EXT-X-BYTERANGE:")
 			continue
 		}

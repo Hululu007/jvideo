@@ -1239,6 +1239,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 				bp.paused = false
 				bp.playMedia(a.sound(modeBili))
 			}
+			a.syncFollowAway()
 		})
 	}()
 }
@@ -1732,6 +1733,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 				bp.paused = false
 				bp.playMedia(a.sound(modeBili))
 			}
+			a.syncFollowAway()
 		})
 	}()
 }

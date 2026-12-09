@@ -477,6 +477,7 @@ func (a *app) biliLoadLiveStream(lp *biliLivePlayer) {
 					lp.pl.live.Play()
 				}
 			}
+			a.syncFollowAway()
 		})
 	}()
 }
@@ -648,6 +649,7 @@ func (a *app) biliToggleLivePlay() {
 			lp.pl.live.Play()
 		}
 	}
+	a.syncFollowAway()
 }
 
 // biliLiveSetQuality plays the room in opt's definition.
@@ -955,10 +957,7 @@ func (a *app) biliLiveHeaderBar(c *ui.Context, b *biliApp, lp *biliLivePlayer) {
 }
 
 func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attachHeader bool) {
-	radius := float32(8)
-	if a.theater && !lp.drawerOpen {
-		radius = 0
-	}
+	radius := onOff(a.theater, float32(0), 8)
 	box := ui.Box(c.Key("bili-live-stage")).Grow(1).MinHeight(240).Clip().Background(ui.RGB(0, 0, 0))
 	if attachHeader && !a.theater {
 		box.Radius(0, 0, 8, 8)

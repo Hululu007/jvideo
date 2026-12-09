@@ -35,6 +35,7 @@ type web struct {
 	a              *app
 	v              *mygo.WebView
 	openFn         func(url string) error                           // test hook overriding NewWebView/LoadURL
+	destroyFn      func()                                           // test hook observing WebView destruction without a window
 	evalFn         func(ctx context.Context, js string) ([]byte, error) // test hook overriding WebKit JS evaluation
 	cookiesFn      func() ([]dy.Cookie, error)                      // test hook overriding WebKit cookie reads
 	httpCheckFn    func([]dy.Cookie) (bool, error) // test hook overriding CheckLogin in startLogin
@@ -177,6 +178,9 @@ func (w *web) warm() {
 }
 
 func (w *web) destroy() {
+	if w.destroyFn != nil {
+		w.destroyFn()
+	}
 	if w.v != nil {
 		w.v.Destroy()
 		w.v = nil
@@ -186,7 +190,7 @@ func (w *web) destroy() {
 }
 
 func (w *web) warmIdle() bool {
-	return w.v != nil && !w.closed && w.busy == 0 && !w.layout && (w.a == nil || !w.a.loginOpen)
+	return (w.v != nil || w.destroyFn != nil) && !w.closed && w.busy == 0 && !w.layout && (w.a == nil || !w.a.loginOpen)
 }
 
 // use pins the page until an evaluation or navigation finishes, even past webIdle.

@@ -2216,17 +2216,18 @@ func (a *app) moreReplies(th *thread) {
 					th.msg = "验证过了，抖音仍没给回复，稍后点「展开」再试"
 					th.verified = false
 				default:
-					th.msg += "，完成后会自动载入"
 					th.verifying = true
 					path := "/aweme/v1/web/comment/list/reply/?device_platform=webapp&aid=6383&channel=channel_pc_web&item_id=" + th.video +
 						"&comment_id=" + th.cid + "&cut_version=1&cursor=0&count=20&item_type=0"
-					if !a.verifyFor(th, path, func() {
+					if a.verifyFor(th, path, func() {
 						th.verifying, th.verified = false, true
 						a.moreReplies(th)
 					}, func() {
 						th.verifying = false
 						th.msg = dy.ErrVerify.Error()
 					}) {
+						th.msg += "，完成后会自动载入"
+					} else {
 						th.verifying = false
 					}
 				}
@@ -2370,17 +2371,18 @@ func (a *app) moreComments(sh *sheet) {
 					sh.verified = false
 				default:
 					if a.sheet == sh {
-						sh.msg += "，完成后会自动载入"
 						sh.verifying = true
 						path := "/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=" + sh.v.ID +
 							"&cursor=0&count=20&item_type=0&insert_ids=&whale_cut_token=&cut_version=1&rcFT="
-						if !a.verifyFor(sh, path, func() {
+						if a.verifyFor(sh, path, func() {
 							sh.verifying, sh.verified = false, true
 							a.moreComments(sh)
 						}, func() {
 							sh.verifying = false
 							sh.msg = dy.ErrVerify.Error()
 						}) {
+							sh.msg += "，完成后会自动载入"
+						} else {
 							sh.verifying = false
 						}
 					}
@@ -2815,9 +2817,8 @@ func (a *app) more(p *page) {
 				case p.verified: // passed, and held back still: stop auto-fetching so the panel never flashes (#421)
 					p.msg, p.verified, p.verifyHold = "验证过了，抖音仍没给结果，稍后再搜一次", false, true
 				default:
-					p.msg += "，完成后会自动载入"
 					p.verifying = true
-					if !a.verifyFor(p, p.verifyPath, func() {
+					if a.verifyFor(p, p.verifyPath, func() {
 						if gen == p.gen {
 							p.verifying, p.verified = false, true
 							a.more(p)
@@ -2828,6 +2829,8 @@ func (a *app) more(p *page) {
 							p.msg = "验证没有完成"
 						}
 					}) {
+						p.msg += "，完成后会自动载入"
+					} else {
 						p.verifying, p.verifyHold = false, true
 					}
 				}
@@ -3891,6 +3894,7 @@ const minimizedTick = 250 * time.Millisecond
 func (a *app) followWhileMinimized(w *mygo.Window) {
 	w.OnMinimize(func() {
 		a.awayMainMin = true
+		a.releaseIdleWebViews()
 		a.syncFollowAway()
 	})
 	w.OnRestore(func() {

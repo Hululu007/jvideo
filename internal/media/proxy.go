@@ -1276,6 +1276,7 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				routeCancel()
 				return "", nil, errors.New("media: playlist too large")
 			}
+			body = bytes.TrimPrefix(body, []byte("\xef\xbb\xbf"))
 			trimmed := strings.TrimSpace(string(body))
 			if !strings.HasPrefix(trimmed, "#EXTM3U") {
 				if nextURL := singleLineHTTPURL(trimmed); nextURL != "" {

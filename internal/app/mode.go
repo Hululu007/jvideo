@@ -799,6 +799,7 @@ func (a *app) switchMode(next appMode) {
 		a.redrawerMode(next)
 	}
 	a.saveSettings()
+	a.releaseIdleWebViews()
 	a.scheduleHeapTrim()
 	a.redraw()
 }
