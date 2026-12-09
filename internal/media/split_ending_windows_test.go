@@ -32,9 +32,18 @@ func (d *finiteVideoDecoder) Next() (ui.VideoFrame, error) {
 	return ui.VideoFrame{Image: image.NewRGBA(image.Rect(0, 0, 4, 4)), Duration: d.frameDt}, nil
 }
 
-func (d *finiteVideoDecoder) Rewind() error                               { return nil }
-func (d *finiteVideoDecoder) Seek(t time.Duration) (time.Duration, error) { return t, nil }
-func (d *finiteVideoDecoder) Duration() time.Duration                     { return d.dur }
+func (d *finiteVideoDecoder) Rewind() error { return nil }
+func (d *finiteVideoDecoder) Seek(t time.Duration) (time.Duration, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	lastStart := max(0, d.dur-d.frameDt)
+	at := min(max(t, 0), lastStart)
+	if d.left <= 0 {
+		d.left = 1
+	}
+	return at, nil
+}
+func (d *finiteVideoDecoder) Duration() time.Duration { return d.dur }
 
 // #398: When the muted video track finishes while split audio still has
 // trailing dialogue (~400ms), syncVideoLocked must not pause s.p after
@@ -45,6 +54,14 @@ func TestSplitAudioDrainsTailAfterVideoLastFrame(t *testing.T) {
 	vp, err := ui.NewVideoPlayer(vdec)
 	if err != nil {
 		t.Fatal(err)
+	}
+	// Drive vp to Ended() == true deterministically before starting split audio.
+	// A decoder-backed ui.VideoPlayer only advances inside a rendered frame or
+	// Seek; seeking to the end of its last frame puts it in Ended() == true
+	// without needing a GUI host.
+	vp.Seek(vdec.dur)
+	if !vp.Ended() {
+		t.Fatal("video player did not reach Ended()")
 	}
 	l := newLive(vp, nil, true, StreamOptions{})
 	defer l.Close()
@@ -58,7 +75,6 @@ func TestSplitAudioDrainsTailAfterVideoLastFrame(t *testing.T) {
 	ap.SetVolume(0)
 	ap.SetSpeed(1.5)
 	ap.Seek(1 * time.Second)
-	ap.Play()
 
 	l.split = &splitAudio{
 		split: fakeSplitSource{dur: 1400 * time.Millisecond},
@@ -66,16 +82,7 @@ func TestSplitAudioDrainsTailAfterVideoLastFrame(t *testing.T) {
 		speed: 1.5,
 	}
 	l.split.attachEnd(l)
-
-	// Drive vp to Ended() == true.
-	vp.Play()
-	vpDeadline := time.Now().Add(2 * time.Second)
-	for time.Now().Before(vpDeadline) && !vp.Ended() {
-		time.Sleep(10 * time.Millisecond)
-	}
-	if !vp.Ended() {
-		t.Fatal("video player did not reach Ended()")
-	}
+	ap.Play()
 
 	// Simulate video sitting motionless at its last frame well past splitStall (200ms).
 	baseNow := time.Now()
