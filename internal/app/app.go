@@ -67,8 +67,11 @@ type slot struct {
 	reported  bool          // queued to tell Douyin it was watched (watched.go)
 	comments  *sheet        // its comments, fetched ahead once it played a moment
 
-	clock       albumClock // a 图文 post's slideshow (album.go)
-	photosFresh bool       // its pictures were read again once one failed to load
+	clock        albumClock // a 图文 post's slideshow (album.go)
+	photosFresh  bool       // its pictures were read again once one failed to load
+	descOpen     bool
+	descScroll   ui.ScrollState
+	descMeasured string
 }
 
 // players are what plays a video once it is opened: vp shows it, ap plays
@@ -204,8 +207,13 @@ type page struct {
 	// verifyPath is the read the app's page asks to pass Douyin's
 	// verification when next is held back for it (dy.ErrVerify), a search's;
 	// verified, that it passed once: held back again, it is not asked again.
+	// verifying pauses auto-fetch while a verification modal is open;
+	// verifyHold halts auto-fetch after cancelled or post-verify held-back
+	// attempts until the user searches or refreshes again (#421).
 	verifyPath string
 	verified   bool
+	verifying  bool
+	verifyHold bool
 
 	query string // a Douyin search's keyword, which its 综合/视频 select searches anew (#358)
 }
@@ -314,6 +322,7 @@ type app struct {
 	slide               *slide    // the step to the video shown, sliding in over the last, or nil
 	slides              int       // steps so far, each slide's own
 	swipeAt             time.Time // the last trackpad scroll of the swipe on the stage
+	descScrollHit       bool      // current wheel event hit an unfolded caption scroll box (#424)
 	picturePress        picturePress
 	pendingPictureClick pendingPictureClick
 	spaceTap            spaceTap
@@ -328,9 +337,9 @@ type app struct {
 	picViewer           picViewer
 	liveChat            *liveRoomView
 
-	searchBox ui.Handle
-	toast     string    // a message to show once
-	indicator indicator // the speed or volume a key set, in the stage's middle (#26)
+	searchBox      ui.Handle
+	toast          string     // a message to show once
+	indicator      indicator  // the speed or volume a key set, in the stage's middle (#26)
 	me             dy.User    // the account logged in, once known
 	follows        []dy.User  // the accounts it follows, atop 关注
 	followMsg      string     // why they did not load
@@ -390,8 +399,8 @@ type app struct {
 	mentionSeq int // invalidates a pending mention lookup on another click or navigation
 
 	speeds              [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
-	speedStep           float64     // 调速步进, one of speedSteps; 0 for the default
-	keys                keyBindings // every action's keys (shortcuts.go); zero for the defaults
+	speedStep           float64            // 调速步进, one of speedSteps; 0 for the default
+	keys                keyBindings        // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides        map[string]string
 	keyRec              *keyRecording     // 快捷键 waiting for a key, nil otherwise
 	bossKey             keyCombo          // global boss key; zero when unset
@@ -400,30 +409,30 @@ type app struct {
 	bossKeyRec          *bossKeyRecording // Settings waiting for a new boss key, nil otherwise
 	registerGlobalKey   func(acc string, fn func()) error
 	unregisterGlobalKey func(acc string)
-	speedBits           atomic.Uint64 // speed for the decoders
-	speedDue            time.Time     // when the speed the keys set reaches the players; zero once it has
-	fwd                 forward       // → held down (shortcuts.go)
-	autoNext            bool          // 连播: the next video once one ends, rather than again
-	reverseNext         bool          // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
-	followLatest        bool          // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
+	speedBits           atomic.Uint64      // speed for the decoders
+	speedDue            time.Time          // when the speed the keys set reaches the players; zero once it has
+	fwd                 forward            // → held down (shortcuts.go)
+	autoNext            bool               // 连播: the next video once one ends, rather than again
+	reverseNext         bool               // 倒序连播: in an author's works or a 合集, 连播 goes up the list (#229)
+	followLatest        bool               // 关注 sorted 最新: the newest videos first, not Douyin's order (#227)
 	searchVideos        bool               // 抖音 searches 视频 only, not 综合 (#358)
 	blurAction          string             // 切走窗口时, one of blurActions (#220)
 	biliRight           [2]biliRightAction // a right click and a right double click on Bilibili's picture (#361)
 	biliRightGen        int                // a right click waiting to see whether a second follows
-	blurResume          func()        // plays on what leaving the app paused, as it comes back
-	blurPip             bool          // 小窗 opened as the app was left, closed as it comes back
-	skipLive            bool          // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
-	skipAds             bool          // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
-	autoHideHUD         bool          // 自动隐藏界面: auto-hide Douyin stage controls/caption/rail when pointer is idle
-	loudnessNorm        bool          // 音量均衡: level every stream's loudness
-	dmOff               bool          // bullet comments hidden
-	dmStyle             danmakuStyle  // bullet-comment speed, font size, stroke, opacity
-	dmMergeOff          bool          // repeats each shown, rather than folded into one as 来了×12
-	dmMergeText         bool          // a folded one's count as 来了(12) in its own white, not a pill (#349)
-	dmOverBars          bool          // comments fly from the stage's top, over the black bar above a wide picture (#349)
-	dmHoverHold         bool          // hovering a bullet comment holds it still with a highlight pill
-	dmBlock             []string      // words whose bullet comments are not shown, kept on this computer
-	dmBlockText         string        // the blocked word being written in the settings
+	blurResume          func()             // plays on what leaving the app paused, as it comes back
+	blurPip             bool               // 小窗 opened as the app was left, closed as it comes back
+	skipLive            bool               // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
+	skipAds             bool               // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
+	autoHideHUD         bool               // 自动隐藏界面: auto-hide Douyin stage controls/caption/rail when pointer is idle
+	loudnessNorm        bool               // 音量均衡: level every stream's loudness
+	dmOff               bool               // bullet comments hidden
+	dmStyle             danmakuStyle       // bullet-comment speed, font size, stroke, opacity
+	dmMergeOff          bool               // repeats each shown, rather than folded into one as 来了×12
+	dmMergeText         bool               // a folded one's count as 来了(12) in its own white, not a pill (#349)
+	dmOverBars          bool               // comments fly from the stage's top, over the black bar above a wide picture (#349)
+	dmHoverHold         bool               // hovering a bullet comment holds it still with a highlight pill
+	dmBlock             []string           // words whose bullet comments are not shown, kept on this computer
+	dmBlockText         string             // the blocked word being written in the settings
 	dmBlockBox          ui.Handle
 	dmBadges            map[dmBadgeKey]*dmBadge // merged comments' count pills, by count and size
 	dmSprites           dmSpriteCache           // cached GPU canvases for flying bullet comments
@@ -461,22 +470,22 @@ type app struct {
 	qualityOpen         bool           // the bar's menus
 	speedOpen           bool
 	volumeOpen          bool
-	volumeRect          ui.Rect        // the volume slider's box as laid out last, so the speaker and it hover as one
-	volumeHeld          bool           // the volume slider pressed: it stays open while the drag strays
-	pip                 *mygo.Window   // 小窗, which shows the current video over other windows
+	volumeRect          ui.Rect      // the volume slider's box as laid out last, so the speaker and it hover as one
+	volumeHeld          bool         // the volume slider pressed: it stays open while the drag strays
+	pip                 *mygo.Window // 小窗, which shows the current video over other windows
 	pipOn               bool
 	pipRatio            float64   // the width/height 小窗 was last shaped to (fitPip), 0 for none yet
 	pipShape            string    // 小窗方向, a pipShapes value: "" follows the picture (#371)
 	pipNavAt            time.Time // 小窗's last wheel or ↑/↓ step (pipStep)
 	stealth             stealth   // 隐身模式 (#370)
 	biliAutoPipActive   bool      // true when the active 小窗 was opened automatically by Bilibili navigation
-	alwaysOnTop         bool    // 窗口置顶: session-only, resets to false on restart
-	seeThrough          float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
+	alwaysOnTop         bool      // 窗口置顶: session-only, resets to false on restart
+	seeThrough          float64   // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
 	// closeAction controls what closing the main window does (ask / tray / quit);
 	// closeToTray is kept in sync as a legacy alias for closeActionTray.
 	// quitting is set once a quit is under way, which closes it all the same.
-	closeAction         closeAction
-	closeToTray         bool
+	closeAction closeAction
+	closeToTray bool
 	// minimizeToTray hides the window in the tray as it is minimized, and
 	// trayKeepsPlaying keeps what plays playing there (#362).
 	minimizeToTray, trayKeepsPlaying bool
@@ -486,25 +495,29 @@ type app struct {
 	inTrayAtom                       atomic.Bool
 	trayHibernated                   bool
 	awayStop                         chan struct{} // ends following the video while no frame does (followAway)
-	trayTrimGen         int
-	trayTrimTimer       *time.Timer
-	mainWatchCancel     context.CancelFunc
-	quitting            bool
-	quitFn              func()
-	uiScale             float32 // 界面大小, one of uiScales; 0 for 100% (#37)
-	tray                *mygo.Tray
+	awayMainMin                      bool          // main window minimized
+	awayMainOff                      bool          // main window unfocused (may be occluded)
+	trayTrimGen                      int
+	trayTrimTimer                    *time.Timer
+	mainWatchCancel                  context.CancelFunc
+	quitting                         bool
+	quitFn                           func()
+	uiScale                          float32 // 界面大小, one of uiScales; 0 for 100% (#37)
+	tray                             *mygo.Tray
+	heapTrimBusy                     atomic.Bool
+	heapTrimFn                       func() // nil uses debug.FreeOSMemory when a.win != nil
 	// screenLocked is set while Windows shows the lock screen; screenLocks
 	// counts the locks so a stream that opens after an unlock still stays
 	// paused if the screen locked while it was opening (#212).
 	screenLocked bool
 	screenLocks  uint64
-	dmText              string // the bullet comment being written
-	dmBox               ui.Handle
-	later               map[string]bool // the videos in 稍后再看, by ID, as far as known
-	laterBusy           map[string]bool // those with a change on its way
+	dmText       string // the bullet comment being written
+	dmBox        ui.Handle
+	later        map[string]bool // the videos in 稍后再看, by ID, as far as known
+	laterBusy    map[string]bool // those with a change on its way
 	// sendDanmaku and setLater write to Douyin; a test puts its own.
-	sendDanmaku func(id string, at time.Duration, text string) error
-	setLater    func(id string, on bool) error
+	sendDanmaku   func(id string, at time.Duration, text string) error
+	setLater      func(id string, on bool) error
 	dragging      bool    // the progress pressed, being dragged
 	dragAt        float32 // where along it, 0 to 1
 	commentsBelow bool    // 互动面板位置 下方: every mode's comments and live chat open under the video (#207, #325)
@@ -542,8 +555,8 @@ type app struct {
 
 	// setLiked, setSaved, and setFollowed write to Douyin; a test puts its own.
 	// setSaved takes the item's dy.Video.AwemeType, 68 for a 图文 post.
-	setLiked    func(id string, on bool) error
-	setSaved    func(id string, awemeType int, on bool) error
+	setLiked           func(id string, on bool) error
+	setSaved           func(id string, awemeType int, on bool) error
 	setFollowed        func(uid, secUID string, on bool) (int, error)
 	followState        map[string]int  // latest follow_status by sec_uid (0, 1, 2)
 	followBusy         map[string]bool // follow/unfollow request in flight by sec_uid
@@ -679,12 +692,12 @@ type app struct {
 	pickDownloadDirFn  func(title, defaultPath string) (string, error) // test hook; nil uses mygo.Dialog.Open
 	openDownloadPathFn func(path string, reveal bool) error            // test hook; nil uses mygo.Shell
 
-	web            web    // the app's Douyin page, which logs in and writes (web.go)
-	signedIn       bool   // WebKit holds a login
-	accountGen     uint64 // bumped on login, logout, or session invalidation to fence stale loadAccount
-	loginOpen      bool   // Douyin's login shows over the window
-	loginGen       int    // counts the logins shown, each waited for once
-	login          login
+	web        web    // the app's Douyin page, which logs in and writes (web.go)
+	signedIn   bool   // WebKit holds a login
+	accountGen uint64 // bumped on login, logout, or session invalidation to fence stale loadAccount
+	loginOpen  bool   // Douyin's login shows over the window
+	loginGen   int    // counts the logins shown, each waited for once
+	login      login
 
 	// The Douyin accounts kept and the one in use (dy_accounts.go).
 	accounts       dy.Accounts
@@ -1955,15 +1968,16 @@ type commentRow struct {
 
 // sheet is the comments of the current video, loaded a page at a time.
 type sheet struct {
-	total    int
-	items    []dy.Comment
-	next     dy.Pager[dy.Comment]
-	fetching bool
-	done     bool
-	msg      string
-	verified bool // Douyin's verification passed for comments once: not asked again
-	list     ui.ListState
-	rows     []commentRow
+	total     int
+	items     []dy.Comment
+	next      dy.Pager[dy.Comment]
+	fetching  bool
+	verifying bool // awaiting Douyin verification panel (#421)
+	done      bool
+	msg       string
+	verified  bool // Douyin's verification passed for comments once: not asked again
+	list      ui.ListState
+	rows      []commentRow
 
 	threads map[string]*thread // the replies of comments, by comment ID, once asked for
 	liking  map[string]bool    // the comments, by ID, whose like is on its way
@@ -2087,6 +2101,7 @@ type thread struct {
 	next       dy.Pager[dy.Comment]
 	open       bool
 	fetching   bool
+	verifying  bool // awaiting Douyin verification panel (#421)
 	done       bool
 	msg        string
 	verified   bool // Douyin's verification passed for it once: not asked again
@@ -2257,7 +2272,7 @@ func (a *app) toggleReplies(cm dy.Comment) {
 
 // moreReplies loads the next page of th.
 func (a *app) moreReplies(th *thread) {
-	if th.fetching || th.done {
+	if th.fetching || th.verifying || th.done {
 		return
 	}
 	th.fetching = true
@@ -2273,9 +2288,20 @@ func (a *app) moreReplies(th *thread) {
 					th.msg = "验证过了，抖音仍没给回复，稍后点「展开」再试"
 					th.verified = false
 				default:
-					th.msg += "，完成后会自动载入"
-					a.verify("/aweme/v1/web/comment/list/reply/?device_platform=webapp&aid=6383&channel=channel_pc_web&item_id="+th.video+
-						"&comment_id="+th.cid+"&cut_version=1&cursor=0&count=20&item_type=0", func() { th.verified = true; a.moreReplies(th) })
+					th.verifying = true
+					path := "/aweme/v1/web/comment/list/reply/?device_platform=webapp&aid=6383&channel=channel_pc_web&item_id=" + th.video +
+						"&comment_id=" + th.cid + "&cut_version=1&cursor=0&count=20&item_type=0"
+					if a.verifyFor(th, path, func() {
+						th.verifying, th.verified = false, true
+						a.moreReplies(th)
+					}, func() {
+						th.verifying = false
+						th.msg = dy.ErrVerify.Error()
+					}) {
+						th.msg += "，完成后会自动载入"
+					} else {
+						th.verifying = false
+					}
 				}
 				return
 			}
@@ -2347,7 +2373,14 @@ func (a *app) moreFeed(sh *sheet, t sheetTab) {
 			}
 			p.done = f.done
 			for _, v := range vs {
-				p.list = append(p.list, &slot{v: v})
+				s := &slot{v: v}
+				if v.Live != nil && (len(v.Live.Streams) > 0 || v.Live.HLS != "") {
+					// Feed entries already carry fresh live stream URLs; stamp them
+					// so prepare opens playback immediately instead of blocking up to
+					// 6 s on a redundant LiveRoom fetch (#419).
+					s.liveFreshAt = time.Now()
+				}
+				p.list = append(p.list, s)
 			}
 		})
 	}()
@@ -2393,7 +2426,7 @@ func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 }
 
 func (a *app) moreComments(sh *sheet) {
-	if sh == nil || sh.fetching || sh.done {
+	if sh == nil || sh.fetching || sh.verifying || sh.done {
 		return
 	}
 	sh.fetching = true
@@ -2410,9 +2443,20 @@ func (a *app) moreComments(sh *sheet) {
 					sh.verified = false
 				default:
 					if a.sheet == sh {
-						sh.msg += "，完成后会自动载入"
-						a.verify("/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id="+sh.v.ID+
-							"&cursor=0&count=20&item_type=0&insert_ids=&whale_cut_token=&cut_version=1&rcFT=", func() { sh.verified = true; a.moreComments(sh) })
+						sh.verifying = true
+						path := "/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=" + sh.v.ID +
+							"&cursor=0&count=20&item_type=0&insert_ids=&whale_cut_token=&cut_version=1&rcFT="
+						if a.verifyFor(sh, path, func() {
+							sh.verifying, sh.verified = false, true
+							a.moreComments(sh)
+						}, func() {
+							sh.verifying = false
+							sh.msg = dy.ErrVerify.Error()
+						}) {
+							sh.msg += "，完成后会自动载入"
+						} else {
+							sh.verifying = false
+						}
 					}
 				}
 				return
@@ -2825,7 +2869,7 @@ func (a *app) post(fn func()) {
 
 // more fetches the next page of p's list.
 func (a *app) more(p *page) {
-	if p.fetching || p.done || p.next == nil || (a.filters(p) && p.emptyBatches >= maxEmptySkipBatches) {
+	if p.fetching || p.verifying || p.verifyHold || p.done || p.next == nil || (a.filters(p) && p.emptyBatches >= maxEmptySkipBatches) {
 		return
 	}
 	p.fetching = true
@@ -2842,15 +2886,29 @@ func (a *app) more(p *page) {
 				p.msg = err.Error()
 				switch {
 				case !errors.Is(err, dy.ErrVerify) || p.verifyPath == "":
-				case p.verified: // passed, and held back still: asking again would only flash the verification
-					p.msg, p.verified = "验证过了，抖音仍没给结果，稍后再搜一次", false
+				case p.verified: // passed, and held back still: stop auto-fetching so the panel never flashes (#421)
+					p.msg, p.verified, p.verifyHold = "验证过了，抖音仍没给结果，稍后再搜一次", false, true
 				default:
-					p.msg += "，完成后会自动载入"
-					a.verify(p.verifyPath, func() { p.verified = true; a.more(p) })
+					p.verifying = true
+					if a.verifyFor(p, p.verifyPath, func() {
+						if gen == p.gen {
+							p.verifying, p.verified = false, true
+							a.more(p)
+						}
+					}, func() {
+						if gen == p.gen {
+							p.verifying, p.verifyHold = false, true
+							p.msg = "验证没有完成"
+						}
+					}) {
+						p.msg += "，完成后会自动载入"
+					} else {
+						p.verifying, p.verifyHold = false, true
+					}
 				}
 				return
 			}
-			p.msg, p.done, p.verified = "", len(vs) == 0, false
+			p.msg, p.done, p.verified, p.verifyHold = "", len(vs) == 0, false, false
 			prevLen := len(p.list)
 			existing := make(map[string]bool, len(p.list))
 			for _, s := range p.list {
@@ -2880,7 +2938,14 @@ func (a *app) more(p *page) {
 						shown = append(shown, v.ID)
 					}
 				}
-				p.list = append(p.list, &slot{v: v})
+				s := &slot{v: v}
+				if v.Live != nil && (len(v.Live.Streams) > 0 || v.Live.HLS != "") {
+					// Feed entries already carry fresh live stream URLs; stamp them
+					// so prepare opens playback immediately instead of blocking up to
+					// 6 s on a redundant LiveRoom fetch (#419).
+					s.liveFreshAt = time.Now()
+				}
+				p.list = append(p.list, s)
 				added++
 			}
 			if len(shown) > 0 {
@@ -3110,6 +3175,9 @@ func (a *app) refresh(p *page) {
 func (a *app) empty(p *page) {
 	p.gen++
 	p.fetching = false
+	p.verifying = false
+	p.verifyHold = false
+	p.verified = false
 	p.emptyBatches = 0
 	for _, s := range p.list {
 		a.release(s)
@@ -3225,14 +3293,20 @@ func (a *app) prepare(s *slot) {
 	}
 	gen, v, quality, resume, from, cached := s.loadGen, s.v, a.quality, s.resume, s.liveFrom, s.cached
 	var fetchLive func(context.Context, string) (dy.Video, error)
+	var liveFallbackFetch func(context.Context, string) (dy.Video, error)
 	if v.Live != nil {
 		quality = a.liveQuality
 		lv := *v.Live
 		v.Live = &lv
-		if v.Live.WebRID != "" && (s.liveFreshAt.IsZero() || time.Since(s.liveFreshAt) > 2*time.Minute) {
-			fetchLive = a.fetchLiveRoom
-			if fetchLive == nil && a.c != nil {
-				fetchLive = a.c.LiveRoom
+		if v.Live.WebRID != "" {
+			fn := a.fetchLiveRoom
+			if fn == nil && a.c != nil {
+				fn = a.c.LiveRoom
+			}
+			if s.liveFreshAt.IsZero() || time.Since(s.liveFreshAt) > 2*time.Minute || len(liveCandidates(v, quality, media.PreferH264)) == 0 {
+				fetchLive = fn
+			} else {
+				liveFallbackFetch = fn
 			}
 		}
 	}
@@ -3252,24 +3326,27 @@ func (a *app) prepare(s *slot) {
 				refreshedVideo = &fv
 			}
 		}
+		postLiveEnded := func() {
+			a.post(func() {
+				if gen != s.loadGen || s.gone {
+					cancel()
+					return
+				}
+				s.loading, s.cancel = false, nil
+				cancel()
+				if s.v.Live != nil {
+					s.v.Live.Ended = true
+				}
+				s.err = dy.ErrLiveEnded
+				a.fill()
+			})
+		}
 		if fetchLive != nil {
 			rctx, rcancel := context.WithTimeout(ctx, 6*time.Second)
 			fv, ferr := fetchLive(rctx, v.Live.WebRID)
 			rcancel()
 			if errors.Is(ferr, dy.ErrLiveEnded) {
-				a.post(func() {
-					if gen != s.loadGen || s.gone {
-						cancel()
-						return
-					}
-					s.loading, s.cancel = false, nil
-					cancel()
-					if s.v.Live != nil {
-						s.v.Live.Ended = true
-					}
-					s.err = dy.ErrLiveEnded
-					a.fill()
-				})
+				postLiveEnded()
 				return
 			}
 			if ferr != nil && len(liveCandidates(v, quality, media.PreferH264)) == 0 {
@@ -3287,6 +3364,23 @@ func (a *app) prepare(s *slot) {
 		err := liveRefreshErr
 		if err == nil {
 			pl, err = a.build(ctx, v, quality, resume, from, preload)
+		}
+		if err != nil && liveFallbackFetch != nil && v.Live != nil && ctx.Err() == nil {
+			rctx, rcancel := context.WithTimeout(ctx, 6*time.Second)
+			fv, ferr := liveFallbackFetch(rctx, v.Live.WebRID)
+			rcancel()
+			if errors.Is(ferr, dy.ErrLiveEnded) {
+				postLiveEnded()
+				return
+			}
+			if ferr == nil && fv.Live != nil {
+				fresh = &fv
+				freshAt = time.Now()
+				lv := *fv.Live
+				v.Live = &lv
+				v.Qualities = fv.Qualities
+				pl, err = a.build(ctx, v, quality, resume, 0, nil)
+			}
 		}
 		if err != nil && cached && refreshedVideo == nil && v.Live == nil && v.ID != "" && a.c != nil && ctx.Err() == nil {
 			if fv, ferr := a.c.Video(v.ID); ferr == nil && fv.PlayURL != "" {
@@ -3736,6 +3830,7 @@ func (a *app) sync() {
 	}
 	a.syncClip()
 	a.syncPhotos(p)
+	a.syncFollowAway()
 }
 
 // syncAwake keeps the computer from sleeping while the video shown plays,
@@ -3845,6 +3940,10 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 		prev = p.sheetAway
 	}
 	p.sheetAway = nil
+	if p.idx < len(p.list) {
+		p.list[p.idx].descOpen = false
+		p.list[p.idx].descScroll = ui.ScrollState{}
+	}
 	if p.idx < len(p.list) && i < len(p.list) {
 		a.slides++
 		a.slide = &slide{n: a.slides, from: p.list[p.idx].v.Poster, to: p.list[i], dir: d}
@@ -3864,16 +3963,74 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 // minimizedTick is how often a minimized window follows its video.
 const minimizedTick = 250 * time.Millisecond
 
-// followWhileMinimized follows the feed's video while w is minimized, as
-// its stage does each frame, which a minimized window builds none of
-// (#153): the sound Windows plays apart from the picture keeps with it and
-// starts again as it loops, rather than falling silent until the window
-// shows and seeking there, and 连播 moves on as the video ends, not as
-// the window shows again. A window in the tray is followed too (hideToTray).
+// followWhileMinimized follows active playback while w is minimized, hidden
+// in the tray (when trayKeepsPlaying is on), or unfocused (occluded behind
+// another app), as its stage does each frame, which an unseen window builds
+// none of (#153, #362, #439): the sound Windows plays apart from the picture
+// keeps with it and starts again as it loops, and 连播 / 下一集 advances on
+// time rather than waiting for the window to return.
 func (a *app) followWhileMinimized(w *mygo.Window) {
-	w.OnMinimize(func() { a.followAway(true) })
-	w.OnRestore(func() { a.followAway(a.inTray && !a.trayHibernated) })
-	w.OnClosed(func() { a.followAway(false) })
+	w.OnMinimize(func() {
+		a.awayMainMin = true
+		a.releaseIdleWebViews()
+		a.syncFollowAway()
+	})
+	w.OnRestore(func() {
+		a.awayMainMin = false
+		a.syncFollowAway()
+	})
+	w.OnBlur(func() {
+		a.awayMainOff = true
+		a.syncFollowAway()
+	})
+	w.OnFocus(func() {
+		a.awayMainOff = false
+		a.syncFollowAway()
+	})
+	w.OnClosed(func() {
+		a.awayMainMin, a.awayMainOff = false, false
+		a.followAway(false)
+	})
+}
+
+// windowAway reports whether the main window may not be rendering UI frames
+// (minimized, kept playing in the tray, or unfocused/occluded).
+func (a *app) windowAway() bool {
+	if (a.inTray && !a.trayHibernated) || a.awayMainMin || a.awayMainOff {
+		return true
+	}
+	if a.win != nil && a.win.IsMinimized() {
+		return true
+	}
+	return false
+}
+
+// awayPlaybackActive reports whether any player is actively playing (or
+// loading its next episode/video) and needs periodic background ticks.
+func (a *app) awayPlaybackActive() bool {
+	if a.inTray && a.trayHibernated {
+		return false
+	}
+	if sp, ok := a.sidePlayback(); ok && !sp.paused {
+		return true
+	}
+	switch {
+	case a.isShortVideo():
+		return !a.paused && len(a.pages) > 0 && a.cur().plays()
+	case a.hgPlaying():
+		return a.hg.player != nil && !a.hg.player.paused && !a.hg.player.finished
+	case a.biliPlaying() || a.biliHasVideoInPip():
+		return a.bili.player != nil && !a.bili.player.paused && !a.bili.player.finished
+	case a.biliLivePlaying() || a.biliHasLiveInPip():
+		return a.bili.live != nil && !a.bili.live.paused
+	}
+	return false
+}
+
+// syncFollowAway runs the background tick loop only while a window is away
+// and playback is active, stopping cleanly once focused, paused, or hibernated.
+func (a *app) syncFollowAway() {
+	a.followAway(a.windowAway() && a.awayPlaybackActive())
 }
 
 // followAway starts following the video with no frame to do it, or stops.
@@ -3905,7 +4062,8 @@ func (a *app) followAway(on bool) {
 // feed 连播 once it looped, and in 红果 the next episode once one ended.
 // Hongguo's Source Reader plays its sound apart too.
 func (a *app) followVideo() {
-	if a.inTray && a.trayHibernated {
+	if (a.inTray && a.trayHibernated) || !a.awayPlaybackActive() {
+		a.syncFollowAway()
 		return
 	}
 	follow := func(vp videoPlayer) {
@@ -3913,19 +4071,22 @@ func (a *app) followVideo() {
 			s.update()
 		}
 	}
+	if sp, ok := a.sidePlayback(); ok && !sp.paused && sp.tick != nil {
+		sp.tick()
+	}
 	switch {
 	case a.hgPlaying():
-		if hp := a.hg.player; hp != nil {
+		if hp := a.hg.player; hp != nil && !hp.paused {
 			follow(hp.pl.vp)
-			a.hgTick(hp, hp.at(), hp.duration()) // 下一集 as one ends, with 小窗 playing it (#177)
+			a.hgTick(hp, hp.at(), hp.duration()) // 下一集 as one ends, with 小窗 playing it (#177, #439)
 		}
 	case a.biliPlaying() || a.biliHasVideoInPip():
-		if bp := a.bili.player; bp != nil {
+		if bp := a.bili.player; bp != nil && !bp.paused {
 			follow(bp.pl.vp)
 			a.biliTick(bp, bp.at(), bp.duration()) // the next part, episode or 合集 video, and the progress, with 小窗 playing it (#297)
 		}
 	case a.biliLivePlaying() || a.biliHasLiveInPip():
-		if lp := a.bili.live; lp != nil {
+		if lp := a.bili.live; lp != nil && !lp.paused {
 			follow(lp.pl.vp)
 		}
 	case a.isShortVideo() && !a.paused && len(a.pages) > 0:

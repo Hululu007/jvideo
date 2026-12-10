@@ -1,6 +1,8 @@
 package app
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,5 +122,105 @@ func TestSignatureMentionDropsLookupAfterBack(t *testing.T) {
 	}
 	if len(a.pages) != 1 {
 		t.Fatalf("returned to %d pages", len(a.pages))
+	}
+}
+
+// #424: short captions show no 展开 toggle, while long captions show 展开,
+// unfold into a scrollable box where wheel scrolling reads the text instead of
+// skipping to the next video, keep #话题/@某人 on later lines clickable, stay
+// pinned over idle playback, and fold back on 收起 or video step.
+func TestDouyinLongCaptionExpandScrollAndCollapse(t *testing.T) {
+	a := withRoots(&app{pages: []*page{stub("推荐", 2)}})
+	p := a.cur()
+	p.playing = true
+	p.list[0].v = dy.Video{ID: "short-v", Author: "甲", AuthorID: "u1", Desc: "简短的一句话作品简介"}
+	p.list[1].v = dy.Video{ID: "next-v", Author: "乙", AuthorID: "u2", Desc: "下一条视频"}
+
+	tt := newTester(a)
+	tt.Frame()
+	tt.Frame()
+	if tt.HasText("展开") || tt.HasText("收起") {
+		t.Fatalf("short caption should not show 展开/收起: %q", tt.Texts())
+	}
+
+	var b strings.Builder
+	for i := range 24 {
+		fmt.Fprintf(&b, "第 %d 行详细教程步骤说明，记录完整配料与时间节点。\n", i+1)
+	}
+	b.WriteString("最后感谢 @尾部作者 分享 #长简介测试")
+	longDesc := b.String()
+	mentionStart := strings.Index(longDesc, "@尾部作者")
+	p.list[0].v = dy.Video{
+		ID:       "long-v",
+		Author:   "甲",
+		AuthorID: "u1",
+		Desc:     longDesc,
+		Mentions: []dy.Mention{{Start: mentionStart, End: mentionStart + len("@尾部作者"), SecUID: "sec-tail"}},
+	}
+
+	tt.Frame()
+	tt.Frame()
+	if !tt.HasText("展开") {
+		t.Fatalf("truncated long caption did not show 展开: %q", tt.Texts())
+	}
+
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("click 展开: %v", err)
+	}
+	tt.Frame()
+	s := p.list[0]
+	if !s.descOpen || !tt.HasText("收起") {
+		t.Fatalf("caption did not unfold: descOpen=%v texts=%q", s.descOpen, tt.Texts())
+	}
+	if s.descScroll.MaxY <= 0 {
+		t.Fatalf("expected unfolded long caption to bound height and scroll, got MaxY=%v", s.descScroll.MaxY)
+	}
+
+	collapseBtn, ok := tt.Find("收起")
+	if !ok {
+		t.Fatalf("missing 收起 button: %q", tt.Texts())
+	}
+	tt.Scroll(collapseBtn.X+20, collapseBtn.Y-40, 0, 180)
+	tt.Frame()
+	if p.idx != 0 {
+		t.Fatalf("wheel over unfolded caption jumped to video %d, want 0", p.idx)
+	}
+	if s.descScroll.Y <= 0 {
+		t.Fatalf("wheel over unfolded caption did not advance scroll offset: Y=%v MaxY=%v", s.descScroll.Y, s.descScroll.MaxY)
+	}
+
+	s.descScroll.Y = s.descScroll.MaxY
+	tt.Frame()
+	var opened []string
+	a.openAuthorFn = func(_ *page, name, id string) { opened = append(opened, name+" "+id) }
+	if err := tt.Click("@尾部作者"); err != nil {
+		t.Fatalf("click tail mention in unfolded caption: %v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if len(opened) != 1 || opened[0] != "尾部作者 sec-tail" {
+		t.Fatalf("expected tail mention to open sec-tail, got %q", opened)
+	}
+
+	if err := tt.Click("收起"); err != nil {
+		t.Fatalf("click 收起: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if s.descOpen || !tt.HasText("展开") {
+		t.Fatalf("expected 收起 to fold caption back to 2 lines; descOpen=%v texts=%q", s.descOpen, tt.Texts())
+	}
+
+	if err := tt.Click("展开"); err != nil {
+		t.Fatalf("re-click 展开: %v", err)
+	}
+	tt.Frame()
+	a.lastNav = time.Time{}
+	tt.Scroll(240, 80, 0, 160)
+	tt.Frame()
+	if p.idx != 1 {
+		t.Fatalf("wheel on upper video stage did not step to next video: idx=%d", p.idx)
+	}
+	if s.descOpen {
+		t.Fatal("stepping to next video did not fold previous slot's descOpen")
 	}
 }

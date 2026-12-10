@@ -1,18 +1,14 @@
 package app
 
 import (
-	"runtime"
 	"strings"
 	"testing"
 )
 
+// #363, #421: both macOS WKWebView and Windows WebView2 need guarded synthetic
+// mousemove warming on hidden signing/verification pages that receive no real
+// pointer input.
 func TestPointerWarmScriptsByPlatform(t *testing.T) {
-	if runtime.GOOS != "darwin" {
-		if pointerSeenJS != "" || pointerWarmJS != "" {
-			t.Fatalf("expected empty pointer scripts off macOS, got seen=%q warm=%q", pointerSeenJS, pointerWarmJS)
-		}
-		return
-	}
 	if !strings.Contains(pointerSeenJS, "e.isTrusted") || !strings.Contains(pointerSeenJS, "__mdPointerSeen") {
 		t.Fatalf("pointerSeenJS missing trusted mousemove tracking: %q", pointerSeenJS)
 	}

@@ -8,8 +8,8 @@ github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNU
 github.com/coder/websocket v1.8.15/go.mod h1:NX3SzP+inril6yawo5CQXx8+fk145lPDC6pumgx0mVg=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/deepfry666/mygo v0.11.2-0.20261209033438-faca4c9a7a4f h1:hqN23VlloToWUBp9zBgabfl0F43KR+Xcj/p0co5bQ2g=
-github.com/deepfry666/mygo v0.11.2-0.20261209033438-faca4c9a7a4f/go.mod h1:iAc9i/Bl2Xfjb76Xia5pMHmUC/rbtmjrYuN666m7ueQ=
+github.com/deepfry666/mygo v0.11.2-0.20261209115632-74b83221ddf7 h1:wdR9AdCXmy41v1yDsAH7OvJ9e6TNZWbHJudfUS3HgoI=
+github.com/deepfry666/mygo v0.11.2-0.20261209115632-74b83221ddf7/go.mod h1:iAc9i/Bl2Xfjb76Xia5pMHmUC/rbtmjrYuN666m7ueQ=
 github.com/deepfry666/openhongguo v0.4.2-0.20261203031615-37a904767800 h1:XA0QmxI+I6HKIWwNyKphIBJGdLsScJnGT1m/XiOyjkc=
 github.com/deepfry666/openhongguo v0.4.2-0.20261203031615-37a904767800/go.mod h1:nAautkNEOVC2f+F67eexbxvLWZcquy7rW5RkOCauA3s=
 github.com/ebitengine/purego v0.11.1 h1:2zpWRSQNVKN4eKsKO9eM1ILDgWfYMY9GwqRmK6XeQ/0=

@@ -1017,7 +1017,7 @@ func (a *app) grid(c *ui.Context, p *page) {
 	}
 	var viewport ui.Element
 	viewport = ui.List(c.Key("grid:"+p.title), &p.gridList, totalRows, func(row int) {
-		if row >= nCardRows-2 && !p.done {
+		if row >= nCardRows-2 && !p.done && p.msg == "" {
 			a.more(p)
 		}
 		if row == nCardRows {
@@ -1370,7 +1370,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.syncClip()
 		}
 	}
-	radius := onOff(a.portrait && a.sheet == nil, float32(0), 12)
+	radius := onOff(a.theater || (a.portrait && a.sheet == nil), float32(0), 12)
 	box := ui.Box(c.Key("stage")).Grow(1).Radius(radius).Clip().Background(ui.RGB(0, 0, 0))
 	if a.mode == modeDouyin {
 		box.Transition(ui.ElementTransition{Width: true, Duration: videoSheetMotion.Duration, Ease: smoothstep})
@@ -1384,8 +1384,10 @@ func (a *app) stage(c *ui.Context, p *page) {
 		if p.idx < len(p.list) && len(p.list[p.idx].photos()) > 1 {
 			album = p.list[p.idx]
 		}
+		overUnfoldedDesc := a.descScrollHit
+		a.descScrollHit = false
 		sideways := album != nil && math.Abs(float64(ev.DX)) > math.Abs(float64(ev.DY))
-		if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 && !sideways {
+		if ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 && !sideways || (!sideways && overUnfoldedDesc) {
 			return false
 		}
 		// A trackpad swipe is a stream of scrolls, which may last past step's
@@ -1438,7 +1440,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		overBar := over && bounds.H > 0 && (py >= bounds.H-68 || a.overVideoRotation(px, py, bounds, onOff(s.v.Live != nil, rotationLiveBottom, rotationVODBottom)))
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
 		autoHide := a.autoHideHUD || a.clear
-		pinned := !autoHide || a.paused || a.dragging || a.listen || a.pipOn ||
+		pinned := !autoHide || (!a.clear && s.descOpen) || a.paused || a.dragging || a.listen || a.pipOn ||
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.subtitleOpen || a.dmSettingsOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
 			c.Focused(a.dmBox) || overBar || overOverlay
@@ -1582,7 +1584,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			}
 		}
 		if !a.clear { // 清屏: the video alone, the bar left to bring the rest back
-			if a.caption(c, p, s, alpha, wantControls) {
+			if a.caption(c, p, s, bounds.H, alpha, wantControls) {
 				overlayHovered = true
 			}
 			if a.rail(c, p, s, bounds.H, alpha, wantControls) {
@@ -1597,6 +1599,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			c.After(controlsHideAfter)
 		}
 		a.controls(c, s, at, bounds.W, alpha, wantControls)
+		a.clearMiniProgress(c, s, at, alpha)
 		a.drawLikeHearts(c, p, s)
 		a.boostBadge(c)
 		a.stageIndicator(c)
@@ -1748,9 +1751,9 @@ func (s *slot) clearDanmaku() {
 // caption is the author, the day and the text, over the foot of the video;
 // the fade keeps it readable over a bright frame. It fades with the controls
 // and reports whether an interactive button inside it is hovered.
-func (a *app) caption(c *ui.Context, p *page, s *slot, alpha float32, active bool) bool {
+func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, active bool) bool {
 	if isLocalVideo(s.v) {
-		return a.localCaption(c, s, alpha, active)
+		return a.localCaption(c, s, stageH, alpha, active)
 	}
 	if alpha <= 0.01 && !active {
 		return false
@@ -1790,8 +1793,7 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, alpha float32, active boo
 			}
 			ui.Text(c, tl("· "+when)).FontSize(onOff(a.portrait, float32(11.5), 12.5)).TextColor(ui.RGBA(255, 255, 255, 0.6)).SingleLine()
 		})
-		captionInk := ui.RGBA(255, 255, 255, 0.88)
-		a.descText(c, p, s, s.v.Desc, descFont, captionInk, white, &hovered)
+		a.captionDesc(c, p, s, s.v.Desc, descFont, false, stageH, &hovered)
 		if m := s.v.Mix; m.ID != "" {
 			text := "合集 · " + m.Name
 			if m.Episode > 0 {
@@ -1816,6 +1818,81 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, alpha float32, active boo
 		}
 	})
 	return hovered
+}
+
+// captionDesc renders a short-video caption over the bottom of the stage:
+// clamped to 2 lines by default with an 展开 button when truncated, unfolding
+// into a bounded scrollable box with a 收起 button (#424).
+func (a *app) captionDesc(c *ui.Context, p *page, s *slot, descText string, fontSize float32, plain bool, stageH float32, hovered *bool) {
+	if strings.TrimSpace(descText) == "" {
+		return
+	}
+	captionInk := ui.RGBA(255, 255, 255, 0.88)
+	draw := func(key string, lines int) ui.Element {
+		if plain {
+			el := ui.Text(c.Key(key), tl(descText)).FontSize(fontSize).TextColor(captionInk).
+				TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).Selectable()
+			if lines > 0 {
+				el.MaxLines(lines)
+			}
+			return el
+		}
+		return a.descTextAt(c, key, p, s, descText, fontSize, lines, captionInk, white, hovered)
+	}
+	a.descScrollHit = false
+	paraKey := "caption-desc:" + s.v.ID
+	if !s.descOpen {
+		para := draw(paraKey, 2)
+		if s.descMeasured != descText {
+			s.descMeasured = descText
+			c.After(0)
+		}
+		if para.Truncated() && captionToggleButton(c, "caption-expand:"+s.v.ID, "展开", hovered) {
+			s.descOpen = true
+			s.descScroll = ui.ScrollState{}
+		}
+		return
+	}
+
+	maxH := float32(220)
+	if stageH > 0 {
+		maxH = min(float32(280), max(float32(120), stageH*0.42))
+	}
+	box := ui.Column(c.Key("caption-unfolded:"+s.v.ID)).FillWidth().Gap(6).Padding(8, 10).Radius(10).
+		Background(ui.RGBA(0, 0, 0, 0.52)).
+		HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputScroll {
+				a.descScrollHit = true
+			}
+			return false
+		})
+	if box.Hovered() && hovered != nil {
+		*hovered = true
+	}
+	box.Children(func() {
+		ui.Scroll(c.Key("caption-scroll:" + s.v.ID)).MaxHeight(maxH).FillWidth().
+			AlignItems(ui.Stretch).TrackScroll(&s.descScroll).Children(func() {
+			draw(paraKey+":open", 0)
+		})
+		if captionToggleButton(c, "caption-collapse:"+s.v.ID, "收起", hovered) {
+			s.descOpen = false
+			s.descScroll = ui.ScrollState{}
+		}
+	})
+}
+
+func captionToggleButton(c *ui.Context, key, label string, hovered *bool) bool {
+	btn := ui.ButtonBase(c.Key(key)).Height(22).PaddingX(8).Radius(6).AlignItems(ui.Center).
+		AlignSelf(ui.Start).FocusRing(false).Label(tl(label))
+	over := btn.Hovered()
+	if over && hovered != nil {
+		*hovered = true
+	}
+	btn.Background(ui.RGBA(255, 255, 255, onOff[float32](over, 0.24, 0.14))).Children(func() {
+		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(white).
+			TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).SingleLine()
+	})
+	return btn.Clicked()
 }
 
 // controls is the bar under the video, as Douyin's: play, the time, the
@@ -1852,13 +1929,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	fit := a.fitFor(c, s.vp, w, base, a.commentsPanel(c))
 	ordered := len(a.pages) > 0 && a.cur().ordered()
 	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait, ordered)
-	var of time.Duration
-	if s.ap != nil {
-		of = s.ap.Duration()
-	}
-	if of <= 0 {
-		of = s.v.Duration
-	}
+	of := slotDuration(s)
 	col := ui.Column(c.Key("controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
 		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.5), 180)
@@ -2866,6 +2937,44 @@ func (a *app) setFullScreen(on bool) {
 		a.winFS = on
 	}
 	a.theater = on
+}
+
+// slotDuration returns s's playable duration from its audio player or video metadata.
+func slotDuration(s *slot) time.Duration {
+	if s.ap != nil && s.ap.Duration() > 0 {
+		return s.ap.Duration()
+	}
+	return s.v.Duration
+}
+
+// clearMiniProgress renders a subtle bottom-edge progress line during 清屏
+// playback while the full controls are faded out (#426). It never intercepts
+// clicks and cross-fades cleanly with the full controls bar.
+func (a *app) clearMiniProgress(c *ui.Context, s *slot, at time.Duration, alpha float32) {
+	if !a.clear || a.pipOn || s.v.IsAlbum() || s.v.Live != nil || alpha >= 0.99 {
+		return
+	}
+	of := slotDuration(s)
+	if of <= 0 {
+		return
+	}
+	ui.Box(c.Key("clear-mini-progress")).Absolute().Left(0).Right(0).Bottom(0).Height(2.5).
+		Opacity(1 - alpha).PassThrough().Label(tl("迷你进度条")).
+		Draw(func(p *ui.Painter, r ui.Rect) {
+			cur := at
+			if s.vp != nil {
+				cur = s.at()
+				if !a.paused {
+					p.AnimationFrameRate(progressFPS)
+				}
+			}
+			f := max(0, min(1, float32(cur)/float32(of)))
+			p.Fill(r, ui.RGBA(0, 0, 0, 0.28), 0)
+			p.Fill(r, ui.RGBA(255, 255, 255, 0.18), 0)
+			if f > 0 {
+				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * f, H: r.H}, ui.RGBA(255, 255, 255, 0.85), 0)
+			}
+		})
 }
 
 // progressFPS is how often the bar's fill moves on as the video plays: a few
@@ -3876,7 +3985,7 @@ func (a *app) commentList(c *ui.Context, sh *sheet) {
 					case sh.msg != "":
 						ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
 							ui.Text(c, tl(sh.msg)).FontSize(12).TextColor(pal.faint)
-							if !sh.done {
+							if !sh.done && !sh.verifying {
 								if ui.Button(c.Key("retry"), tl("重试")).Clicked() {
 									a.moreComments(sh)
 								}
@@ -4131,7 +4240,7 @@ func (a *app) replyThreadActions(c *ui.Context, sh *sheet, cm dy.Comment) {
 				a.toggleReplies(cm)
 			}
 			return
-		case th.fetching:
+		case th.fetching || th.verifying:
 			ui.Text(c, tl("载入中…")).FontSize(cmLink).TextColor(pal.faint)
 			return
 		case !th.done && len(th.items) < cm.Replies:

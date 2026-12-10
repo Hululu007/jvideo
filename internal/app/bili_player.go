@@ -1386,6 +1386,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 				bp.paused = false
 				bp.playMedia(a.sound(modeBili))
 			}
+			a.syncFollowAway()
 		})
 	}()
 }
@@ -1492,6 +1493,7 @@ func (a *app) biliTogglePlay() {
 		a.biliSeek(bp, 0)
 		bp.paused = false
 		bp.playMedia(a.sound(modeBili))
+		a.syncFollowAway()
 		return
 	}
 	bp.paused = !bp.paused
@@ -1502,6 +1504,7 @@ func (a *app) biliTogglePlay() {
 		volumeNow.Store(a.loudness())
 		bp.playMedia(a.sound(modeBili))
 	}
+	a.syncFollowAway()
 }
 
 func (a *app) biliSeek(bp *biliPlayer, target time.Duration) {
@@ -1890,6 +1893,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 				bp.paused = false
 				bp.playMedia(a.sound(modeBili))
 			}
+			a.syncFollowAway()
 		})
 	}()
 }
@@ -2279,10 +2283,7 @@ func openSideButton(c *ui.Context, key string) bool {
 }
 
 func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter bool) {
-	radius := float32(8)
-	if a.theater && !bp.drawerOpen {
-		radius = 0
-	}
+	radius := onOff(a.theater, float32(0), 8)
 	box := ui.Box(c.Key("bili-stage")).Grow(1).MinHeight(240).Clip().Background(ui.RGB(0, 0, 0))
 	if attachFooter && !a.theater {
 		box.Radius(8, 8, 0, 0)

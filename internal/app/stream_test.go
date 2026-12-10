@@ -265,6 +265,104 @@ func TestFeedReopensVideoThatShowsNoPicture(t *testing.T) {
 	}
 }
 
+// #437: an audio-only VOD stream never produces a video frame, so ready stays
+// false while position advances continuously. It must not trigger errNoPicture
+// at 20 s or vodStallReload at 10 s, yet a stalled audio-only stream or stalled
+// VOD/live stream must still fail.
+func TestStreamWatchAudioOnlyPlaybackAndStall(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+
+	t.Run("audio-only advancing past 20s stays healthy and fails if stalled", func(t *testing.T) {
+		t.Parallel()
+		p := &streamPlayer{}
+		for i := 0; i <= 60; i++ {
+			now := t0.Add(time.Duration(i) * 500 * time.Millisecond)
+			pos := time.Duration(i) * 500 * time.Millisecond
+			p.watchState(now, false, false, true, pos, 0)
+			if p.Err() != nil {
+				t.Fatalf("step %d (%v): unexpected error on advancing audio-only stream: %v", i, now.Sub(t0), p.Err())
+			}
+			if wait := pictureWait(p); wait >= vodStallReload {
+				t.Fatalf("step %d (%v): pictureWait=%v reached vodStallReload on advancing audio-only stream", i, now.Sub(t0), wait)
+			}
+		}
+
+		stallStart := t0.Add(30*time.Second + 500*time.Millisecond)
+		for at := time.Duration(0); at < noPictureFor-500*time.Millisecond; at += 500 * time.Millisecond {
+			p.watchState(stallStart.Add(at), false, false, true, 30*time.Second, 0)
+			if p.Err() != nil {
+				t.Fatalf("audio-only stall failed too early at +%v: %v", at, p.Err())
+			}
+		}
+		p.watchState(t0.Add(50*time.Second), false, false, true, 30*time.Second, 0)
+		if p.Err() != errNoPicture {
+			t.Fatalf("audio-only stall at 20 s: got %v, want %v", p.Err(), errNoPicture)
+		}
+
+		p.watchState(t0.Add(50*time.Second+500*time.Millisecond), false, false, true, 30*time.Second+500*time.Millisecond, 0)
+		if p.Err() != nil {
+			t.Fatalf("expected errNoPicture to clear when audio resumed, got %v", p.Err())
+		}
+	})
+
+	t.Run("stalled VOD without advancing position still reloads at 10s and fails at 20s", func(t *testing.T) {
+		t.Parallel()
+		p := &streamPlayer{}
+		pg := stub("推荐", 1)
+		slot := pg.list[0]
+		slot.vp = p
+		a := withRoots(&app{pages: []*page{pg}, posted: make(chan func(), 4)})
+
+		stallFor(p, t0, 9500*time.Millisecond)
+		if a.switchStream(slot) {
+			t.Fatal("stalled VOD reopened before 10 s")
+		}
+		p.watchState(t0.Add(10*time.Second), false, false, true, 0, 0)
+		if !a.switchStream(slot) {
+			t.Fatal("stalled VOD did not trigger vodStallReload at 10 s")
+		}
+		for at := 10*time.Second + 500*time.Millisecond; at <= noPictureFor; at += 500 * time.Millisecond {
+			p.watchState(t0.Add(at), false, false, true, 0, 0)
+		}
+		if p.Err() != errNoPicture {
+			t.Fatalf("stalled VOD at 20 s: got %v, want %v", p.Err(), errNoPicture)
+		}
+	})
+
+	t.Run("live room with advancing audio clock still fails on frozen or missing picture", func(t *testing.T) {
+		t.Parallel()
+		vp, err := ui.NewVideoPlayer(still{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer vp.Close()
+
+		frozen := &streamPlayer{room: true, engine: vp}
+		for i := 0; i <= 10; i++ {
+			now := t0.Add(time.Duration(i) * 500 * time.Millisecond)
+			pos := time.Duration(i+1) * 500 * time.Millisecond
+			frozen.watchState(now, true, false, true, pos, 0)
+			if now.Sub(t0) < livePictureTimeout && frozen.Err() != nil {
+				t.Fatalf("frozen live room failed early at %v: %v", now.Sub(t0), frozen.Err())
+			}
+		}
+		if frozen.Err() != errLivePictureStalled {
+			t.Fatalf("frozen live room at 5 s: got %v, want %v", frozen.Err(), errLivePictureStalled)
+		}
+
+		unready := &streamPlayer{room: true, engine: vp}
+		for i := 0; i <= 40; i++ {
+			now := t0.Add(time.Duration(i) * 500 * time.Millisecond)
+			pos := time.Duration(i+1) * 500 * time.Millisecond
+			unready.watchState(now, false, false, true, pos, 0)
+		}
+		if unready.Err() != errNoPicture {
+			t.Fatalf("unready live room at 20 s: got %v, want %v", unready.Err(), errNoPicture)
+		}
+	})
+}
+
 // #408: on a 50-150 KB/s link, actively downloading initial MP4 bytes must
 // NOT be killed at 10 s by reloadStalledVideo or failed at 20 s by errNoPicture,
 // while a truly dead 0-byte connection still triggers reloadStalledVideo at 10 s

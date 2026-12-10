@@ -102,8 +102,8 @@ func TestVerifyWebView2MissingQueuesRetry(t *testing.T) {
 	if len(a.login.retry) != 2 {
 		t.Fatalf("queued retries = %d, want 2", len(a.login.retry))
 	}
-	for _, fn := range a.login.retry {
-		fn()
+	for _, r := range a.login.retry {
+		r.run()
 	}
 	if called != 2 {
 		t.Fatalf("called = %d, want 2", called)

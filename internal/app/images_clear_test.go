@@ -233,3 +233,80 @@ func TestHGDiscoverAfterSwitchToBili(t *testing.T) {
 		t.Fatalf("late Hongguo Discover started %d cover loads in Bilibili", len(h.img.m))
 	}
 }
+
+func TestSwitchModeCoalescesHeapTrim(t *testing.T) {
+	t.Parallel()
+	release := make(chan struct{})
+	started := make(chan struct{}, 2)
+	var trims int
+	a := withRoots(&app{
+		mode:           modeDouyin,
+		pages:          []*page{stub("推荐", 1)},
+		posted:         make(chan func(), 16),
+		newBiliService: func(bili.Config) bili.Service { return &stubBiliService{} },
+		heapTrimFn: func() {
+			trims++
+			started <- struct{}{}
+			<-release
+		},
+	})
+
+	a.switchMode(modeBili)
+	<-started
+	// While the first trim is still running, another switch coalesces instead of spawning a second scavenge.
+	a.switchMode(modeDouyin)
+	close(release)
+	for a.heapTrimBusy.Load() {
+	}
+	if trims != 1 {
+		t.Fatalf("coalesced trims = %d, want 1", trims)
+	}
+}
+
+func TestReleaseIdleWebViewsGuardsActiveStates(t *testing.T) {
+	t.Parallel()
+	var destroys int
+	a := withRoots(&app{
+		mode:           modeDouyin,
+		pages:          []*page{stub("推荐", 1)},
+		posted:         make(chan func(), 16),
+		newBiliService: func(bili.Config) bili.Service { return &stubBiliService{} },
+	})
+	a.web.a = a
+	a.web.destroyFn = func() { destroys++ }
+
+	// Active login modal or busy eval must not be destroyed.
+	a.loginOpen = true
+	a.releaseIdleWebViews()
+	if destroys != 0 {
+		t.Fatalf("releaseIdleWebViews destroyed WebView while loginOpen: %d", destroys)
+	}
+	a.loginOpen = false
+	a.web.busy = 1
+	a.releaseIdleWebViews()
+	if destroys != 0 {
+		t.Fatalf("releaseIdleWebViews destroyed busy WebView: %d", destroys)
+	}
+	a.web.busy = 0
+
+	// Signed-in comments sheet open keeps the warm WebView alive.
+	a.signedIn = true
+	a.sheet = &sheet{}
+	a.releaseIdleWebViews()
+	if destroys != 0 {
+		t.Fatalf("releaseIdleWebViews destroyed WebView while signed-in comments sheet open: %d", destroys)
+	}
+
+	// Closing sheet (or switching modes) releases the idle WebView.
+	a.sheet = nil
+	a.releaseIdleWebViews()
+	if destroys != 1 {
+		t.Fatalf("releaseIdleWebViews destroys = %d, want 1", destroys)
+	}
+
+	// Switching away from Douyin invokes releaseIdleWebViews automatically.
+	a.switchMode(modeBili)
+	if destroys != 2 {
+		t.Fatalf("switchMode destroys = %d, want 2", destroys)
+	}
+}

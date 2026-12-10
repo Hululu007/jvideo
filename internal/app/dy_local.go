@@ -685,7 +685,7 @@ func (a *app) localCard(c *ui.Context, p *page, i int, s *slot) ui.Element {
 
 // localCaption is over a local video in place of 抖音's: its name, its
 // folder and how often it played.
-func (a *app) localCaption(c *ui.Context, s *slot, alpha float32, active bool) bool {
+func (a *app) localCaption(c *ui.Context, s *slot, stageH, alpha float32, active bool) bool {
 	if alpha <= 0.01 && !active {
 		return false
 	}
@@ -697,6 +697,7 @@ func (a *app) localCaption(c *ui.Context, s *slot, alpha float32, active bool) b
 	}
 	shadow := ui.RGBA(0, 0, 0, 0.4)
 	st := a.lv.store.Videos[path]
+	hovered := false
 	col.Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Icon(c, iconFolder).Size(15, 15).TextColor(white)
@@ -712,9 +713,9 @@ func (a *app) localCaption(c *ui.Context, s *slot, alpha float32, active bool) b
 				}
 			})
 		}
-		ui.Text(c, tl(s.v.Desc)).FontSize(14).TextColor(ui.RGBA(255, 255, 255, 0.88)).MaxLines(2).TextShadow(0, 1, 2, shadow).Selectable()
+		a.captionDesc(c, a.cur(), s, s.v.Desc, 14, true, stageH, &hovered)
 	})
-	return col.Hovered()
+	return hovered || col.Hovered()
 }
 
 // localRail is the rail beside a local video: 喜欢, 收藏 and 分类 kept here,

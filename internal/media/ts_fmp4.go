@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -1632,19 +1633,48 @@ func uint64Bytes(v uint64) []byte {
 // HLS Playlist Detection, Probing & Rewriting for HEVC-in-TS -> fMP4
 // ---------------------------------------------------------------------------
 
+// parseHLSByteRangeAttr parses an RFC 8216 #EXT-X-BYTERANGE:<n>[@<o>] value and
+// updates nextStart[uriKey] to the byte following the resolved range.
+func parseHLSByteRangeAttr(spec string, nextStart map[string]int64, uriKey string) (start, end int64, ok bool) {
+	lenStr, offStr, hasOff := strings.Cut(strings.TrimSpace(spec), "@")
+	n, err := strconv.ParseInt(strings.TrimSpace(lenStr), 10, 64)
+	if err != nil || n <= 0 {
+		return 0, 0, false
+	}
+	if hasOff {
+		off, err := strconv.ParseInt(strings.TrimSpace(offStr), 10, 64)
+		if err != nil || off < 0 {
+			return 0, 0, false
+		}
+		start = off
+	} else {
+		start = nextStart[uriKey]
+	}
+	end = start + n - 1
+	nextStart[uriKey] = end + 1
+	return start, end, true
+}
+
 // firstMediaSegmentURL returns the resolved URL of the first media segment in
 // an HLS media playlist, or "" if the playlist is a master playlist, already
 // uses fMP4 (#EXT-X-MAP), or is encrypted (#EXT-X-KEY).
 func firstMediaSegmentURL(body string, base *url.URL) string {
+	u, _, _, _ := firstMediaSegmentRange(body, base)
+	return u
+}
+
+func firstMediaSegmentRange(body string, base *url.URL) (segURL string, brStart, brEnd int64, hasBR bool) {
 	if !strings.Contains(body, "#EXTINF:") {
-		return ""
+		return "", 0, 0, false
 	}
 	if strings.Contains(body, "#EXT-X-MAP:") {
-		return ""
+		return "", 0, 0, false
 	}
 	sc := bufio.NewScanner(strings.NewReader(body))
 	sc.Buffer(make([]byte, 64*1024), maxPlaylistBytes)
 	afterExtinf := false
+	pendingBR := ""
+	nextStart := make(map[string]int64)
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if line == "" {
@@ -1652,12 +1682,16 @@ func firstMediaSegmentURL(body string, base *url.URL) string {
 		}
 		if strings.HasPrefix(line, "#EXT-X-KEY:") {
 			if !strings.Contains(strings.ToUpper(line), "METHOD=NONE") {
-				return ""
+				return "", 0, 0, false
 			}
 			continue
 		}
 		if strings.HasPrefix(line, "#EXTINF:") {
 			afterExtinf = true
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-BYTERANGE:") {
+			pendingBR = strings.TrimPrefix(line, "#EXT-X-BYTERANGE:")
 			continue
 		}
 		if strings.HasPrefix(line, "#") {
@@ -1666,16 +1700,22 @@ func firstMediaSegmentURL(body string, base *url.URL) string {
 		if afterExtinf {
 			ref, err := url.Parse(line)
 			if err != nil {
-				return ""
+				return "", 0, 0, false
 			}
 			abs := base.ResolveReference(ref)
 			if abs.Scheme != "http" && abs.Scheme != "https" {
-				return ""
+				return "", 0, 0, false
 			}
-			return abs.String()
+			absStr := abs.String()
+			if pendingBR != "" {
+				if s, e, ok := parseHLSByteRangeAttr(pendingBR, nextStart, absStr); ok {
+					return absStr, s, e, true
+				}
+			}
+			return absStr, 0, 0, false
 		}
 	}
-	return ""
+	return "", 0, 0, false
 }
 
 // rewriteM3U8ToFMP4 rewrites an HLS media playlist so AVFoundation fetches
@@ -1706,6 +1746,8 @@ func (route *proxyRoute) rewriteM3U8ToFMP4(body string, base *url.URL, proxyAddr
 	wroteVersion := false
 	wroteMap := false
 	seq := 0
+	pendingBR := ""
+	nextStart := make(map[string]int64)
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")
 		trimmed := strings.TrimSpace(line)
@@ -1727,6 +1769,11 @@ func (route *proxyRoute) rewriteM3U8ToFMP4(body string, base *url.URL, proxyAddr
 			}
 			out.WriteString(line)
 			out.WriteByte('\n')
+		case strings.HasPrefix(trimmed, "#EXT-X-BYTERANGE:"):
+			// Strip raw TS byte-range offsets from the remuxed fMP4 playlist so
+			// players read each seg.m4s (moof+mdat) from byte 0, and pass the
+			// signed byte range to the proxy's upstream TS fetch instead.
+			pendingBR = strings.TrimPrefix(trimmed, "#EXT-X-BYTERANGE:")
 		case strings.HasPrefix(trimmed, "#"):
 			if strings.Contains(line, `URI="`) {
 				line = m3u8URIAttr.ReplaceAllStringFunc(line, func(m string) string {
@@ -1739,20 +1786,33 @@ func (route *proxyRoute) rewriteM3U8ToFMP4(body string, base *url.URL, proxyAddr
 		default:
 			ref, err := url.Parse(trimmed)
 			if err != nil {
+				pendingBR = ""
 				out.WriteString(trimmed)
 				out.WriteByte('\n')
 				continue
 			}
 			abs := base.ResolveReference(ref)
 			if !route.allowSubTarget(abs) {
+				pendingBR = ""
 				out.WriteString(trimmed)
 				out.WriteByte('\n')
 				continue
 			}
 			absStr := abs.String()
+			brParam := ""
+			if pendingBR != "" {
+				if s, e, ok := parseHLSByteRangeAttr(pendingBR, nextStart, absStr); ok {
+					brParam = fmt.Sprintf("%d-%d", s, e)
+				}
+				pendingBR = ""
+			}
 			enc := base64.RawURLEncoding.EncodeToString([]byte(absStr))
-			sig := route.signTarget(absStr)
-			fmt.Fprintf(&out, "http://%s/s/%s/seg.m4s?u=%s&s=%s&seq=%d\n", proxyAddr, token, enc, sig, seq)
+			sig := route.signTargetRange(absStr, brParam)
+			if brParam != "" {
+				fmt.Fprintf(&out, "http://%s/s/%s/seg.m4s?u=%s&br=%s&s=%s&seq=%d\n", proxyAddr, token, enc, brParam, sig, seq)
+			} else {
+				fmt.Fprintf(&out, "http://%s/s/%s/seg.m4s?u=%s&s=%s&seq=%d\n", proxyAddr, token, enc, sig, seq)
+			}
 			seq++
 		}
 	}
@@ -1827,7 +1887,7 @@ func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText strin
 		return route.rewriteM3U8ToFMP4(playlistText, base, proxyAddr, token)
 	}
 
-	segURL := firstMediaSegmentURL(playlistText, base)
+	segURL, brStart, brEnd, hasBR := firstMediaSegmentRange(playlistText, base)
 	if segURL == "" {
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
@@ -1843,7 +1903,12 @@ func (route *proxyRoute) rewritePlaylist(ctx context.Context, playlistText strin
 		return route.rewriteM3U8(playlistText, base, proxyAddr, token)
 	}
 	route.applyHeaders(req.Header, req.URL)
-	req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", tsProbeMaxBytes-1))
+	if hasBR {
+		probeEnd := min(brEnd, brStart+tsProbeMaxBytes-1)
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", brStart, probeEnd))
+	} else {
+		req.Header.Set("Range", fmt.Sprintf("bytes=0-%d", tsProbeMaxBytes-1))
+	}
 
 	resp, err := fetch(route.client, req)
 	if err != nil {
