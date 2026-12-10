@@ -62,6 +62,8 @@ type settings struct {
 	EnabledModes     []string `json:"enabledModes,omitempty"`
 	ModeOrder        []string `json:"modeOrder,omitempty"`   // order of the modes in the menu and edge dock (#197)
 	HiddenModes      []string `json:"hiddenModes,omitempty"` // modes left out of the menu, edge dock and cycling (#197)
+	DockOrder        []string `json:"dockOrder,omitempty"`   // Douyin's sidebar order by dyDockID; nil for default (#449)
+	HiddenDock       []string `json:"hiddenDock,omitempty"`  // Douyin's hidden sidebar entries (#449)
 	EdgeDockOff      bool     `json:"edgeDockOff,omitempty"` // do not bring the mode dock out at the window's left edge (#197)
 	ExtPlayer        string   `json:"extPlayer,omitempty"`   // mpv, potplayer, iina, vlc or custom; "" picks first found (#185)
 	ExtPlayerPath    string   `json:"extPlayerPath,omitempty"`
@@ -190,6 +192,8 @@ func (s settings) equal(other settings) bool {
 		slices.Equal(normalizeModeStrings(s.EnabledModes), normalizeModeStrings(other.EnabledModes)) &&
 		slices.Equal(s.ModeOrder, other.ModeOrder) &&
 		slices.Equal(s.HiddenModes, other.HiddenModes) &&
+		slices.Equal(s.DockOrder, other.DockOrder) &&
+		slices.Equal(s.HiddenDock, other.HiddenDock) &&
 		s.EdgeDockOff == other.EdgeDockOff &&
 		s.ExtPlayer == other.ExtPlayer &&
 		s.ExtPlayerPath == other.ExtPlayerPath &&
@@ -303,6 +307,7 @@ func (a *app) loadSettings(file string) {
 	a.downloadConfirmOff = s.DownloadConfirm != nil && !*s.DownloadConfirm
 	a.enabledModes = parseEnabledModes(s.EnabledModes)
 	a.modes, a.dockOff = parseModeLayout(s.ModeOrder, s.HiddenModes), s.EdgeDockOff
+	a.dyDock = parseDyDockLayout(s.DockOrder, s.HiddenDock)
 	a.ext.id, a.ext.path, a.ext.args = s.ExtPlayer, s.ExtPlayerPath, s.ExtPlayerArgs
 	a.mode = parseAppMode(s.Mode)
 	if !a.isModeEnabled(a.mode) {
@@ -408,6 +413,7 @@ func (a *app) current() settings {
 		aiSubCfg = &norm
 	}
 	modeOrder, hiddenModes := a.modes.names()
+	dockOrder, hiddenDock := a.dyDock.names()
 	return settings{
 		AutoNext:         a.autoNext,
 		ReverseNext:      a.reverseNext,
@@ -447,6 +453,8 @@ func (a *app) current() settings {
 		EnabledModes:     enabledModeStrings(a.enabledModes),
 		ModeOrder:        modeOrder,
 		HiddenModes:      hiddenModes,
+		DockOrder:        dockOrder,
+		HiddenDock:       hiddenDock,
 		EdgeDockOff:      a.dockOff,
 		ExtPlayer:        a.ext.id,
 		ExtPlayerPath:    a.ext.path,
@@ -507,6 +515,8 @@ func (s settings) clone() settings {
 	s.EnabledModes = slices.Clone(s.EnabledModes)
 	s.ModeOrder = slices.Clone(s.ModeOrder)
 	s.HiddenModes = slices.Clone(s.HiddenModes)
+	s.DockOrder = slices.Clone(s.DockOrder)
+	s.HiddenDock = slices.Clone(s.HiddenDock)
 	s.KeyBindings = maps.Clone(s.KeyBindings)
 	s.BiliSponsorPolicy = maps.Clone(s.BiliSponsorPolicy)
 	s.ModeSpeeds = maps.Clone(s.ModeSpeeds)
@@ -1681,6 +1691,9 @@ func (a *app) settingsBody(c *ui.Context) {
 		}
 
 		a.modeSettings(c, group, row)
+		if a.isModeEnabled(modeDouyin) {
+			a.dyDockSettings(c, group, row)
+		}
 
 		group("各频道专属选项", func() {
 			if a.isModeEnabled(modeDouyin) {

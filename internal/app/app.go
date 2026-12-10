@@ -579,6 +579,7 @@ type app struct {
 	// replies pages through a comment's replies; a test puts its own.
 	replies       func(videoID, commentID string) dy.Pager[dy.Comment]
 	openAuthorFn  func(p *page, name, id string) // test override for openAuthor
+	openLoginFn   func()                         // test override for openLogin
 	fetchVideo    func(id string) (dy.Video, error)
 	fetchLiveRoom func(ctx context.Context, webRID string) (dy.Video, error)
 	openLive      func(ctx context.Context, url string, native bool) (players, error)
@@ -626,8 +627,9 @@ type app struct {
 
 	mode          appMode
 	enabledModes  []appMode  // empty means all four modes enabled (backward compatible default)
-	modes         modeLayout // their order and the ones hidden from the lists (#197)
-	edge          modeDock   // the mode switcher out of the window's left edge
+	modes         modeLayout   // their order and the ones hidden from the lists (#197)
+	dyDock        dyDockLayout // Douyin's left sidebar order and hidden entries (#449)
+	edge          modeDock     // the mode switcher out of the window's left edge
 	dockOff       bool       // 边缘浮窗 off: the left edge brings no dock out
 	brandMenuOpen bool
 	hg            *hgApp
