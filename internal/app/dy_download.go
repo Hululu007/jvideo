@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -33,7 +35,10 @@ type dyDownloadJob struct {
 	Author    string `json:"Author"` // the author, or the 红果 series' title
 	Title     string `json:"Title"`
 	Album     bool   `json:"Album"`
-	Dst       string `json:"Dst"` // the file, or a 图文 post's folder
+	Dst       string `json:"Dst"`                // the file, or a 图文 post's folder
+	CoverURL  string `json:"coverUrl,omitempty"` // video or season cover URL (#473)
+	CoverDst  string `json:"coverDst,omitempty"` // target path for poster.jpg or <basename>.jpg
+	BVID      string `json:"bvid,omitempty"`     // Bili BVID hint for PGC subtitle lookup
 	Completed bool   `json:"Completed"`
 	Error     string `json:"Error"`
 
@@ -59,6 +64,16 @@ type dyDownloads struct {
 	gap      time.Duration // between a batch's steps, batchGap when 0
 	fails    int           // a batch's posts failed in a row
 	note     string        // how the last batch ended
+
+	saveCover      bool // persisted: 下载时保存封面 (#473)
+	saveDanmakuSub bool // persisted: 下载时保存字幕与弹幕 (#473)
+}
+
+func (a *app) downloadSidecarOpts() downloadSidecarOpts {
+	return downloadSidecarOpts{
+		SaveCover:      a.dl.saveCover,
+		SaveDanmakuSub: a.dl.saveDanmakuSub,
+	}
 }
 
 // A batch is 我的喜欢 or 我的收藏 downloaded whole (下载全部): one step at a
@@ -296,6 +311,8 @@ type dyClient struct {
 	video     func(id string) (dy.Video, error)
 	download  func(ctx context.Context, u, dst string, onProgress func(dy.DownloadProgress)) error
 	savePhoto func(ctx context.Context, u, dir string) (string, []byte, error)
+	image     func(u string) ([]byte, error)                                             // cover sidecar fetch (#473)
+	danmaku   func(videoID string, length, from, to time.Duration) ([]dy.Danmaku, error) // danmaku sidecar fetch (#473)
 }
 
 func (a *app) dyDownloadClient() (dyClient, error) {
@@ -310,6 +327,8 @@ func (a *app) dyDownloadClient() (dyClient, error) {
 		video:     videoFn,
 		download:  a.c.DownloadWithProgress,
 		savePhoto: a.saveImageToTemp,
+		image:     a.c.Image,
+		danmaku:   a.c.Danmaku,
 	}, nil
 }
 
@@ -403,6 +422,7 @@ func (a *app) runDownload(j *dyDownloadJob) {
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel, j.queued, j.status, j.Completed, j.Error = cancel, false, "正在准备下载…", false, ""
 	s, v, quality, dst, id, album, platform := j.s, j.v, a.quality, j.Dst, j.ID, j.Album, j.Platform
+	sidecarOpts := a.downloadSidecarOpts()
 	dir := filepath.Dir(dst)
 	dirLabel := a.dirDisplayLabel(dir)
 	if s != nil {
@@ -481,6 +501,11 @@ func (a *app) runDownload(j *dyDownloadJob) {
 						}
 					})
 				})
+				if err == nil && sidecarOpts.SaveCover && client.image != nil {
+					saveCoverSidecar(ctx, filepath.Join(dst, "poster.jpg"), cmp.Or(v.Poster, v.Cover), func(_ context.Context, u string) ([]byte, error) {
+						return client.image(u)
+					})
+				}
 				return err
 			}
 			u := videoQuality(*v, quality).URL
@@ -519,6 +544,9 @@ func (a *app) runDownload(j *dyDownloadJob) {
 			if err == nil && ctx.Err() != nil {
 				_ = os.Remove(dst)
 				return ctx.Err()
+			}
+			if err == nil {
+				saveDySidecars(ctx, client, *v, dst, sidecarOpts)
 			}
 			return err
 		}()
@@ -813,4 +841,76 @@ func (a *app) downloadsDialog(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// saveDySidecars writes optional cover (<basename>.jpg), subtitles
+// (<basename>.<lang>.srt), and Douyin danmaku (<basename>.xml) beside a
+// downloaded Douyin/TikTok video. Best-effort: errors are logged only.
+func saveDySidecars(ctx context.Context, client dyClient, v dy.Video, dst string, opts downloadSidecarOpts) {
+	if opts.SaveCover {
+		coverURL := cmp.Or(v.Poster, v.Cover)
+		if coverURL != "" && client.image != nil {
+			saveCoverSidecar(ctx, videoSidecarBase(dst)+".jpg", coverURL, func(_ context.Context, u string) ([]byte, error) {
+				return client.image(u)
+			})
+		}
+	}
+	if !opts.SaveDanmakuSub || ctx.Err() != nil {
+		return
+	}
+	if len(v.Subtitles) > 0 {
+		usedLang := map[string]int{}
+		for _, tr := range v.Subtitles {
+			if tr.URL == "" || ctx.Err() != nil {
+				continue
+			}
+			sctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			req, err := http.NewRequestWithContext(sctx, http.MethodGet, tr.URL, nil)
+			if err != nil {
+				cancel()
+				continue
+			}
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				cancel()
+				log.Printf("douyin: subtitle fetch %s: %v", tr.URL, err)
+				continue
+			}
+			raw, rerr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+			resp.Body.Close()
+			cancel()
+			if rerr != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				continue
+			}
+			cues := parseWebVTTToSRT(raw)
+			if len(cues) == 0 {
+				continue
+			}
+			lang := sanitizeLangCode(tr.Lang)
+			usedLang[lang]++
+			if usedLang[lang] > 1 {
+				lang = fmt.Sprintf("%s-%d", lang, usedLang[lang])
+			}
+			writeSRTSidecar(dst, lang, cues)
+		}
+	}
+	if client.danmaku != nil && v.ID != "" && v.Duration > 0 && ctx.Err() == nil {
+		dms, err := client.danmaku(v.ID, v.Duration, 0, v.Duration)
+		if err != nil {
+			log.Printf("douyin: danmaku fetch %s: %v", v.ID, err)
+			return
+		}
+		if len(dms) > 0 {
+			entries := make([]danmakuXMLEntry, 0, len(dms))
+			for _, d := range dms {
+				entries = append(entries, danmakuXMLEntry{
+					At:    d.At,
+					Mode:  1,
+					Color: 0xFFFFFF,
+					Text:  d.Text,
+				})
+			}
+			writeDanmakuXMLSidecar(dst, 0, entries)
+		}
+	}
 }

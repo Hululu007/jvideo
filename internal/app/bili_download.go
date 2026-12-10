@@ -40,6 +40,8 @@ type biliDownloadItem struct {
 	duration  time.Duration
 	folder    string
 	fileName  string
+	coverURL  string
+	bvid      string
 	isCurrent bool
 }
 
@@ -48,6 +50,13 @@ func (it biliDownloadItem) dstPath(baseDir string) string {
 		return filepath.Join(baseDir, it.fileName)
 	}
 	return filepath.Join(baseDir, it.folder, it.fileName)
+}
+
+func (it biliDownloadItem) coverDstPath(baseDir string) string {
+	if it.folder != "" {
+		return filepath.Join(baseDir, it.folder, "poster.jpg")
+	}
+	return videoSidecarBase(it.dstPath(baseDir)) + ".jpg"
 }
 
 // biliFileName sanitizes s as a cross-platform (Windows + macOS) file or folder
@@ -174,6 +183,8 @@ func biliSingleDownloadItem(bp *biliPlayer) (biliDownloadItem, bool) {
 			duration:  ep.Duration,
 			folder:    folder,
 			fileName:  file,
+			coverURL:  biliFirstNonEmpty(bp.pgc.Cover, ep.Cover, bp.video.Cover),
+			bvid:      strings.TrimSpace(ep.BVID),
 			isCurrent: true,
 		}, true
 	}
@@ -201,6 +212,8 @@ func biliSingleDownloadItem(bp *biliPlayer) (biliDownloadItem, bool) {
 			duration:  pg.Duration,
 			folder:    biliFileName(mainTitle, bvid),
 			fileName:  file,
+			coverURL:  biliFirstNonEmpty(bp.detail.Cover, bp.video.Cover),
+			bvid:      bvid,
 			isCurrent: true,
 		}, true
 	}
@@ -214,6 +227,8 @@ func biliSingleDownloadItem(bp *biliPlayer) (biliDownloadItem, bool) {
 		duration:  bp.duration(),
 		folder:    "",
 		fileName:  biliFileName(mainTitle, bvid) + ".mp4",
+		coverURL:  biliFirstNonEmpty(bp.detail.Cover, bp.video.Cover),
+		bvid:      bvid,
 		isCurrent: true,
 	}, true
 }
@@ -257,6 +272,8 @@ func biliCollectionDownloadItems(bp *biliPlayer, src biliDownloadSourceKind) (se
 				duration:  ep.Duration,
 				folder:    folder,
 				fileName:  file,
+				coverURL:  biliFirstNonEmpty(bp.pgc.Cover, ep.Cover, bp.video.Cover),
+				bvid:      strings.TrimSpace(ep.BVID),
 				isCurrent: i == bp.pgcEpIdx,
 			})
 		}
@@ -289,6 +306,8 @@ func biliCollectionDownloadItems(bp *biliPlayer, src biliDownloadSourceKind) (se
 				duration:  ep.Duration,
 				folder:    folder,
 				fileName:  file,
+				coverURL:  biliFirstNonEmpty(ep.Cover, bp.detail.Cover, bp.video.Cover),
+				bvid:      strings.TrimSpace(ep.BVID),
 				isCurrent: i == activeIdx,
 			})
 		}
@@ -320,6 +339,8 @@ func biliCollectionDownloadItems(bp *biliPlayer, src biliDownloadSourceKind) (se
 				duration:  pg.Duration,
 				folder:    folder,
 				fileName:  file,
+				coverURL:  biliFirstNonEmpty(bp.detail.Cover, bp.video.Cover),
+				bvid:      bvid,
 				isCurrent: i == bp.partIdx,
 			})
 		}
@@ -327,7 +348,7 @@ func biliCollectionDownloadItems(bp *biliPlayer, src biliDownloadSourceKind) (se
 	}
 }
 
-func (d *dyDownloads) addBili(it biliDownloadItem, dst, quality string) *dyDownloadJob {
+func (d *dyDownloads) addBili(it biliDownloadItem, baseDir, dst, quality string) *dyDownloadJob {
 	d.jobs = slices.DeleteFunc(d.jobs, func(j *dyDownloadJob) bool { return j.Platform == platformBili && j.ID == it.jobID })
 	j := &dyDownloadJob{
 		Platform: platformBili,
@@ -336,6 +357,9 @@ func (d *dyDownloads) addBili(it biliDownloadItem, dst, quality string) *dyDownl
 		Author:   it.author,
 		Title:    it.jobTitle,
 		Dst:      dst,
+		CoverURL: it.coverURL,
+		CoverDst: it.coverDstPath(baseDir),
+		BVID:     it.bvid,
 		quality:  quality,
 	}
 	d.jobs = append(d.jobs, j)
@@ -417,7 +441,7 @@ func (a *app) biliDownloadCurrentPart(bp *biliPlayer) {
 		a.toast = fmt.Sprintf("已下载过：%s", dirLabel+"/"+biliShownRelPath(dir, dst))
 		return
 	}
-	j := a.dl.addBili(it, dst, biliDownloadWantQN(b, bp))
+	j := a.dl.addBili(it, dir, dst, biliDownloadWantQN(b, bp))
 	j.toasts = true
 	a.runDownload(j)
 }
@@ -440,7 +464,7 @@ func (a *app) biliQueueDownloadItems(bp *biliPlayer, displayTitle string, items 
 			skipped++
 			continue
 		}
-		j := a.dl.addBili(it, dst, quality)
+		j := a.dl.addBili(it, dir, dst, quality)
 		j.batch, j.queued = true, true
 		added++
 	}
@@ -641,6 +665,12 @@ func (a *app) biliDownloadPickerDialog(c *ui.Context) {
 				}
 			}
 			ui.Spacer(c)
+			if a.biliPill(c, "bili-dl-opt-cover", "保存封面", a.dl.saveCover) {
+				a.dl.saveCover = !a.dl.saveCover
+			}
+			if a.biliPill(c, "bili-dl-opt-dmsub", "字幕与弹幕", a.dl.saveDanmakuSub) {
+				a.dl.saveDanmakuSub = !a.dl.saveDanmakuSub
+			}
 			if ui.Button(c.Key("bili-dl-sel-all"), tl("全选")).Clicked() {
 				for _, it := range items {
 					b.dlPickerSelected[it.jobID] = true
@@ -758,6 +788,8 @@ func (a *app) biliRunDownload(j *dyDownloadJob) {
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel, j.queued, j.status, j.Completed, j.Error = cancel, false, "正在解析播放地址…", false, ""
 	id, dst, toasts, seriesKey, seriesTitle := j.ID, j.Dst, j.toasts, j.Series, j.Author
+	coverURL, coverDst, bvidHint := j.CoverURL, j.CoverDst, j.BVID
+	sidecarOpts := a.downloadSidecarOpts()
 	baseDir, baseLabel, _, _ := a.resolvedDownloadDir()
 	var task *downloadTask
 	if !j.batch {
@@ -794,7 +826,7 @@ func (a *app) biliRunDownload(j *dyDownloadJob) {
 
 	go func() {
 		defer cancel()
-		err := biliExecuteDownload(ctx, svc, id, wantQN, dst, show)
+		err := biliExecuteDownload(ctx, svc, id, wantQN, dst, coverURL, coverDst, bvidHint, sidecarOpts, show)
 		cancelled := err != nil && (errors.Is(err, context.Canceled) || ctx.Err() != nil)
 		if err != nil && !cancelled {
 			log.Printf("bilibili: download %s: %v", id, err)
@@ -849,7 +881,7 @@ func (a *app) biliRunDownload(j *dyDownloadJob) {
 	}()
 }
 
-func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wantQN int, dst string, show func(string)) error {
+func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wantQN int, dst, coverURL, coverDst, bvidHint string, sidecarOpts downloadSidecarOpts, show func(string)) error {
 	if svc == nil {
 		return errors.New("B 站服务尚未就绪")
 	}
@@ -865,30 +897,46 @@ func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wa
 	)
 	switch kind {
 	case "pgc":
-		if cid <= 0 {
-			sn, derr := svc.PGCSeasonDetail(rctx, 0, epID)
-			if derr != nil {
+		if cid <= 0 || (sidecarOpts.SaveCover && coverURL == "") || (sidecarOpts.SaveDanmakuSub && bvidHint == "") {
+			if sn, derr := svc.PGCSeasonDetail(rctx, 0, epID); derr == nil {
+				if coverURL == "" {
+					coverURL = strings.TrimSpace(sn.Cover)
+				}
+				for _, ep := range sn.Episodes {
+					if ep.EPID == epID {
+						if cid <= 0 && ep.CID > 0 {
+							cid = ep.CID
+						}
+						if bvidHint == "" && strings.TrimSpace(ep.BVID) != "" {
+							bvidHint = strings.TrimSpace(ep.BVID)
+						}
+						if coverURL == "" {
+							coverURL = strings.TrimSpace(ep.Cover)
+						}
+						break
+					}
+				}
+			} else if cid <= 0 {
 				rcancel()
 				return derr
-			}
-			for _, ep := range sn.Episodes {
-				if ep.EPID == epID && ep.CID > 0 {
-					cid = ep.CID
-					break
-				}
 			}
 		}
 		pb, err = svc.PGCPlayURL(rctx, epID, cid, wantQN)
 	default:
-		if cid <= 0 {
-			det, derr := svc.VideoDetail(rctx, bvid)
-			if derr != nil {
+		if cid <= 0 || (sidecarOpts.SaveCover && coverURL == "") {
+			if det, derr := svc.VideoDetail(rctx, bvid); derr == nil {
+				if coverURL == "" {
+					coverURL = strings.TrimSpace(det.Cover)
+				}
+				if cid <= 0 {
+					cid = det.CID
+					if cid <= 0 && len(det.Pages) > 0 {
+						cid = det.Pages[0].CID
+					}
+				}
+			} else if cid <= 0 {
 				rcancel()
 				return derr
-			}
-			cid = det.CID
-			if cid <= 0 && len(det.Pages) > 0 {
-				cid = det.Pages[0].CID
 			}
 		}
 		pb, err = svc.PlayURL(rctx, bvid, cid, wantQN)
@@ -896,6 +944,9 @@ func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wa
 	rcancel()
 	if err != nil {
 		return err
+	}
+	if cid <= 0 && pb.CID > 0 {
+		cid = pb.CID
 	}
 
 	client := cmp.Or(svc.MediaClient(), http.DefaultClient)
@@ -931,6 +982,7 @@ func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wa
 				derr = media.DownloadDASH(ctx, client, pb.MediaHeaders, *dashSrc, dst, report)
 			}
 			if derr == nil {
+				biliSaveDownloadSidecars(ctx, svc, biliFirstNonEmpty(bvid, bvidHint), cid, pb.Duration, dst, coverURL, coverDst, sidecarOpts)
 				return nil
 			}
 			lastErr = derr
@@ -965,11 +1017,93 @@ func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wa
 			}
 		})
 		if derr == nil {
+			biliSaveDownloadSidecars(ctx, svc, biliFirstNonEmpty(bvid, bvidHint), cid, pb.Duration, dst, coverURL, coverDst, sidecarOpts)
 			return nil
 		}
 		lastErr = derr
 	}
 	return lastErr
+}
+
+// biliSaveDownloadSidecars writes optional cover (poster.jpg or <basename>.jpg),
+// Bilibili XML danmaku (<basename>.xml), and SubRip subtitles
+// (<basename>.<lang>.srt) beside a completed Bili video download. Best-effort:
+// failures are logged and never fail the video download (#473).
+func biliSaveDownloadSidecars(ctx context.Context, svc bili.Service, bvid string, cid int64, dur time.Duration, dst, coverURL, coverDst string, opts downloadSidecarOpts) {
+	if svc == nil || ctx.Err() != nil {
+		return
+	}
+	if opts.SaveCover {
+		target := coverDst
+		if target == "" {
+			target = videoSidecarBase(dst) + ".jpg"
+		}
+		if norm := bili.NormalizeImageURL(coverURL); norm != "" {
+			saveCoverSidecar(ctx, target, norm, svc.FetchImage)
+		}
+	}
+	if !opts.SaveDanmakuSub || ctx.Err() != nil {
+		return
+	}
+	if cid > 0 {
+		dctx, dcancel := context.WithTimeout(ctx, biliRequestTimeout)
+		dms, err := svc.Danmaku(dctx, cid, dur)
+		dcancel()
+		if err != nil {
+			log.Printf("bilibili: danmaku sidecar cid=%d: %v", cid, err)
+		} else if len(dms) > 0 {
+			entries := make([]danmakuXMLEntry, 0, len(dms))
+			for _, d := range dms {
+				idStr := ""
+				if d.ID > 0 {
+					idStr = strconv.FormatInt(d.ID, 10)
+				}
+				entries = append(entries, danmakuXMLEntry{
+					At:    d.At,
+					Mode:  d.Mode,
+					Color: d.Color,
+					ID:    idStr,
+					Text:  d.Text,
+				})
+			}
+			writeDanmakuXMLSidecar(dst, cid, entries)
+		}
+	}
+	if bvid != "" && cid > 0 && ctx.Err() == nil {
+		pctx, pcancel := context.WithTimeout(ctx, biliRequestTimeout)
+		info, err := svc.PlayerInfo(pctx, bvid, cid)
+		pcancel()
+		if err != nil {
+			log.Printf("bilibili: subtitle list %s/%d: %v", bvid, cid, err)
+			return
+		}
+		usedLang := map[string]int{}
+		for _, tr := range info.Subtitles {
+			if strings.TrimSpace(tr.URL) == "" || ctx.Err() != nil {
+				continue
+			}
+			sctx, scancel := context.WithTimeout(ctx, biliRequestTimeout)
+			cues, serr := svc.FetchSubtitle(sctx, tr.URL)
+			scancel()
+			if serr != nil {
+				log.Printf("bilibili: subtitle fetch %s: %v", tr.URL, serr)
+				continue
+			}
+			if len(cues) == 0 {
+				continue
+			}
+			srtCues := make([]subtitleSRTCue, len(cues))
+			for i, cue := range cues {
+				srtCues[i] = subtitleSRTCue{From: cue.From, To: cue.To, Text: cue.Text}
+			}
+			lang := sanitizeLangCode(tr.Lang)
+			usedLang[lang]++
+			if usedLang[lang] > 1 {
+				lang = fmt.Sprintf("%s-%d", lang, usedLang[lang])
+			}
+			writeSRTSidecar(dst, lang, srtCues)
+		}
+	}
 }
 
 func biliSaveDirectStream(ctx context.Context, client *http.Client, headers map[string]string, rawURL, dst string, progress func(done, total int64)) (err error) {
