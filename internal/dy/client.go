@@ -2840,7 +2840,10 @@ func (c *Client) socialFeed(method, path, query string) Pager[Video] {
 		var r struct {
 			status
 			Data []struct {
-				Aweme *aweme
+				Aweme    *aweme
+				CellRoom *struct {
+					Raw string `json:"rawdata"`
+				} `json:"cell_room"`
 			}
 			Cursor  int64
 			HasMore int `json:"has_more"`
@@ -2852,6 +2855,8 @@ func (c *Client) socialFeed(method, path, query string) Pager[Video] {
 		for _, d := range r.Data {
 			if d.Aweme != nil {
 				list = append(list, *d.Aweme)
+			} else if d.CellRoom != nil && d.CellRoom.Raw != "" {
+				list = append(list, aweme{Room: d.CellRoom})
 			}
 		}
 		// A page can come empty with more said to come; a few of those in a row is the end.
@@ -3298,6 +3303,7 @@ func (c *Client) FollowLive() ([]Video, error) {
 		}
 		seen[v.Live.WebRID] = true
 		v.ID = "live:" + firstNonEmpty(v.Live.RoomID, v.Live.WebRID)
+		v.AuthorFollow = max(v.AuthorFollow, 1)
 		rooms = append(rooms, v)
 	}
 	return rooms, nil
