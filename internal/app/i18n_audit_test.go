@@ -263,7 +263,10 @@ func TestShownTextGoesThroughTl(t *testing.T) {
 			return true
 		case *ast.CallExpr:
 			pkg, name := selName(x.Fun)
-			if pkg == "" && name == "tl" || pkg == "strconv" {
+			// rawStr intentionally bypasses tl() for external dynamic content
+			// (such as chapter titles, author names, or formatted clocks) so
+			// Chinese content matching enText keys is never corrupted in English UI.
+			if pkg == "" && (name == "tl" || name == "rawStr") || pkg == "strconv" {
 				return true
 			}
 			if pkg == "fmt" && len(x.Args) > 0 {
