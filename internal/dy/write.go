@@ -81,6 +81,7 @@ func (c *Client) SaveCookies(cs []Cookie) error {
 	c.login.Store(&l)
 	c.loggedOut = false
 	c.needAnon.Store(false)
+	c.generalVerifyUntil.Store(0)
 	c.anonNextTry.Store(0)
 	return nil
 }
@@ -99,6 +100,7 @@ func (c *Client) MarkLoggedOut() {
 func (c *Client) clearLoginLocked() {
 	c.savedCookies = nil
 	c.login.Store(nil)
+	c.generalVerifyUntil.Store(0)
 	c.loggedOut = true
 	c.logoutSeq.Add(1)
 	c.needAnon.Store(true)

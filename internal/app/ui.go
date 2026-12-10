@@ -17,7 +17,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
-	"douyin/internal/hg"
 	"douyin/internal/media"
 )
 
@@ -1534,7 +1533,11 @@ func (a *app) stage(c *ui.Context, p *page) {
 				if a.watch(s, at) { // after this frame, which is building the stage
 					a.advanceAfterFrame(p, s)
 				}
-				a.loadDanmaku(s, at)
+				dmAt := at
+				if s.seeking {
+					dmAt = s.seekTarget
+				}
+				a.loadDanmaku(s, dmAt)
 			}
 		}
 		if !a.listen && !a.pipOn {
@@ -1557,6 +1560,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 				if s.vp == nil {
 					return 0
 				}
+				if s.seeking {
+					return s.seekTarget
+				}
 				return s.at() - time.Duration(float64(late)*a.rate())
 			}
 			if isLive {
@@ -1564,7 +1570,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				clock = func(late time.Duration) time.Duration { return time.Since(started) - late }
 			}
 			a.danmakuLayer(c, "danmaku-layer", !a.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if overBar || a.stageHUD.overlayHovered { // the bar, the rail and the caption over the comments take the pointer
+				if overBar || a.stageHUD.overlayHovered || s.seeking { // the bar, the rail and the caption over the comments take the pointer
 					pt = dmPointer{}
 				}
 				if isLive {
@@ -2354,11 +2360,7 @@ func (a *app) pipView(c *ui.Context) {
 			canPrev, canNext = hp.epIdx > 0, hp.epIdx+1 < len(hp.episodes)
 			prevLabel, nextLabel = "上一集", "下一集"
 			fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
-				if hp.seeking && hp.isSeeking() {
-					return nil, seekPollEvery
-				}
-				at := hp.at() - time.Duration(float64(late)*a.rate())
-				return rated(flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, dmPointer{}))
+				return a.hgFly(hp, w, h, late, dmPointer{})
 			}
 		case s == nil || !s.opened():
 			box.Center().Children(func() {
@@ -2385,10 +2387,17 @@ func (a *app) pipView(c *ui.Context) {
 					of = s.ap.Duration()
 				}
 				progress = func() { a.progress(c, s, at, of, false) }
-				a.loadDanmaku(s, at) // as the stage does, which a minimized window builds none of
+				dmAt := at
+				if s.seeking {
+					dmAt = s.seekTarget
+				}
+				a.loadDanmaku(s, dmAt) // as the stage does, which a minimized window builds none of
 				fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
-					at := s.at() - time.Duration(float64(late)*a.rate())
-					return rated(flyDanmakuArea(a, &s.dm, s.danmaku, func(d dy.Danmaku) dy.Danmaku { return d }, at, w, h, dmPointer{}))
+					t := s.seekTarget
+					if !s.seeking {
+						t = s.at() - time.Duration(float64(late)*a.rate())
+					}
+					return rated(flyDanmakuArea(a, &s.dm, s.danmaku, func(d dy.Danmaku) dy.Danmaku { return d }, t, w, h, dmPointer{}))
 				}
 			}
 		}

@@ -556,3 +556,254 @@ func TestLiveChatDrawerHeadless(t *testing.T) {
 		t.Fatal("expected close button to invoke OnClose")
 	}
 }
+
+// #476: seeking by >= 2s (+12s or -12s) rebuilds dmField cleanly, clearing
+// held/fold/stale lane state and placing retained comments at their exact
+// mid-flight X offsets rather than the right edge; < 2s micro-deltas stay
+// smooth without flashing and never resurrect already-expired items.
+func TestDanmakuSeekRebuildAndMicroDelta(t *testing.T) {
+	t.Parallel()
+	const (
+		w         float32 = 1280
+		h         float32 = 720
+		flightDur         = 8 * time.Second
+	)
+	a := &app{dmHoverHold: true}
+	var f dmField
+
+	list := []dmBullet{
+		{At: 2 * time.Second, Text: "片头老弹幕", Seq: 1},
+		{At: 6 * time.Second, Text: "悬停弹幕", Seq: 2},
+		{At: 6100 * time.Millisecond, Text: "重复刷屏", Seq: 3},
+		{At: 6300 * time.Millisecond, Text: "重复刷屏", Seq: 4},
+		{At: 6500 * time.Millisecond, Text: "旧置顶", Mode: dmModeTop, Seq: 5},
+		{At: 10 * time.Second, Text: "旧窗尾弹幕", Seq: 6},
+		{At: 17 * time.Second, Text: "新段左半屏", Seq: 7},
+		{At: 18 * time.Second, Text: "新段正中间", Seq: 8},
+		{At: 18100 * time.Millisecond, Text: "新段正中间", Seq: 9},
+		{At: 20 * time.Second, Text: "新段右半屏", Seq: 10},
+		{At: 21 * time.Second, Text: "新段刚进场", Seq: 11},
+	}
+
+	byText := func(flying []dmFlying) map[string]dmFlying {
+		m := make(map[string]dmFlying, len(flying))
+		for _, fl := range flying {
+			m[fl.bullet.Text] = fl
+		}
+		return m
+	}
+
+	// Play at 10s and hover "悬停弹幕" so f has active lanes, fold groups, and a held item.
+	at10, _ := flyDanmakuBulletsIn(a, &f, list, 10*time.Second, w, h, flightDur, dmPointer{})
+	m10 := byText(at10)
+	heldItem, ok := m10["悬停弹幕"]
+	if !ok {
+		t.Fatalf("at 10s: missing 悬停弹幕 in %+v", m10)
+	}
+	flyDanmakuBulletsIn(a, &f, list, 10*time.Second, w, h, flightDur, dmPointer{x: heldItem.x + 10, y: heldItem.y + 5, over: true})
+	if len(f.held) != 1 || len(f.group) == 0 {
+		t.Fatalf("expected held and folded state before seek: held=%d group=%d", len(f.held), len(f.group))
+	}
+
+	// 1. Seek +12s (10s -> 22s): rebuilds cleanly, clears held/fold/stale lanes,
+	// places mid-flight comments at exact mid-screen X offsets (not right edge).
+	if !f.seek(22 * time.Second) {
+		t.Fatal("seek +12s did not trigger layout rebuild")
+	}
+	if len(f.held) != 0 || len(f.lane) != 0 || len(f.group) != 0 || len(f.repeat) != 0 {
+		t.Fatalf("seek +12s left stale state: held=%d lane=%d group=%d repeat=%d", len(f.held), len(f.lane), len(f.group), len(f.repeat))
+	}
+	at22, _ := flyDanmakuBulletsIn(a, &f, list, 22*time.Second, w, h, flightDur, dmPointer{})
+	m22 := byText(at22)
+	for _, old := range []string{"片头老弹幕", "悬停弹幕", "重复刷屏", "旧置顶", "旧窗尾弹幕"} {
+		if _, exists := m22[old]; exists {
+			t.Fatalf("seek +12s retained stale comment %q: %+v", old, m22[old])
+		}
+	}
+	mid, ok := m22["新段正中间"]
+	if !ok || mid.n != 2 {
+		t.Fatalf("seek +12s: expected folded 新段正中间×2, got %+v", m22)
+	}
+	wantMidX := w - float32(4*time.Second)/float32(flightDur)*(w+a.danmakuText("新段正中间").w)
+	if d := mid.x - wantMidX; d < -0.5 || d > 0.5 {
+		t.Fatalf("seek +12s: 新段正中间 x=%.2f, want mid-screen %.2f (not right edge %.0f)", mid.x, wantMidX, w)
+	}
+	left, ok := m22["新段左半屏"]
+	if !ok {
+		t.Fatalf("seek +12s: missing 新段左半屏 in %+v", m22)
+	}
+	wantLeftX := w - float32(5*time.Second)/float32(flightDur)*(w+a.danmakuText("新段左半屏").w)
+	if d := left.x - wantLeftX; d < -0.5 || d > 0.5 {
+		t.Fatalf("seek +12s: 新段左半屏 x=%.2f, want %.2f", left.x, wantLeftX)
+	}
+
+	// 2. Micro-deltas (< 2s) do NOT flush existing lanes, fold groups, or held state,
+	// and a small backward micro-delta never resurrects already-expired items.
+	// Advance to 25.5s so "新段左半屏" (At=17s, flight=8s, gone at 25s) has exited.
+	at255, _ := flyDanmakuBulletsIn(a, &f, list, 25500*time.Millisecond, w, h, flightDur, dmPointer{})
+	m255 := byText(at255)
+	if _, exists := m255["新段左半屏"]; exists {
+		t.Fatalf("at 25.5s: 新段左半屏 should have exited, got %+v", m255["新段左半屏"])
+	}
+	keepY := m255["新段右半屏"].y
+	if f.seek(24500 * time.Millisecond) {
+		t.Fatal("seek -1s micro-delta should not trigger full rebuild")
+	}
+	at245, _ := flyDanmakuBulletsIn(a, &f, list, 24500*time.Millisecond, w, h, flightDur, dmPointer{})
+	m245 := byText(at245)
+	if _, resurrected := m245["新段左半屏"]; resurrected {
+		t.Fatalf("-1s micro-delta resurrected expired 新段左半屏: %+v", m245["新段左半屏"])
+	}
+	if m245["新段右半屏"].y != keepY {
+		t.Fatalf("-1s micro-delta changed lane of 新段右半屏: %.0f -> %.0f", keepY, m245["新段右半屏"].y)
+	}
+	// Forward micro-delta +1.2s (24.5s -> 25.7s) also stays un-flashed.
+	if f.seek(25700 * time.Millisecond) {
+		t.Fatal("seek +1.2s micro-delta should not trigger full rebuild")
+	}
+	at257, _ := flyDanmakuBulletsIn(a, &f, list, 25700*time.Millisecond, w, h, flightDur, dmPointer{})
+	if byText(at257)["新段右半屏"].y != keepY {
+		t.Fatalf("+1.2s micro-delta changed lane of 新段右半屏")
+	}
+
+	// 3. Seek -12s (25.7s -> 10s, even directly via backward jump in flyDanmakuBulletsIn):
+	// clears future tails/groups/held state and rebuilds the 10s window at exact offsets.
+	flyDanmakuBulletsIn(a, &f, list, 25700*time.Millisecond, w, h, flightDur, dmPointer{x: m255["新段右半屏"].x + 5, y: keepY + 5, over: true})
+	back10, _ := flyDanmakuBulletsIn(a, &f, list, 10*time.Second, w, h, flightDur, dmPointer{})
+	mBack := byText(back10)
+	if len(f.held) != 0 {
+		t.Fatalf("seek -12s kept stale held state: %+v", f.held)
+	}
+	for _, future := range []string{"新段左半屏", "新段正中间", "新段右半屏", "新段刚进场"} {
+		if _, exists := mBack[future]; exists {
+			t.Fatalf("seek -12s kept future comment %q", future)
+		}
+	}
+	gotHover, ok := mBack["悬停弹幕"]
+	if !ok {
+		t.Fatalf("seek -12s failed to rebuild 悬停弹幕: %+v", mBack)
+	}
+	wantHoverX := w - float32(4*time.Second)/float32(flightDur)*(w+a.danmakuText("悬停弹幕").w)
+	if d := gotHover.x - wantHoverX; d < -0.5 || d > 0.5 {
+		t.Fatalf("seek -12s: 悬停弹幕 x=%.2f, want %.2f", gotHover.x, wantHoverX)
+	}
+	if rep, ok := mBack["重复刷屏"]; !ok || rep.n != 2 {
+		t.Fatalf("seek -12s: expected rebuilt 重复刷屏×2, got %+v", mBack["重复刷屏"])
+	}
+}
+
+// #476: inside danmakuLayer, a sudden +12s clock jump within one frame triggers
+// an automatic clean rebuild via wall-clock discontinuity, while a < 2s delta
+// stays smooth.
+func TestDanmakuLayerSeekJumpRebuildsInPlace(t *testing.T) {
+	t.Parallel()
+	a := &app{}
+	var f dmField
+	list := []dy.Danmaku{
+		{At: 2 * time.Second, Text: "早段弹幕"},
+		{At: 16 * time.Second, Text: "跳转后中屏弹幕"},
+	}
+	curAt := 6 * time.Second
+	var lastFlying []dmFlying
+	now := time.Now()
+	a.now = func() time.Time { return now }
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
+			a.danmakuLayer(c, "dm-seek-jump", true, func(w, h float32, _ time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+				flying, next := flyDanmakuArea(a, &f, list, sameDanmaku, curAt, w, h, pt)
+				lastFlying = flying
+				return flying, next
+			})
+		})
+	}, 1280, 400, ui.TesterOptions{Now: now})
+	a.now = tt.Now
+	_ = tt.Image()
+	if len(lastFlying) != 1 || lastFlying[0].d.Text != "早段弹幕" {
+		t.Fatalf("initial frame: got %+v", lastFlying)
+	}
+	// Hold 早段弹幕, then jump +14s (6s -> 20s) in a single animation frame.
+	f.held = map[any]*dmHeld{list[0]: {since: curAt, still: true}}
+	curAt = 20 * time.Second
+	tt.Advance(time.Second / 30)
+	_ = tt.Image()
+	if len(f.held) != 0 {
+		t.Fatalf("wall-clock +14s jump did not clear held comment: %+v", f.held)
+	}
+	if len(lastFlying) != 1 || lastFlying[0].d.Text != "跳转后中屏弹幕" {
+		t.Fatalf("after +14s jump: got %+v", lastFlying)
+	}
+	wantX := float32(1280) - float32(4*time.Second)/float32(flight)*(1280+a.danmakuText("跳转后中屏弹幕").w)
+	if d := lastFlying[0].x - wantX; d < -0.5 || d > 0.5 {
+		t.Fatalf("after +14s jump: x=%.2f, want mid-screen %.2f", lastFlying[0].x, wantX)
+	}
+}
+
+// #476: during an in-flight Bilibili seek (bp.seeking && bp.isSeeking()),
+// biliFly renders the target timestamp's mid-flight danmaku instead of blanking
+// the screen, and continues seamlessly once the seek completes.
+func TestBiliMidSeekDanmakuRendersTargetWithoutBlankFlash(t *testing.T) {
+	t.Parallel()
+	vp := &delayedSeekPlayer{fakeHGVideoPlayer: fakeHGVideoPlayer{dur: 2 * time.Minute, pos: 5 * time.Second}}
+	bp := &biliPlayer{
+		video: bili.Video{BVID: "BV1seek"},
+		pl:    players{vp: vp},
+		danmaku: []bili.Danmaku{
+			{At: 1 * time.Second, Text: "起播弹幕"},
+			{At: 26 * time.Second, Text: "目标中屏弹幕"},
+		},
+	}
+	a := withRoots(&app{mode: modeBili, pages: []*page{stub("推荐", 1)}, bili: &biliApp{player: bp}})
+
+	before, _ := a.biliFly(bp, 1280, 720, 0, dmPointer{})
+	if len(before) != 1 || before[0].d.Text != "起播弹幕" {
+		t.Fatalf("before seek: got %+v", before)
+	}
+
+	// Start async seek from 5s to 30s; vp.Seeking() is true while vp.Position() still reports 5s.
+	a.biliSeek(bp, 30*time.Second)
+	if !bp.seeking || !bp.isSeeking() {
+		t.Fatal("expected pending async seek")
+	}
+	midSeek, poll := a.biliFly(bp, 1280, 720, 0, dmPointer{})
+	if poll != seekPollEvery {
+		t.Fatalf("mid-seek poll=%v, want %v", poll, seekPollEvery)
+	}
+	if len(midSeek) != 1 || midSeek[0].d.Text != "目标中屏弹幕" {
+		t.Fatalf("mid-seek blanked or showed wrong danmaku: %+v", midSeek)
+	}
+	wantX := float32(1280) - float32(4*time.Second)/float32(flight)*(1280+a.danmakuText("目标中屏弹幕").w)
+	if d := midSeek[0].x - wantX; d < -0.5 || d > 0.5 {
+		t.Fatalf("mid-seek x=%.2f, want mid-screen %.2f", midSeek[0].x, wantX)
+	}
+	midLaneY := midSeek[0].y
+
+	// Complete seek at 30s: lane and position carry over seamlessly.
+	vp.completeSeek()
+	bp.seeking = false
+	after, _ := a.biliFly(bp, 1280, 720, 0, dmPointer{})
+	if len(after) != 1 || after[0].d.Text != "目标中屏弹幕" || after[0].y != midLaneY || after[0].x != midSeek[0].x {
+		t.Fatalf("post-seek transition jumped: mid=%+v after=%+v", midSeek, after)
+	}
+}
+
+// #476: a small backward micro-delta (< 2s) must not resurrect an expired
+// pinned bullet onto a lane now occupied by a newer pinned bullet.
+func TestDanmakuBackwardMicroDeltaDoesNotResurrectPinned(t *testing.T) {
+	t.Parallel()
+	a := &app{dmMergeOff: true}
+	var f dmField
+	bullets := []dmBullet{
+		{At: 2 * time.Second, Text: "已过期顶置", Mode: dmModeTop, Seq: 1},
+		{At: 6100 * time.Millisecond, Text: "新顶置", Mode: dmModeTop, Seq: 2},
+	}
+	// At 6.5s, seq 1 (dwell 4s -> ends at 6s) has expired and seq 2 holds lane 0.
+	at65, _ := flyDanmakuBulletsIn(a, &f, bullets, 6500*time.Millisecond, 1280, 720, 8*time.Second, dmPointer{})
+	if len(at65) != 1 || at65[0].bullet.Seq != 2 {
+		t.Fatalf("at 6.5s: got %+v, want only seq 2", at65)
+	}
+	// Step back by -0.8s to 5.7s (< 2s micro-delta): seq 1 must NOT resurrect.
+	at57, _ := flyDanmakuBulletsIn(a, &f, bullets, 5700*time.Millisecond, 1280, 720, 8*time.Second, dmPointer{})
+	if len(at57) != 0 {
+		t.Fatalf("at 5.7s (-0.8s micro-delta): resurrected expired pinned bullet %+v", at57)
+	}
+}

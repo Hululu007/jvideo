@@ -878,11 +878,16 @@ func onArrow(c *ui.Context, arrow ui.Key, letters bool, f func()) {
 // boostRate is what a held → plays at.
 const boostRate = 2
 
-// forward is a key of 前进 (→ or D by default) held: let go of before the
-// keyboard repeats it, the video goes on 5 s; held on, it plays at boostRate
+// boostHoldDelay is how long → must be held before entering boostRate,
+// independent of the OS keyboard repeat delay (#475).
+const boostHoldDelay = 300 * time.Millisecond
+
+// forward is a key of 前进 (→ or D by default) held: let go of before
+// boostHoldDelay, the video goes on 5 s; held past it, it plays at boostRate
 // until let go of, as Douyin's.
 type forward struct {
 	held, boosted bool
+	downAt        time.Time
 	backAt        time.Time // ← held repeats a step back at most every backEvery
 }
 
@@ -951,15 +956,25 @@ var pipActs = map[keyActionID]bool{
 // (pip) it registers pipActs alone.
 func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 	seek := a.seekBy()
-	if a.fwd.held && !anyKeyDown(c, a.bound(actSeekForward).combos) {
-		switch {
-		case a.fwd.boosted:
-			a.fwd.boosted = false
-			a.applyRate()
-		case seek != nil:
-			seek(5 * time.Second)
+	if a.fwd.held {
+		if !anyKeyDown(c, a.bound(actSeekForward).combos) {
+			switch {
+			case a.fwd.boosted:
+				a.fwd.boosted = false
+				a.applyRate()
+			case seek != nil:
+				seek(5 * time.Second)
+			}
+			a.fwd.held = false
+			a.fwd.downAt = time.Time{}
+		} else if !a.fwd.boosted && !blocked && seek != nil {
+			if left := a.fwd.downAt.Add(boostHoldDelay).Sub(c.Now()); left <= 0 {
+				a.fwd.boosted = true
+				a.applyRate()
+			} else {
+				c.After(left)
+			}
 		}
-		a.fwd.held = false
 	}
 	if blocked {
 		return
@@ -1036,12 +1051,10 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 		c.OnShortcut(k.mods, k.key, back)
 	}
 	forward := func() {
-		switch {
-		case !c.ShortcutRepeated():
+		if !c.ShortcutRepeated() && !a.fwd.held {
 			a.fwd.held = true
-		case a.fwd.held && !a.fwd.boosted:
-			a.fwd.boosted = true
-			a.applyRate()
+			a.fwd.downAt = c.Now()
+			c.After(boostHoldDelay)
 		}
 	}
 	for _, k := range a.bound(actSeekForward).combos {
@@ -1075,7 +1088,7 @@ func (a *app) boostBadge(c *ui.Context) {
 	if !a.fwd.boosted {
 		return
 	}
-	ui.Row(c.Key("boost")).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().Children(func() {
+	ui.Row(c.Key("boost")).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().ZIndex(20).Children(func() {
 		ui.Row(c).Height(30).PaddingX(14).Radius(15).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
 			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate)))).FontSize(13).FontWeight(600).TextColor(white)
 		})

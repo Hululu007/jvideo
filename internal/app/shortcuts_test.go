@@ -36,7 +36,7 @@ func TestPlayerKeys(t *testing.T) {
 		s.seeking, s.seekTarget = false, 0
 		tt.KeyDown(key)
 		tt.Frame()
-		tt.KeyRepeat(0, key)
+		tt.Advance(boostHoldDelay)
 		tt.Frame()
 		if a.rate() != 2 || math.Float64frombits(a.speedBits.Load()) != 2 || a.playSpeed() != 1.5 {
 			t.Fatalf("%v held: playing at %gx (decoders %g), speed chosen %g; want 2x over 1.5", key, a.rate(), math.Float64frombits(a.speedBits.Load()), a.playSpeed())
@@ -113,7 +113,7 @@ func TestReboundPlayerKeys(t *testing.T) {
 	s.seeking, s.seekTarget = false, 0
 	tt.KeyDown(ui.KeyPeriod)
 	tt.Frame()
-	tt.KeyRepeat(0, ui.KeyPeriod)
+	tt.Advance(boostHoldDelay)
 	tt.Frame()
 	if a.rate() != 2 {
 		t.Fatalf(". held: %gx", a.rate())
@@ -138,10 +138,13 @@ func TestReboundSeekBili(t *testing.T) {
 	a.bindKey(actSeekForward, keyCombo{0, ui.KeyPeriod})
 	tt.KeyDown(ui.KeyPeriod)
 	tt.Frame()
-	tt.KeyRepeat(0, ui.KeyPeriod)
+	tt.Advance(boostHoldDelay)
 	tt.Frame()
 	if a.rate() != 2 {
 		t.Fatalf(". held in 哔哩哔哩: %gx", a.rate())
+	}
+	if !tt.HasText("2 倍速播放中 ▸▸") {
+		t.Fatalf(". held in 哔哩哔哩: missing boost capsule in texts %q", tt.Texts())
 	}
 	tt.KeyUp(ui.KeyPeriod)
 	tt.Frame()
