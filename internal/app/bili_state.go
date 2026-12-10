@@ -76,8 +76,9 @@ type biliVideoList struct {
 	list    ui.ListState
 	gen     int
 
-	framed bool    // cards in bordered boxes, stats in pills (动态)
-	side   float32 // the width a panel beside the grid takes from it
+	framed bool                        // cards in bordered boxes, stats in pills (动态)
+	side   float32                     // the width a panel beside the grid takes from it
+	onOpen func(idx int, v bili.Video) // optional custom card opener (e.g. fav folder playlist)
 }
 
 func newBiliVideoList() *biliVideoList {
@@ -231,6 +232,7 @@ type biliApp struct {
 
 	// Authentication & QR login state
 	authChecked    bool
+	acctGen        int
 	signedIn       bool
 	account        bili.Account
 	loginOpen      bool

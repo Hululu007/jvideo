@@ -185,7 +185,7 @@ func TestTrayHibernateReleasesResourcesAndResumesCleanly(t *testing.T) {
 	a.photos.m["cached"] = &picture{bmp: bmp, bytes: 16 * 16 * 4}
 	a.photos.bytes = 16 * 16 * 4
 	_ = a.img.get("https://example.invalid/inflight.png")
-	a.dmSprites.m = map[*dmShaped]*dmSprite{new(dmShaped): {}}
+	a.dmSprites.m = map[any]*dmSprite{new(dmShaped): {}}
 
 	// Seed Hongguo and Bilibili players + live WebSocket so hibernation clears all modes.
 	hgVP := &fakeHGVideoPlayer{playing: true, pos: 18 * time.Second, dur: 120 * time.Second}

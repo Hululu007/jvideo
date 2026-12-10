@@ -148,6 +148,8 @@ func (v *Layer) PlaceIn(window uintptr, picture, clip ui.Rect, cover bool, radiu
 		v.view.Send(sel("removeFromSuperview"))
 		v.view.Send(sel("release"))
 		v.surface.Send(sel("release"))
+		unregisterLayerView(v.view)
+		registerLayerView(host)
 		v.surface = surface.Send(sel("retain"))
 		v.view = host
 		parent.Send(sel("addSubview:positioned:relativeTo:"), host, int(-1), surface)
@@ -261,6 +263,53 @@ func dynamicRangeHigh() objc.ID {
 	return **(**objc.ID)(unsafe.Pointer(&address))
 }
 
+var (
+	layerViewsMu sync.Mutex
+	layerViews   = map[objc.ID]struct{}{}
+)
+
+func registerLayerView(view objc.ID) {
+	if view == 0 {
+		return
+	}
+	layerViewsMu.Lock()
+	layerViews[view] = struct{}{}
+	layerViewsMu.Unlock()
+}
+
+func unregisterLayerView(view objc.ID) {
+	if view == 0 {
+		return
+	}
+	layerViewsMu.Lock()
+	delete(layerViews, view)
+	layerViewsMu.Unlock()
+}
+
+func needsOrderAbovePages(subviews []objc.ID, surface, myView objc.ID, layerViews map[objc.ID]struct{}) bool {
+	if surface == 0 || myView == 0 {
+		return true
+	}
+	surfaceIdx, myIdx, lastPageIdx := -1, -1, -1
+	for i, view := range subviews {
+		if view == surface {
+			surfaceIdx = i
+			break
+		}
+		if view == myView {
+			myIdx = i
+			continue
+		}
+		if _, ok := layerViews[view]; !ok {
+			lastPageIdx = i
+		}
+	}
+	if surfaceIdx < 0 || myIdx < 0 {
+		return true
+	}
+	return myIdx <= lastPageIdx
+}
+
 // Keep video above a lazily-created WebKit view but below the native UI.
 func (v *Layer) orderAbovePages() error {
 	parent := v.surface.Send(sel("superview"))
@@ -268,22 +317,31 @@ func (v *Layer) orderAbovePages() error {
 		return errors.New("media: video host detached")
 	}
 	views := parent.Send(sel("subviews"))
-	var previous objc.ID
-	for i, n := uint(0), objc.Send[uint](views, sel("count")); i < n; i++ {
+	n := objc.Send[uint](views, sel("count"))
+	var scratch [16]objc.ID
+	subviews := scratch[:0]
+	hasSurface := false
+	for i := uint(0); i < n; i++ {
 		view := views.Send(sel("objectAtIndex:"), i)
+		subviews = append(subviews, view)
 		if view == v.surface {
-			if previous == v.view {
-				return nil
-			}
-			if v.view.Send(sel("superview")) != parent {
-				v.view.Send(sel("setFrame:"), objc.Send[layerRect](v.surface, sel("frame")))
-			}
-			parent.Send(sel("addSubview:positioned:relativeTo:"), v.view, int(-1), v.surface)
-			return nil
+			hasSurface = true
 		}
-		previous = view
 	}
-	return errors.New("media: video surface detached")
+	if !hasSurface {
+		return errors.New("media: video surface detached")
+	}
+	layerViewsMu.Lock()
+	reorder := needsOrderAbovePages(subviews, v.surface, v.view, layerViews)
+	layerViewsMu.Unlock()
+	if !reorder {
+		return nil
+	}
+	if v.view.Send(sel("superview")) != parent {
+		v.view.Send(sel("setFrame:"), objc.Send[layerRect](v.surface, sel("frame")))
+	}
+	parent.Send(sel("addSubview:positioned:relativeTo:"), v.view, int(-1), v.surface)
+	return nil
 }
 
 // shortcut: MyGo 0.8.1 has no native-view handle API; fail if its surface class changes.
@@ -339,6 +397,7 @@ func (v *Layer) Close() {
 	if v.layer == 0 {
 		return
 	}
+	unregisterLayerView(v.view)
 	v.layer.Send(sel("setPlayer:"), objc.ID(0))
 	v.layer.Send(sel("removeFromSuperlayer"))
 	v.layer.Send(sel("setMask:"), objc.ID(0))

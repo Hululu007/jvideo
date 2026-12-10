@@ -132,6 +132,7 @@ func (w *WarmVideo) OpenContext(ctx context.Context, native bool) (*Live, error)
 			return nil, err
 		}
 		l.release = rel
+		l.route = localProxy.routeOf(pu)
 		l.setLoudness(w.loudness, urlExt(pu, "") == ".m3u8")
 		w.probe.attach(l)
 		return l, nil

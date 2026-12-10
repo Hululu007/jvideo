@@ -34,15 +34,15 @@ var installWebView2Fn = wv2.InstallRuntime
 type web struct {
 	a              *app
 	v              *mygo.WebView
-	openFn         func(url string) error                           // test hook overriding NewWebView/LoadURL
-	destroyFn      func()                                           // test hook observing WebView destruction without a window
+	openFn         func(url string) error                               // test hook overriding NewWebView/LoadURL
+	destroyFn      func()                                               // test hook observing WebView destruction without a window
 	evalFn         func(ctx context.Context, js string) ([]byte, error) // test hook overriding WebKit JS evaluation
-	cookiesFn      func() ([]dy.Cookie, error)                      // test hook overriding WebKit cookie reads
-	httpCheckFn    func([]dy.Cookie) (bool, error) // test hook overriding CheckLogin in startLogin
-	clearCookiesFn func()                          // test hook overriding siteCookies deletion in logout
-	authGen        atomic.Uint64                   // bumped on logout and explicit login to fence startLogin
-	signOnly       bool                            // loaded signPage rather than a full Douyin page
-	layout         bool                            // laid out under the app, for a script that finds things by their place
+	cookiesFn      func() ([]dy.Cookie, error)                          // test hook overriding WebKit cookie reads
+	httpCheckFn    func([]dy.Cookie) (bool, error)                      // test hook overriding CheckLogin in startLogin
+	clearCookiesFn func()                                               // test hook overriding siteCookies deletion in logout
+	authGen        atomic.Uint64                                        // bumped on logout and explicit login to fence startLogin
+	signOnly       bool                                                 // loaded signPage rather than a full Douyin page
+	layout         bool                                                 // laid out under the app, for a script that finds things by their place
 	idle           *time.Timer
 	idleGen        int
 	busy           int // scripts or navigation still using the page
@@ -563,17 +563,17 @@ type verifyRetry struct {
 // login is Douyin's login while it shows: its code, which the page under
 // the app makes and renews, drawn natively, and how the scan goes.
 type login struct {
-	src               string        // the code's data URL, as the page shows it
-	qr                *ui.Bitmap    // the code, drawn
-	status            string        // what the scan is at, for the panel
+	src               string     // the code's data URL, as the page shows it
+	qr                *ui.Bitmap // the code, drawn
+	status            string     // what the scan is at, for the panel
 	qrSlow            bool
 	verify            bool          // Douyin asks more than the scan: its page shows instead
 	hint              string        // over the page, instead of the usual line: its captcha does not load
 	stop              func()        // ends what waits for the verification (verify) or WebView2 install, if any
 	retry             []verifyRetry // what runs once Douyin's verification is passed or cancelled
 	webviewMissing    bool          // Windows WebView2 Runtime is missing or incomplete
-	webviewErr        string   // original runtime error detail
-	webviewVerifyPath string   // non-empty when triggered from verify()
+	webviewErr        string        // original runtime error detail
+	webviewVerifyPath string        // non-empty when triggered from verify()
 	webviewInstalling bool
 	webviewProgress   float64
 	webviewStatus     string

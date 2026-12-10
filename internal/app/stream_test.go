@@ -362,3 +362,95 @@ func TestStreamWatchAudioOnlyPlaybackAndStall(t *testing.T) {
 		}
 	})
 }
+
+// #408: on a 50-150 KB/s link, actively downloading initial MP4 bytes must
+// NOT be killed at 10 s by reloadStalledVideo or failed at 20 s by errNoPicture,
+// while a truly dead 0-byte connection still triggers reloadStalledVideo at 10 s
+// and a stream that stops receiving bytes (or hits vodSlowMaxWait) still recovers.
+func TestReloadStalledVideoRespectsActiveByteProgress(t *testing.T) {
+	t.Parallel()
+	t0 := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+
+	// 1) Dead stream (0 new bytes after initial 256 KiB preflight): reopens at 10 s.
+	deadBytes := int64(256 << 10)
+	deadPlayer := &streamPlayer{
+		progressFn: func() (int64, time.Time) { return deadBytes, t0 },
+	}
+	deadPage := stub("推荐", 1)
+	deadSlot := deadPage.list[0]
+	deadSlot.vp = deadPlayer
+	deadApp := withRoots(&app{pages: []*page{deadPage}, posted: make(chan func(), 4)})
+
+	stallFor(deadPlayer, t0, 9500*time.Millisecond)
+	if deadApp.reloadStalledVideo(deadSlot) {
+		t.Fatal("dead stream reopened before 10 s")
+	}
+	deadPlayer.watchState(t0.Add(10*time.Second), false, true, true, 0, 0)
+	if !deadApp.reloadStalledVideo(deadSlot) {
+		t.Fatal("dead 0-byte stream was not reopened at 10 s")
+	}
+
+	// 2) Slow stream trickle-feeding ~64 KB/s (32 KiB every 500 ms): survives past 10 s and 25 s.
+	var slowBytes int64 = 256 << 10
+	slowAt := t0
+	slowPlayer := &streamPlayer{
+		progressFn: func() (int64, time.Time) { return slowBytes, slowAt },
+	}
+	slowPage := stub("推荐", 1)
+	slowSlot := slowPage.list[0]
+	slowSlot.vp = slowPlayer
+	slowApp := withRoots(&app{pages: []*page{slowPage}, posted: make(chan func(), 4)})
+
+	for i := 0; i <= 50; i++ { // 0..25 s
+		now := t0.Add(time.Duration(i) * 500 * time.Millisecond)
+		if i > 0 {
+			slowBytes += 32 << 10 // 64 KB/s
+			slowAt = now
+		}
+		slowPlayer.watchState(now, false, true, true, 0, 0)
+		if slowApp.reloadStalledVideo(slowSlot) {
+			t.Fatalf("slow trickle stream killed at %v despite active byte progress", now.Sub(t0))
+		}
+		if slowPlayer.Err() != nil {
+			t.Fatalf("slow trickle stream failed at %v with %v", now.Sub(t0), slowPlayer.Err())
+		}
+	}
+
+	// 3) Once the slow stream stops receiving bytes for 10 s, reloadStalledVideo fires.
+	stallStart := t0.Add(25*time.Second + 500*time.Millisecond)
+	for at := time.Duration(0); at < 9500*time.Millisecond; at += 500 * time.Millisecond {
+		slowPlayer.watchState(stallStart.Add(at), false, true, true, 0, 0)
+		if slowApp.reloadStalledVideo(slowSlot) {
+			t.Fatalf("stalled after trickle reopened too early at +%v", at)
+		}
+	}
+	slowPlayer.watchState(t0.Add(35*time.Second), false, true, true, 0, 0)
+	if !slowApp.reloadStalledVideo(slowSlot) {
+		t.Fatal("stream that went silent for 10 s after trickling was not reopened")
+	}
+
+	// 4) Hard ceiling: even continuous bytes without any picture for 60 s triggers reload.
+	var capBytes int64 = 256 << 10
+	capAt := t0
+	capPlayer := &streamPlayer{
+		progressFn: func() (int64, time.Time) { return capBytes, capAt },
+	}
+	capPage := stub("推荐", 1)
+	capSlot := capPage.list[0]
+	capSlot.vp = capPlayer
+	capApp := withRoots(&app{pages: []*page{capPage}, posted: make(chan func(), 4)})
+	for i := 0; i <= 120; i++ { // 0..60 s
+		now := t0.Add(time.Duration(i) * 500 * time.Millisecond)
+		if i > 0 {
+			capBytes += 16 << 10
+			capAt = now
+		}
+		capPlayer.watchState(now, false, true, true, 0, 0)
+		if now.Sub(t0) < vodSlowMaxWait && capApp.reloadStalledVideo(capSlot) {
+			t.Fatalf("reopened before vodSlowMaxWait at %v", now.Sub(t0))
+		}
+	}
+	if !capApp.reloadStalledVideo(capSlot) {
+		t.Fatal("stream with no picture for vodSlowMaxWait (60 s) was not reopened")
+	}
+}

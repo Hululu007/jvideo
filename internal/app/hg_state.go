@@ -77,12 +77,14 @@ const (
 )
 
 type hgDetailCacheEntry struct {
-	series     hg.Series
-	episodes   []hg.Episode
-	seasons    []hg.Season
-	recommends []hg.Series
-	epLoaded   bool
-	savedAt    time.Time
+	series      hg.Series
+	episodes    []hg.Episode
+	seasons     []hg.Season
+	recommends  []hg.Series
+	isComic     bool
+	recFallback bool
+	epLoaded    bool
+	savedAt     time.Time
 }
 
 // hgSeriesList stores a paginated, deduplicated list of series for a grid view.
@@ -159,6 +161,9 @@ type hgPage struct {
 	episodes       []hg.Episode
 	seasons        []hg.Season
 	recommends     []hg.Series
+	isComic        bool
+	recFallback    bool
+	recGen         int
 	reviews        *hgCommentFeed
 	epGroup        int
 	loading        bool
@@ -232,6 +237,7 @@ type hgApp struct {
 	newDate   string
 	newDays   []hg.NewReleaseDay
 	newResult *hgSeriesList
+	newFilter hgNewFilterState
 
 	// Track (favorites, watch history & reservations)
 	trackTab    int  // 0 = 我的追剧, 1 = 最近观看, 2 = 我的预约
@@ -413,6 +419,8 @@ func (h *hgApp) saveDetailCache(p *hgPage) {
 	if len(p.recommends) > 0 {
 		e.recommends = slices.Clone(p.recommends)
 	}
+	e.isComic = p.isComic
+	e.recFallback = p.recFallback
 	e.savedAt = time.Now()
 }
 
@@ -654,14 +662,118 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 			}
 			l.loaded = true
 			l.err = hg.ErrorInfo{}
+			prevLen := len(l.items)
 			l.appendUnique(page.Items)
 			nextCursor := page.Cursor
 			l.hasMore = page.HasMore && nextCursor != "" && nextCursor != cursor
 			l.cursor = nextCursor
 			a.hgPrefetchDiscoverCovers(h, channel)
 			a.saveHGDiscoverCache(channel, l.items)
+			a.hgHydrateDiscover(h, channel, l, gen, hgMissingScoreIDs(l.items[prevLen:]))
 		})
 	}()
+}
+
+const (
+	hgDiscoverHydrateBatchSize = 10
+	hgDiscoverHydrateTimeout   = 10 * time.Second
+)
+
+func hgMissingScoreIDs(items []hg.Series) []string {
+	var ids []string
+	for _, s := range items {
+		if s.ID != "" && strings.TrimSpace(s.Score) == "" {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
+}
+
+// hgHydrateDiscover fills missing heat/score (and episode/category metadata) for
+// Discover items in the background via GetSeriesBatch (#400). Hongguo's Discover
+// feed omits hot_score, while multi_video_detail returns it per 10-item batch.
+func (a *app) hgHydrateDiscover(h *hgApp, channel string, l *hgSeriesList, gen int, ids []string) {
+	if h == nil || h.svc == nil || l == nil || len(ids) == 0 {
+		return
+	}
+	svc := h.svc
+	go func() {
+		for chunk := range slices.Chunk(ids, hgDiscoverHydrateBatchSize) {
+			ctx, cancel := context.WithTimeout(context.Background(), hgDiscoverHydrateTimeout)
+			got, err := svc.GetSeriesBatch(ctx, chunk)
+			cancel()
+			if err != nil || len(got) == 0 {
+				continue
+			}
+			byID := make(map[string]hg.Series, len(got))
+			for _, s := range got {
+				if s.ID != "" {
+					byID[s.ID] = s
+				}
+			}
+			if len(byID) == 0 {
+				continue
+			}
+			a.post(func() {
+				if a.hg != h || l.gen != gen {
+					return
+				}
+				changed := false
+				for i := range l.items {
+					detail, ok := byID[l.items[i].ID]
+					if !ok {
+						continue
+					}
+					merged := mergeHGDiscoverMeta(l.items[i], detail)
+					if merged.Score != l.items[i].Score ||
+						merged.EpisodeCount != l.items[i].EpisodeCount ||
+						merged.StatusText != l.items[i].StatusText ||
+						merged.Category != l.items[i].Category ||
+						merged.ReleaseStatus != l.items[i].ReleaseStatus {
+						l.items[i] = merged
+						changed = true
+					}
+				}
+				if changed {
+					a.saveHGDiscoverCache(channel, l.items)
+				}
+			})
+		}
+	}()
+}
+
+// mergeHGDiscoverMeta enriches a Discover summary card with batch detail
+// metadata without replacing existing non-empty display fields.
+func mergeHGDiscoverMeta(base, detail hg.Series) hg.Series {
+	out := base
+	if out.Score == "" && detail.Score != "" {
+		out.Score = detail.Score
+	}
+	if out.EpisodeCount == 0 && detail.EpisodeCount > 0 {
+		out.EpisodeCount = detail.EpisodeCount
+	}
+	if out.ReleaseStatus == hg.ReleaseUnknown && detail.ReleaseStatus != hg.ReleaseUnknown {
+		out.ReleaseStatus = detail.ReleaseStatus
+	}
+	if out.StatusText == "" && detail.StatusText != "" {
+		out.StatusText = detail.StatusText
+	}
+	if !out.IsUpcoming() && detail.Finished {
+		out.Finished = true
+	}
+	if out.Category == "" && detail.Category != "" {
+		out.Category = detail.Category
+	}
+	if len(out.Tags) == 0 && len(detail.Tags) > 0 {
+		out.Tags = detail.Tags
+	}
+	if len(out.Actors) == 0 && len(detail.Actors) > 0 {
+		out.Actors = detail.Actors
+	}
+	if out.ContentType == 0 && detail.ContentType != 0 {
+		out.ContentType = detail.ContentType
+	}
+	return out
 }
 
 func (a *app) hgLoadHotSearch() {
@@ -1084,6 +1196,7 @@ func (a *app) hgLoadNewReleases(reset bool) {
 	}
 	if reset {
 		l.reset()
+		h.newFilter.onReset()
 	} else if l.loading || (!l.hasMore && l.loaded) {
 		return
 	}
@@ -1123,6 +1236,7 @@ func (a *app) hgLoadNewReleases(reset bool) {
 			nextCursor := page.Cursor
 			l.hasMore = page.HasMore && nextCursor != "" && nextCursor != cursor
 			l.cursor = nextCursor
+			a.hgOnNewReleasesUpdated()
 		})
 	}()
 }
@@ -1142,10 +1256,17 @@ func (a *app) hgOpenDetail(seed hg.Series) {
 		title:    title,
 		seriesID: seed.ID,
 		series:   seed,
+		isComic:  hgInferComicContext(h, seed),
 		reviews:  newHGCommentFeed(seed.ID, ""),
 	}
 	if cached := h.detailCache[seed.ID]; cached != nil && time.Since(cached.savedAt) < hgDetailCacheTTL {
 		p.series = mergeHGSeries(p.series, cached.series)
+		if cached.series.ContentType != 0 && p.series.ContentType == 0 {
+			p.series.ContentType = cached.series.ContentType
+		}
+		if cached.isComic || hgIsComicSeries(p.series) {
+			p.isComic = true
+		}
 		if p.series.Title != "" {
 			p.title = p.series.Title
 		}
@@ -1163,8 +1284,9 @@ func (a *app) hgOpenDetail(seed hg.Series) {
 		if len(cached.seasons) > 0 {
 			p.seasons = slices.Clone(cached.seasons)
 		}
-		if len(cached.recommends) > 0 {
+		if len(cached.recommends) > 0 && cached.isComic == p.isComic {
 			p.recommends = slices.Clone(cached.recommends)
+			p.recFallback = cached.recFallback
 		}
 	}
 	h.stack = append(h.stack, p)
@@ -1184,6 +1306,7 @@ func (a *app) hgSwitchSeason(p *hgPage, s hg.Season) {
 	if s.IsUpcoming() && statusText == "待上线" {
 		statusText = ""
 	}
+	prevContentType := p.series.ContentType
 	p.series = hg.Series{
 		ID:            s.SeriesID,
 		Title:         hgFirstNonEmpty(s.Title, p.series.Title),
@@ -1191,6 +1314,7 @@ func (a *app) hgSwitchSeason(p *hgPage, s hg.Season) {
 		EpisodeCount:  s.EpisodeCount,
 		ReleaseStatus: s.ReleaseStatus,
 		StatusText:    statusText,
+		ContentType:   prevContentType,
 	}
 	for i := range p.seasons {
 		p.seasons[i].Current = p.seasons[i].SeriesID == s.SeriesID
@@ -1199,6 +1323,7 @@ func (a *app) hgSwitchSeason(p *hgPage, s hg.Season) {
 	p.episodes = nil
 	p.epLoaded = false
 	p.recommends = nil
+	p.recFallback = false
 	p.reviews = newHGCommentFeed(s.SeriesID, "")
 	p.epGroup = 0
 	a.hgLoadDetail(p)
@@ -1341,6 +1466,13 @@ func (a *app) hgLoadDetail(p *hgPage) {
 			}
 			p.err = hg.ErrorInfo{}
 			p.series = mergeHGSeries(p.series, detail)
+			if detail.ContentType != 0 {
+				p.series.ContentType = detail.ContentType
+			}
+			if !p.isComic && hgIsComicSeries(p.series) {
+				p.isComic = true
+				a.hgLoadDetailRecommends(p, gen, id)
+			}
 			if p.series.Title != "" {
 				p.title = p.series.Title
 			}
@@ -1378,26 +1510,13 @@ func (a *app) hgLoadDetail(p *hgPage) {
 						p.series.ReleaseStatus = p.seasons[i].ReleaseStatus
 					}
 				}
+				hgPruneDetailRecommends(p)
 				h.saveDetailCache(p)
 			}
 		})
 	}()
 
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
-		recs, err := svc.SeriesRecommend(ctx, id)
-		cancel()
-		a.post(func() {
-			if p.gen != gen {
-				return
-			}
-			p.recLoading = false
-			if err == nil {
-				p.recommends = recs
-				h.saveDetailCache(p)
-			}
-		})
-	}()
+	a.hgLoadDetailRecommends(p, gen, id)
 
 	if p.reviews == nil || p.reviews.seriesID != id {
 		p.reviews = newHGCommentFeed(id, "")

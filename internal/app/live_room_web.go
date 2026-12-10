@@ -6,6 +6,7 @@ import (
 	"errors"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,13 +67,180 @@ func (chat *liveRoomView) closeWeb() {
 	}
 }
 
-// Guest HTTP responses omit the message cursor. Keep the official, isolated
-// push connection for viewers who have no signed-in session.
+type guestLiveSigner struct {
+	mu     sync.Mutex
+	wv     *mygo.WebView
+	idle   *time.Timer
+	gen    int
+	closed bool
+}
+
+func (a *app) touchGuestLiveSignerLocked() {
+	if a.guestSigner.idle != nil {
+		a.guestSigner.idle.Stop()
+	}
+	a.guestSigner.gen++
+	gen := a.guestSigner.gen
+	a.guestSigner.idle = time.AfterFunc(45*time.Second, func() {
+		a.post(func() {
+			if a.guestSigner.gen == gen && a.guestSigner.wv != nil {
+				a.guestSigner.wv.Destroy()
+				a.guestSigner.wv = nil
+			}
+		})
+	})
+}
+
+func (a *app) destroyGuestLiveSigner() {
+	if a.guestSigner.idle != nil {
+		a.guestSigner.idle.Stop()
+		a.guestSigner.idle = nil
+	}
+	a.guestSigner.gen++
+	if a.guestSigner.wv != nil {
+		a.guestSigner.wv.Destroy()
+		a.guestSigner.wv = nil
+	}
+}
+
+// signGuestLiveStub reuses a mounted 2x2 idle-expiring WebView at
+// https://live.douyin.com/robots.txt with webmssdk.es5.js to compute
+// frontierSign({"X-MS-STUB": stub})["X-Bogus"] without spawning new WebViews
+// on reconnects or across multiple panes.
+func (a *app) signGuestLiveStub(ctx context.Context, stub string) (string, error) {
+	if strings.TrimSpace(stub) == "" {
+		return "", errors.New("dy: empty live ws stub")
+	}
+	a.guestSigner.mu.Lock()
+	defer a.guestSigner.mu.Unlock()
+
+	var (
+		page *mygo.Page
+		err  error
+	)
+	a.call(func() {
+		if a.win == nil || a.guestSigner.closed || ctx.Err() != nil {
+			return
+		}
+		if a.guestSigner.wv == nil {
+			wv2.PrepareRuntime()
+			a.guestSigner.wv, err = a.win.NewWebView(mygo.WebViewOptions{
+				Page: mygo.PageOptions{
+					Untrusted:       true,
+					Session:         mygo.NewEphemeralSession(),
+					UserAgentSuffix: safariUA,
+				},
+			})
+			if err != nil {
+				return
+			}
+			p := a.guestSigner.wv.Page()
+			p.SetAudioMuted(true)
+			p.LoadHTML(liveFrontierSignPage, "https://live.douyin.com/robots.txt")
+		}
+		a.touchGuestLiveSignerLocked()
+		page = a.guestSigner.wv.Page()
+	})
+	if err != nil {
+		return "", err
+	}
+	if page == nil {
+		return "", errors.New("dy: guest live signer unavailable")
+	}
+
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	js := `const ac = window.byted_acrawler || window.BDMS;
+if (!ac || typeof ac.frontierSign !== "function") return "";
+const res = ac.frontierSign({ "X-MS-STUB": ` + strconv.Quote(stub) + ` });
+return (res && res["X-Bogus"]) ? String(res["X-Bogus"]) : "";`
+
+	for sctx.Err() == nil {
+		if val, eerr := page.EvalContext(sctx, js); eerr == nil {
+			if sig, ok := val.(string); ok && strings.TrimSpace(sig) != "" {
+				return strings.TrimSpace(sig), nil
+			}
+		}
+		select {
+		case <-sctx.Done():
+		case <-time.After(180 * time.Millisecond):
+		}
+	}
+	if err := sctx.Err(); err != nil {
+		return "", err
+	}
+	return "", errors.New("dy: frontierSign timed out")
+}
+
+// Guest HTTP responses omit the message cursor. Connect in pure Go via
+// LiveConnectWS after a one-shot webmssdk frontierSign (destroying the WebView
+// immediately), falling back to the isolated room WebView if webmssdk fails.
 func (a *app) readGuestLiveRoom(ctx context.Context, chat *liveRoomView) {
+	if a.c != nil && chat != nil && chat.room != nil && (chat.room.RoomID != "" || chat.room.WebRID != "") {
+		var (
+			mu      sync.Mutex
+			pending []dy.LiveMessage
+			notify  = make(chan struct{}, 1)
+		)
+		drain := func() []dy.LiveMessage {
+			mu.Lock()
+			defer mu.Unlock()
+			if len(pending) == 0 {
+				return nil
+			}
+			out := pending
+			pending = nil
+			return out
+		}
+		stopWS, err := a.c.LiveConnectWS(ctx, dy.LiveWSConfig{
+			RoomID: chat.room.RoomID,
+			WebRID: chat.room.WebRID,
+			Sign: func(sctx context.Context, _, _, stub string) (string, error) {
+				return a.signGuestLiveStub(sctx, stub)
+			},
+		}, func(msgs []dy.LiveMessage) {
+			if len(msgs) == 0 {
+				return
+			}
+			mu.Lock()
+			if len(pending) < 256 {
+				pending = append(pending, msgs...)
+			}
+			mu.Unlock()
+			select {
+			case notify <- struct{}{}:
+			default:
+			}
+		})
+		if err == nil {
+			defer stopWS()
+			a.readLiveRoom(ctx, chat, func(call context.Context) ([]dy.LiveMessage, time.Duration, error) {
+				if out := drain(); len(out) > 0 {
+					return out, 20 * time.Millisecond, nil
+				}
+				select {
+				case <-notify:
+					return drain(), 20 * time.Millisecond, nil
+				case <-time.After(400 * time.Millisecond):
+					return drain(), 20 * time.Millisecond, nil
+				case <-call.Done():
+					return nil, 20 * time.Millisecond, call.Err()
+				}
+			})
+			return
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	a.readGuestLiveRoomWebView(ctx, chat)
+}
+
+func (a *app) readGuestLiveRoomWebView(ctx context.Context, chat *liveRoomView) {
 	rules, err := livePageRules()
 	var page *mygo.Page
 	a.call(func() {
-		if a.liveChat != chat || ctx.Err() != nil {
+		if a.win == nil || a.liveChat != chat || ctx.Err() != nil {
 			return
 		}
 		if err == nil {

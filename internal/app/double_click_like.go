@@ -48,6 +48,48 @@ type likeHeartBurst struct {
 	until time.Time
 }
 
+// spaceTap tracks Space key taps on a short video so a double tap within
+// pictureDoubleClickDelay likes the video at the center of the frame while
+// keeping the pre-double-tap playback state intact (#391).
+type spaceTap struct {
+	slot    *slot
+	nav     time.Time
+	at      time.Time
+	toggled bool // true when the previous Space tap toggled playback
+	held    bool // true while Space stays held down without a key release
+}
+
+// pressSpacePlayPause handles Space in short-video playback: a single tap
+// toggles play/pause immediately, while a second tap within
+// pictureDoubleClickDelay restores the pre-tap playback state, likes the video
+// (without unliking), and bursts a centered heart animation (#391). Key
+// auto-repeat while held is ignored so holding Space never triggers a false
+// double-tap like.
+func (a *app) pressSpacePlayPause(c *ui.Context) {
+	if c.ShortcutRepeated() || a.spaceTap.held {
+		return
+	}
+	held := c.KeyDown(ui.KeySpace)
+	s := a.shownVideo()
+	if !a.canDoubleClickLike(s) {
+		a.toggle()
+		a.spaceTap = spaceTap{held: held}
+		return
+	}
+	now := c.Now()
+	tap := a.spaceTap
+	if tap.slot == s && tap.nav == a.lastNav && !tap.at.IsZero() && now.Sub(tap.at) <= pictureDoubleClickDelay {
+		if tap.toggled {
+			a.toggle()
+		}
+		a.likeAndSpawnHeart(a.cur(), s, a.pictureBounds.W/2, a.pictureBounds.H/2, now)
+		a.spaceTap = spaceTap{slot: s, nav: a.lastNav, at: now, toggled: false, held: held}
+		return
+	}
+	a.toggle()
+	a.spaceTap = spaceTap{slot: s, nav: a.lastNav, at: now, toggled: true, held: held}
+}
+
 type likeHeart struct {
 	id      int
 	page    *page
@@ -122,8 +164,8 @@ func (a *app) handlePictureClick(p *page, s *slot, downAt time.Time, ev ui.Input
 	}
 }
 
-// triggerDoubleClickLike likes s if not already liked (double-clicking never
-// unlikes, matching Douyin's convention) and spawns a floating heart at (x, y).
+// triggerDoubleClickLike arms the follow-up mouse-click burst window and
+// spawns a floating heart at (x, y).
 func (a *app) triggerDoubleClickLike(p *page, s *slot, x, y float32, now time.Time) {
 	a.likeBurst = likeHeartBurst{
 		page:  p,
@@ -131,6 +173,12 @@ func (a *app) triggerDoubleClickLike(p *page, s *slot, x, y float32, now time.Ti
 		nav:   a.lastNav,
 		until: now.Add(pictureLikeBurstWindow),
 	}
+	a.likeAndSpawnHeart(p, s, x, y, now)
+}
+
+// likeAndSpawnHeart likes s if not already liked (double-tap never unlikes,
+// matching Douyin's convention) and spawns a floating heart at (x, y).
+func (a *app) likeAndSpawnHeart(p *page, s *slot, x, y float32, now time.Time) {
 	if !s.v.Liked {
 		a.like(s)
 	}
@@ -169,7 +217,9 @@ func (a *app) settlePictureClick(c *ui.Context, p *page) {
 	if a.picturePress.page == p {
 		return
 	}
-	if wait := pc.due.Sub(c.Now()); wait > 0 {
+	// c.After has 1 ms timer resolution; treat sub-millisecond remainders
+	// (e.g. 15 frames at 60 Hz = 249.99999 ms vs 250 ms) as due.
+	if wait := pc.due.Sub(c.Now()); wait >= time.Millisecond {
 		c.After(wait)
 		return
 	}

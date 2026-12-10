@@ -88,6 +88,7 @@ const maxRateUnready = 2
 type Live struct {
 	player, item, out objc.ID
 	release           func()
+	route             *proxyRoute
 	subtitleInput     subtitleLocation
 
 	mu       sync.Mutex // Close against a Next on the player's goroutine
@@ -221,8 +222,9 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 		return nil, err
 	}
 	var l *Live
-	if r := localProxy.routeOf(proxyURL); opts.FastRates && vod && r != nil && r.dash != nil && r.dash.mode == dashModeSplitFMP4 {
-		if l, err = openDASH(proxyURL, r.dash, pixels); err != nil {
+	route := localProxy.routeOf(proxyURL)
+	if opts.FastRates && vod && route != nil && route.dash != nil && route.dash.mode == dashModeSplitFMP4 {
+		if l, err = openDASH(proxyURL, route.dash, pixels); err != nil {
 			VideoDiagf("DASH composition: %v; playing it as HLS", err)
 		}
 	}
@@ -234,10 +236,23 @@ func openStreamOptions(ctx context.Context, url string, opts StreamOptions, vod,
 		return nil, err
 	}
 	l.release = release
+	l.route = route
 	// A DASH composition keeps the levelling it had as HLS: no tap.
 	l.setLoudness(opts, urlExt(proxyURL, "") == ".m3u8")
 	probe.attach(l)
 	return l, nil
+}
+
+// BytesProgress returns total upstream bytes received on this stream's
+// loopback proxy route and the timestamp of the last received chunk (#408).
+func (l *Live) BytesProgress() (int64, time.Time) {
+	if l == nil {
+		return 0, time.Time{}
+	}
+	l.mu.Lock()
+	r := l.route
+	l.mu.Unlock()
+	return r.progress()
 }
 
 // openDASH plays the DASH stream the proxy serves at proxyURL from its two

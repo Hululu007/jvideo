@@ -173,13 +173,14 @@ var RankCategories = []Partition{
 
 // Account holds the signed-in Bilibili user profile.
 type Account struct {
-	MID      int64   `json:"mid"`
-	Name     string  `json:"name"`
-	Avatar   string  `json:"avatar"`
-	Level    int     `json:"level"`
-	VIPType  int     `json:"vip_type"`
-	VIPLabel string  `json:"vip_label"`
-	Coins    float64 `json:"coins"`
+	MID       int64   `json:"mid"`
+	Name      string  `json:"name"`
+	Avatar    string  `json:"avatar"`
+	Level     int     `json:"level"`
+	VIPType   int     `json:"vip_type"`
+	VIPStatus int     `json:"vip_status,omitempty"`
+	VIPLabel  string  `json:"vip_label"`
+	Coins     float64 `json:"coins"`
 }
 
 // IsVIP reports whether the account holds an active Bilibili Big VIP tier.
@@ -346,6 +347,8 @@ type Playback struct {
 	Duration        time.Duration
 	MediaHeaders    map[string]string
 	Loudness        media.LoudnessMeta // from playurl's volume (measured_i, measured_tp)
+	VIPProviderName string             // non-empty when stream was fetched via another saved Big VIP account
+	VIPProviderMID  int64              // MID of the borrowed Big VIP account when VIPProviderName != ""
 }
 
 // Danmaku is one bullet comment decoded from /x/v2/dm/web/seg.so.
@@ -556,6 +559,22 @@ type LiveRoom struct {
 	ParentAreaName string
 	Online         int64
 	LiveStatus     int // 0=offline, 1=live, 2=round/replay
+}
+
+// LiveRoomBaseInfo holds batch room status and metadata returned by
+// /xlive/web-room/v1/index/getRoomBaseInfo.
+type LiveRoomBaseInfo struct {
+	RoomID         int64
+	ShortID        int64
+	UID            int64
+	Title          string
+	UName          string
+	Cover          string
+	AreaName       string
+	ParentAreaName string
+	Online         int64
+	LiveStatus     int    // 1=live, 2=round/replay, 0=offline
+	Status         string // "live", "replay", or "offline"
 }
 
 // LiveQuality describes one selectable live stream quality tier.

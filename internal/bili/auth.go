@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -88,18 +89,7 @@ func (c *Client) sessionFile() string {
 }
 
 func (c *Client) loadSavedSession() {
-	path := c.sessionFile()
-	if path == "" {
-		return
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return
-	}
-	var s Session
-	if json.Unmarshal(data, &s) == nil && s.SESSDATA != "" && s.BiliJCT != "" {
-		c.session = s
-	}
+	c.loadSavedAccounts()
 }
 
 func (c *Client) saveSessionLocked() {
@@ -124,10 +114,25 @@ func (c *Client) saveSessionLocked() {
 
 func (c *Client) clearSession() {
 	c.mu.Lock()
+	mid := c.activeMID
+	if mid == "" {
+		mid = sessionMID(c.session)
+	}
 	c.session = Session{}
+	c.activeMID = ""
 	c.wbiKey = ""
 	c.wbiAt = time.Time{}
+	if mid != "" {
+		// Drop only the invalidated session from saved accounts while keeping other saved accounts intact.
+		for i := range c.accounts {
+			if c.accounts[i].MID == mid {
+				c.accounts = append(c.accounts[:i], c.accounts[i+1:]...)
+				break
+			}
+		}
+	}
 	c.saveSessionLocked()
+	c.saveAccountsLocked()
 	c.mu.Unlock()
 }
 
@@ -157,13 +162,19 @@ func (c *Client) SetSession(s Session) {
 	c.session = s
 	c.wbiKey = ""
 	c.wbiAt = time.Time{}
+	if sessionValid(s) && sessionMID(s) != "" {
+		c.upsertAccountLocked(s, true)
+	} else if !sessionValid(s) {
+		c.activeMID = ""
+	}
 	c.saveSessionLocked()
+	c.saveAccountsLocked()
 	c.mu.Unlock()
 }
 
 // QRGenerate requests a new Web login QR code from passport.bilibili.com.
 func (c *Client) QRGenerate(ctx context.Context) (QRCode, error) {
-	cookie := c.cookieHeader(ctx)
+	cookie := c.deviceCookieHeader(ctx)
 	var resp struct {
 		Code    int    `json:"code"`
 		Message string `json:"message"`
@@ -191,7 +202,7 @@ func (c *Client) QRPoll(ctx context.Context, key string) (QRPollResult, error) {
 	if key == "" {
 		return QRPollResult{}, errors.New("bili: empty qrcode_key")
 	}
-	cookie := c.cookieHeader(ctx)
+	cookie := c.deviceCookieHeader(ctx)
 	u := c.passportURL + "/x/passport-login/web/qrcode/poll?qrcode_key=" + url.QueryEscape(key)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -251,7 +262,11 @@ func (c *Client) QRPoll(ctx context.Context, key string) (QRPollResult, error) {
 		c.session = sess
 		c.wbiKey = ""
 		c.wbiAt = time.Time{}
+		if sessionMID(sess) != "" {
+			c.upsertAccountLocked(sess, true)
+		}
 		c.saveSessionLocked()
+		c.saveAccountsLocked()
 		c.mu.Unlock()
 
 		acc, _, _ := c.NavAccount(ctx)
@@ -357,7 +372,9 @@ func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
 	}
 
 	vipType := 0
+	vipStatus := 0
 	if resp.Data.VIPStatus == 1 || resp.Data.VIP.Status == 1 {
+		vipStatus = 1
 		vipType = int(resp.Data.VIPType)
 		if vipType == 0 {
 			vipType = int(resp.Data.VIP.Type)
@@ -371,17 +388,23 @@ func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
 		vipLabel = strings.TrimSpace(resp.Data.VIP.Label.Text)
 	}
 	acc := Account{
-		MID:      int64(resp.Data.MID),
-		Name:     strings.TrimSpace(resp.Data.Uname),
-		Avatar:   NormalizeImageURL(resp.Data.Face),
-		Level:    int(resp.Data.LevelInfo.CurrentLevel),
-		VIPType:  vipType,
-		VIPLabel: vipLabel,
-		Coins:    resp.Data.Money,
+		MID:       int64(resp.Data.MID),
+		Name:      strings.TrimSpace(resp.Data.Uname),
+		Avatar:    NormalizeImageURL(resp.Data.Face),
+		Level:     int(resp.Data.LevelInfo.CurrentLevel),
+		VIPType:   vipType,
+		VIPStatus: vipStatus,
+		VIPLabel:  vipLabel,
+		Coins:     resp.Data.Money,
 	}
 	c.mu.Lock()
 	c.session.Account = acc
+	if c.session.DedeUserID == "" && acc.MID > 0 {
+		c.session.DedeUserID = strconv.FormatInt(acc.MID, 10)
+	}
+	c.upsertAccountLocked(c.session, true)
 	c.saveSessionLocked()
+	c.saveAccountsLocked()
 	c.mu.Unlock()
 	return acc, true, nil
 }
@@ -518,7 +541,9 @@ func (c *Client) CheckAndRefreshCookie(ctx context.Context) (bool, error) {
 	c.session = nextSess
 	c.wbiKey = ""
 	c.wbiAt = time.Time{}
+	c.upsertAccountLocked(nextSess, true)
 	c.saveSessionLocked()
+	c.saveAccountsLocked()
 	c.mu.Unlock()
 
 	// Step 4: Confirm refresh with NEW cookie + NEW csrf and OLD refresh_token.
@@ -560,6 +585,19 @@ func (c *Client) Logout(ctx context.Context) error {
 			}
 		}
 	}
-	c.clearSession()
+	c.mu.Lock()
+	mid := c.activeMID
+	if mid == "" {
+		mid = sessionMID(c.session)
+	}
+	if mid == "" || !c.removeAccountLocked(mid) {
+		c.session = Session{}
+		c.activeMID = ""
+		c.wbiKey = ""
+		c.wbiAt = time.Time{}
+		c.saveSessionLocked()
+		c.saveAccountsLocked()
+	}
+	c.mu.Unlock()
 	return nil
 }

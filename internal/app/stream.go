@@ -43,6 +43,12 @@ type streamPlayer struct {
 	// position last moved on.
 	diagReady bool
 	diagMoved time.Time
+
+	// Upstream byte progress while waiting for a picture (#408).
+	// progressFn overrides live.BytesProgress in unit tests.
+	progressFn func() (int64, time.Time)
+	lastBytes  int64
+	lastByteAt time.Time
 }
 
 // diagStall is the shortest stall MYDOUYIN_VIDEO_DIAG logs: a few frames.
@@ -56,10 +62,12 @@ var errNoPicture = errors.New("media: the stream sent no picture for 20 s")
 // vodStallReload is how long an on-demand video may show no new picture
 // before the feed opens it again: past the slowest start on a working line,
 // 9.9 s in 36 (#121). vodReloadGap keeps a reopened stream to its own
-// noPictureFor.
+// noPictureFor. vodSlowMaxWait caps how long a slow VOD actively receiving
+// upstream bytes may wait for a picture before reload / error kicks in (#408).
 const (
 	vodStallReload = 10 * time.Second
 	vodReloadGap   = 30 * time.Second
+	vodSlowMaxWait = 60 * time.Second
 )
 
 const livePictureTimeout = 5 * time.Second
@@ -170,12 +178,14 @@ func (p *streamPlayer) update() {
 	now := time.Now()
 	if p.paused || now.Sub(p.lastUpdate) > time.Second {
 		p.waitFrom = now
+		p.resetByteProgress()
 	}
 	p.lastUpdate = now
 	f, err := p.live.Frame()
 	if err == io.EOF && p.loop {
 		err = p.live.Rewind()
 		p.waitFrom = now
+		p.resetByteProgress()
 	}
 	if err != nil {
 		p.err = err
@@ -188,17 +198,22 @@ func (p *streamPlayer) update() {
 			p.bitmap.Update(f.Image)
 		}
 		p.waitFrom = now
+		p.resetByteProgress()
 		if errors.Is(p.err, errNoPicture) {
 			p.err = nil
 		}
 	} else if (p.native && (p.layer == nil || p.layer.Ready() || p.layer.Hidden())) ||
 		(!p.room && p.width == 0 && p.height == 0 && p.audioOnlyAdvancing()) { // no pixels to wait for before mounting, while hidden, or for audio-only playback
 		p.waitFrom = now
+		p.resetByteProgress()
 		if errors.Is(p.err, errNoPicture) {
 			p.err = nil
 		}
-	} else if now.Sub(p.waitFrom) > noPictureFor {
-		p.err = errNoPicture
+	} else {
+		p.noteByteProgress(now)
+		if p.noPictureWait(now) > noPictureFor {
+			p.err = errNoPicture
+		}
 	}
 }
 
@@ -282,21 +297,68 @@ func (p *streamPlayer) watchState(now time.Time, ready, buffering, mustAdvance b
 	}
 	if p.paused || now.Sub(p.lastUpdate) > time.Second || playing {
 		p.waitFrom = now
+		p.resetByteProgress()
 		if (p.err == errNoPicture || p.err == errLivePictureStalled) && playing {
 			p.err = nil
 		}
+	} else {
+		p.noteByteProgress(now)
 	}
 	p.lastUpdate = now
-	if p.err == nil && now.Sub(p.waitFrom) >= timeout {
+	if p.err == nil && p.noPictureWait(now) >= timeout {
 		p.err = stall
 	}
 }
 
+func (p *streamPlayer) bytesProgress() (int64, time.Time) {
+	if p.progressFn != nil {
+		return p.progressFn()
+	}
+	if p.live != nil {
+		return p.live.BytesProgress()
+	}
+	return 0, time.Time{}
+}
+
+func (p *streamPlayer) resetByteProgress() {
+	p.lastBytes, _ = p.bytesProgress()
+	p.lastByteAt = time.Time{}
+}
+
+func (p *streamPlayer) noteByteProgress(now time.Time) {
+	if p.room {
+		return
+	}
+	if b, _ := p.bytesProgress(); b > p.lastBytes {
+		p.lastBytes = b
+		p.lastByteAt = now
+	}
+}
+
+// noPictureWait returns how long p has waited without a new picture. For VOD
+// streams actively receiving upstream bytes, only zero-byte idle time counts
+// up to vodSlowMaxWait so 50-150 KB/s links are not killed by the 10 s stall
+// reopen while genuinely dead connections still reopen at 10 s (#408).
+func (p *streamPlayer) noPictureWait(now time.Time) time.Duration {
+	if p.waitFrom.IsZero() || now.Before(p.waitFrom) {
+		return 0
+	}
+	total := now.Sub(p.waitFrom)
+	if p.room || p.lastByteAt.IsZero() || total >= vodSlowMaxWait {
+		return total
+	}
+	if now.Before(p.lastByteAt) {
+		return 0
+	}
+	return now.Sub(p.lastByteAt)
+}
+
 // pictureWait is how long p had played with no new picture when it last
-// moved on: it does not grow while nothing shows it.
+// moved on: it does not grow while nothing shows it, nor while a slow VOD
+// is actively downloading bytes up to vodSlowMaxWait.
 func pictureWait(p videoPlayer) time.Duration {
 	if s, ok := p.(*streamPlayer); ok {
-		return s.lastUpdate.Sub(s.waitFrom)
+		return s.noPictureWait(s.lastUpdate)
 	}
 	return 0
 }

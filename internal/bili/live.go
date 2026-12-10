@@ -1,6 +1,7 @@
 package bili
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,6 +10,8 @@ import (
 	"net/http"
 	"net/url"
 	"runtime"
+	"slices"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -197,75 +200,245 @@ func (c *Client) LiveRoomInfo(ctx context.Context, roomID int64) (LiveRoom, erro
 	}, nil
 }
 
-// LivePlayURL resolves native HLS-TS (preferred for both macOS AVFoundation
-// and Windows Media Foundation) or fallback stream URLs for a Bilibili live room.
-func (c *Client) LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePlayback, error) {
-	if roomID <= 0 {
-		return LivePlayback{}, errors.New("bili: invalid live room id")
+// LiveRoomStatusesBatch queries up to 30 live room IDs per request via
+// /xlive/web-room/v1/index/getRoomBaseInfo?req_biz=web_room_componet&room_ids=...
+// and returns a map keyed by both real room_id and short_id.
+func (c *Client) LiveRoomStatusesBatch(ctx context.Context, roomIDs []int64) (map[int64]LiveRoomBaseInfo, error) {
+	out := make(map[int64]LiveRoomBaseInfo, len(roomIDs))
+	var unique []int64
+	seen := make(map[int64]bool, len(roomIDs))
+	for _, id := range roomIDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
 	}
-	if qn <= 0 {
-		qn = 10000 // 原画; server automatically caps to max allowed for guest/login
+	if len(unique) == 0 {
+		return out, nil
 	}
-	ref := fmt.Sprintf("https://live.bilibili.com/%d", roomID)
-	params := map[string]string{
-		"room_id":  strconv.FormatInt(roomID, 10),
-		"protocol": "0,1",
-		"format":   "0,1,2",
-		"codec":    "0,1",
-		"qn":       itoa(qn),
-		"platform": "web",
-		"ptype":    "8",
+	cookie := c.cookieHeader(ctx)
+
+	const chunkSize = 30
+	for start := 0; start < len(unique); start += chunkSize {
+		end := min(start+chunkSize, len(unique))
+		chunk := unique[start:end]
+
+		var qs strings.Builder
+		qs.WriteString("req_biz=web_room_componet")
+		for _, id := range chunk {
+			qs.WriteString("&room_ids=")
+			qs.WriteString(strconv.FormatInt(id, 10))
+		}
+		endpoint := c.liveBaseURL + "/xlive/web-room/v1/index/getRoomBaseInfo?" + qs.String()
+
+		var env apiEnvelope
+		var chunkErr error
+		for attempt := 0; attempt <= 2; attempt++ {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+			if err != nil {
+				return nil, err
+			}
+			req.Header.Set("User-Agent", DefaultUA)
+			req.Header.Set("Accept", "application/json, text/plain, */*")
+			req.Header.Set("Referer", liveReferer)
+			if cookie != "" {
+				req.Header.Set("Cookie", cookie)
+			}
+			resp, err := c.http.Do(req)
+			if err != nil {
+				chunkErr = err
+				break
+			}
+			body, rerr := io.ReadAll(io.LimitReader(resp.Body, maxJSONBodyBytes))
+			resp.Body.Close()
+			if rerr != nil {
+				chunkErr = rerr
+				break
+			}
+			if resp.StatusCode == http.StatusPreconditionFailed && attempt < 2 {
+				if serr := c.sleepBackoff(ctx, attempt+1); serr != nil {
+					return nil, serr
+				}
+				continue
+			}
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				chunkErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+				break
+			}
+			if uerr := json.Unmarshal(body, &env); uerr != nil {
+				chunkErr = uerr
+				break
+			}
+			if env.Code == riskCodeRateLimit && attempt < 2 {
+				if serr := c.sleepBackoff(ctx, attempt+1); serr != nil {
+					return nil, serr
+				}
+				continue
+			}
+			if env.Code != 0 {
+				chunkErr = &apiError{Code: env.Code, Message: env.errText()}
+			} else {
+				chunkErr = nil
+			}
+			break
+		}
+		if chunkErr != nil {
+			return nil, chunkErr
+		}
+
+		var payload struct {
+			ByRoomIDs map[string]struct {
+				RoomID         flexInt64 `json:"room_id"`
+				ShortID        flexInt64 `json:"short_id"`
+				UID            flexInt64 `json:"uid"`
+				LiveStatus     flexInt64 `json:"live_status"`
+				Title          string    `json:"title"`
+				UName          string    `json:"uname"`
+				Cover          string    `json:"cover"`
+				Keyframe       string    `json:"keyframe"`
+				AreaName       string    `json:"area_name"`
+				ParentAreaName string    `json:"parent_area_name"`
+				Online         flexInt64 `json:"online"`
+			} `json:"by_room_ids"`
+		}
+		if err := json.Unmarshal(env.Data, &payload); err != nil {
+			return nil, err
+		}
+		for key, r := range payload.ByRoomIDs {
+			liveStatus := int(r.LiveStatus)
+			status := "offline"
+			switch liveStatus {
+			case 1:
+				status = "live"
+			case 2:
+				status = "replay"
+			default:
+				liveStatus = 0
+			}
+			cover := r.Cover
+			if cover == "" {
+				cover = r.Keyframe
+			}
+			info := LiveRoomBaseInfo{
+				RoomID:         int64(r.RoomID),
+				ShortID:        int64(r.ShortID),
+				UID:            int64(r.UID),
+				Title:          cleanHTMLText(r.Title),
+				UName:          strings.TrimSpace(r.UName),
+				Cover:          NormalizeImageURL(cover),
+				AreaName:       strings.TrimSpace(r.AreaName),
+				ParentAreaName: strings.TrimSpace(r.ParentAreaName),
+				Online:         int64(r.Online),
+				LiveStatus:     liveStatus,
+				Status:         status,
+			}
+			if info.RoomID > 0 {
+				out[info.RoomID] = info
+			}
+			if info.ShortID > 0 {
+				out[info.ShortID] = info
+			}
+			if keyID, perr := strconv.ParseInt(strings.TrimSpace(key), 10, 64); perr == nil && keyID > 0 {
+				if info.RoomID == 0 {
+					info.RoomID = keyID
+				}
+				out[keyID] = info
+			}
+		}
 	}
-	data, _, err := c.getAPIAt(ctx, c.liveBaseURL, "/xlive/web-room/v2/index/getRoomPlayInfo", params, false, ref)
-	if err != nil {
-		return LivePlayback{}, err
+	return out, nil
+}
+
+func (c *Client) hasSessdata() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.session.SESSDATA != ""
+}
+
+// scoreBiliLiveHost ranks Bilibili live CDN hosts (lower is better):
+// commercial gotcha CDNs first, standard cn-* second, other standard hosts third,
+// gotcha101 / ov-gotcha fourth, and P2P mcdn / pcdn last.
+func scoreBiliLiveHost(host string) int {
+	h := strings.ToLower(host)
+	if strings.Contains(h, "mcdn") || strings.Contains(h, "pcdn") {
+		return 4
 	}
-	var payload struct {
-		RoomID      int64 `json:"room_id"`
-		LiveStatus  int   `json:"live_status"`
-		PlayURLInfo *struct {
-			PlayURL struct {
-				GQnDesc []struct {
-					QN   int    `json:"qn"`
-					Desc string `json:"desc"`
-				} `json:"g_qn_desc"`
-				Stream []struct {
-					ProtocolName string `json:"protocol_name"`
-					Format       []struct {
-						FormatName string `json:"format_name"`
-						Codec      []struct {
-							CodecName string `json:"codec_name"`
-							CurrentQN int    `json:"current_qn"`
-							AcceptQN  []int  `json:"accept_qn"`
-							BaseURL   string `json:"base_url"`
-							URLInfo   []struct {
-								Host  string `json:"host"`
-								Extra string `json:"extra"`
-							} `json:"url_info"`
-						} `json:"codec"`
-					} `json:"format"`
-				} `json:"stream"`
-			} `json:"playurl"`
-		} `json:"playurl_info"`
+	if strings.Contains(h, "gotcha101") || strings.Contains(h, "ov-gotcha") {
+		return 3
 	}
-	if err := json.Unmarshal(data, &payload); err != nil {
-		return LivePlayback{}, err
+	if strings.Contains(h, "gotcha") {
+		return 0
 	}
+	if strings.Contains(h, "cn-") {
+		return 1
+	}
+	return 2
+}
+
+type biliPlayInfoPayload struct {
+	RoomID      int64 `json:"room_id"`
+	LiveStatus  int   `json:"live_status"`
+	PlayURLInfo *struct {
+		PlayURL struct {
+			GQnDesc []struct {
+				QN   int    `json:"qn"`
+				Desc string `json:"desc"`
+				EOTF int    `json:"eotf"`
+			} `json:"g_qn_desc"`
+			Stream []struct {
+				ProtocolName string `json:"protocol_name"`
+				Format       []struct {
+					FormatName string `json:"format_name"`
+					Codec      []struct {
+						CodecName string `json:"codec_name"`
+						CurrentQN int    `json:"current_qn"`
+						AcceptQN  []int  `json:"accept_qn"`
+						BaseURL   string `json:"base_url"`
+						URLInfo   []struct {
+							Host  string `json:"host"`
+							Extra string `json:"extra"`
+						} `json:"url_info"`
+					} `json:"codec"`
+				} `json:"format"`
+			} `json:"stream"`
+		} `json:"playurl"`
+	} `json:"playurl_info"`
+}
+
+type parsedBiliLivePlay struct {
+	roomID       int64
+	liveStatus   int
+	qnLabels     map[int]string
+	curQN        int
+	acceptQN     []int
+	allAcceptQNs []int
+	urls         []string
+}
+
+func parseBiliLivePlay(roomID int64, goos string, payload biliPlayInfoPayload) (parsedBiliLivePlay, error) {
 	rid := payload.RoomID
 	if rid == 0 {
 		rid = roomID
 	}
+	res := parsedBiliLivePlay{
+		roomID:     rid,
+		liveStatus: payload.LiveStatus,
+		qnLabels:   map[int]string{},
+	}
 	if payload.LiveStatus != 1 {
-		return LivePlayback{RoomID: rid, LiveStatus: payload.LiveStatus}, errors.New("主播暂未开播")
+		return res, errors.New("主播暂未开播")
 	}
 	if payload.PlayURLInfo == nil {
-		return LivePlayback{RoomID: rid, LiveStatus: payload.LiveStatus}, errors.New("未获取到直播流地址")
+		return res, errors.New("未获取到直播流地址")
 	}
-
-	qnLabels := map[int]string{}
 	for _, d := range payload.PlayURLInfo.PlayURL.GQnDesc {
-		if strings.TrimSpace(d.Desc) != "" {
-			qnLabels[d.QN] = strings.TrimSpace(d.Desc)
+		desc := strings.TrimSpace(d.Desc)
+		if desc == "" {
+			continue
+		}
+		if _, exists := res.qnLabels[d.QN]; !exists || d.EOTF == 0 {
+			res.qnLabels[d.QN] = desc
 		}
 	}
 
@@ -276,14 +449,24 @@ func (c *Client) LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePla
 		urls     []string
 	}
 	var best *candidate
+	acceptSet := map[int]bool{}
 	for _, st := range payload.PlayURLInfo.PlayURL.Stream {
 		for _, fm := range st.Format {
 			for _, cd := range fm.Codec {
+				for _, aq := range cd.AcceptQN {
+					if aq > 0 {
+						acceptSet[aq] = true
+					}
+				}
 				if cd.BaseURL == "" || len(cd.URLInfo) == 0 {
 					continue
 				}
+				uis := slices.Clone(cd.URLInfo)
+				sort.SliceStable(uis, func(i, j int) bool {
+					return scoreBiliLiveHost(uis[i].Host) < scoreBiliLiveHost(uis[j].Host)
+				})
 				var urls []string
-				for _, ui := range cd.URLInfo {
+				for _, ui := range uis {
 					if ui.Host != "" {
 						urls = append(urls, ui.Host+cd.BaseURL+ui.Extra)
 					}
@@ -291,8 +474,8 @@ func (c *Client) LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePla
 				if len(urls) == 0 {
 					continue
 				}
-				score := scoreLiveStream(runtime.GOOS, st.ProtocolName, fm.FormatName, cd.CodecName)
-				if best == nil || score > best.score {
+				score := scoreLiveStream(goos, st.ProtocolName, fm.FormatName, cd.CodecName)
+				if best == nil || score > best.score || (score == best.score && cd.CurrentQN > best.curQN) {
 					best = &candidate{
 						score:    score,
 						curQN:    cd.CurrentQN,
@@ -304,14 +487,114 @@ func (c *Client) LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePla
 		}
 	}
 	if best == nil || len(best.urls) == 0 {
-		return LivePlayback{RoomID: rid, LiveStatus: payload.LiveStatus}, errors.New("未获取到兼容的 HLS 直播流")
+		return res, errors.New("未获取到兼容的 HLS 直播流")
+	}
+	allAccept := make([]int, 0, len(acceptSet))
+	for aq := range acceptSet {
+		allAccept = append(allAccept, aq)
+	}
+	slices.SortFunc(allAccept, func(a, b int) int { return cmp.Compare(b, a) })
+
+	res.curQN = best.curQN
+	res.acceptQN = best.acceptQN
+	if len(res.acceptQN) == 0 {
+		res.acceptQN = allAccept
+	}
+	res.allAcceptQNs = allAccept
+	res.urls = best.urls
+	return res, nil
+}
+
+// LivePlayURL resolves native HLS-TS (preferred for both macOS AVFoundation
+// and Windows Media Foundation) or fallback stream URLs for a Bilibili live room.
+func (c *Client) LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePlayback, error) {
+	if roomID <= 0 {
+		return LivePlayback{}, errors.New("bili: invalid live room id")
+	}
+	c.ensureBuvid(ctx)
+	autoHighest := qn <= 0
+	targetQN := qn
+	if autoHighest {
+		targetQN = 30000
+	}
+	ref := fmt.Sprintf("https://live.bilibili.com/%d", roomID)
+	_, wbiErr := c.ensureWBI(ctx, false)
+	signWBI := wbiErr == nil
+
+	fetchPlayInfo := func(reqQN int) (biliPlayInfoPayload, error) {
+		params := map[string]string{
+			"room_id":    strconv.FormatInt(roomID, 10),
+			"no_playurl": "0",
+			"mask":       "1",
+			"protocol":   "0,1",
+			"format":     "0,1,2",
+			"codec":      "0,1",
+			"qn":         itoa(reqQN),
+			"platform":   "web",
+			"dolby":      "5",
+			"panorama":   "1",
+			"ptype":      "8",
+		}
+		data, _, err := c.getAPIAt(ctx, c.liveBaseURL, "/xlive/web-room/v2/index/getRoomPlayInfo", params, signWBI, ref)
+		if err != nil {
+			return biliPlayInfoPayload{}, err
+		}
+		var payload biliPlayInfoPayload
+		if err := json.Unmarshal(data, &payload); err != nil {
+			return biliPlayInfoPayload{}, err
+		}
+		return payload, nil
+	}
+
+	payload, err := fetchPlayInfo(targetQN)
+	if err != nil {
+		return LivePlayback{}, err
+	}
+	parsed, err := parseBiliLivePlay(roomID, runtime.GOOS, payload)
+	if err != nil {
+		return LivePlayback{RoomID: parsed.roomID, LiveStatus: parsed.liveStatus}, err
+	}
+
+	// Silent-downgrade retry guard: requesting qn=30000 on a room whose accept_qn
+	// only reaches 10000/20000 (or <=400 when logged out) can silently drop to 150/250.
+	if autoHighest && len(parsed.allAcceptQNs) > 0 {
+		hasSess := c.hasSessdata()
+		var candidates []int
+		for _, aq := range parsed.allAcceptQNs {
+			if aq > parsed.curQN && aq != targetQN && (hasSess || aq <= 400) {
+				candidates = append(candidates, aq)
+				if len(candidates) == 2 {
+					break
+				}
+			}
+		}
+		for _, candQN := range candidates {
+			upPayload, uerr := fetchPlayInfo(candQN)
+			if uerr != nil {
+				continue
+			}
+			upgraded, uerr := parseBiliLivePlay(roomID, runtime.GOOS, upPayload)
+			if uerr != nil {
+				continue
+			}
+			if upgraded.curQN > parsed.curQN {
+				parsed = upgraded
+				if parsed.curQN >= candQN {
+					break
+				}
+			}
+		}
 	}
 
 	labelFor := func(q int) string {
-		if l := qnLabels[q]; l != "" {
+		if l := parsed.qnLabels[q]; l != "" {
 			return l
 		}
 		switch q {
+		case 30000:
+			return "杜比"
+		case 20000:
+			return "4K"
 		case 10000:
 			return "原画"
 		case 400:
@@ -327,16 +610,16 @@ func (c *Client) LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePla
 		}
 	}
 	var opts []LiveQuality
-	for _, aq := range best.acceptQN {
+	for _, aq := range parsed.acceptQN {
 		opts = append(opts, LiveQuality{QN: aq, Label: labelFor(aq)})
 	}
 	return LivePlayback{
-		RoomID:          rid,
-		LiveStatus:      payload.LiveStatus,
-		Quality:         best.curQN,
-		QualityLabel:    labelFor(best.curQN),
+		RoomID:          parsed.roomID,
+		LiveStatus:      parsed.liveStatus,
+		Quality:         parsed.curQN,
+		QualityLabel:    labelFor(parsed.curQN),
 		AcceptQualities: opts,
-		URLs:            best.urls,
+		URLs:            parsed.urls,
 		MediaHeaders: map[string]string{
 			"User-Agent": DefaultUA,
 			"Referer":    ref,
@@ -383,6 +666,7 @@ func (c *Client) LiveDanmuInfo(ctx context.Context, roomID int64) (LiveDanmuInfo
 	if roomID <= 0 {
 		return LiveDanmuInfo{}, errors.New("bili: invalid live room id")
 	}
+	c.ensureBuvid(ctx)
 	ref := fmt.Sprintf("https://live.bilibili.com/%d", roomID)
 	params := map[string]string{
 		"id":           strconv.FormatInt(roomID, 10),
@@ -432,6 +716,15 @@ func (c *Client) SendLiveDanmaku(ctx context.Context, roomID int64, msg string) 
 	csrf := c.csrfToken()
 	cookie := c.cookieHeader(ctx)
 	ref := fmt.Sprintf("https://live.bilibili.com/%d", roomID)
+
+	sendURL := c.liveBaseURL + "/msg/send"
+	baseParams := map[string]string{"web_location": "444.8"}
+	if mixin, werr := c.ensureWBI(ctx, false); werr == nil && mixin != "" {
+		sendURL += "?" + wbiEncodeQuery(SignWBI(baseParams, mixin, c.now()))
+	} else {
+		sendURL += "?" + wbiEncodeQuery(baseParams)
+	}
+
 	form := url.Values{
 		"bubble":     {"0"},
 		"msg":        {msg},
@@ -443,7 +736,7 @@ func (c *Client) SendLiveDanmaku(ctx context.Context, roomID int64, msg string) 
 		"csrf":       {csrf},
 		"csrf_token": {csrf},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.liveBaseURL+"/msg/send", strings.NewReader(form.Encode()))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sendURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
@@ -472,6 +765,12 @@ func (c *Client) SendLiveDanmaku(ctx context.Context, roomID int64, msg string) 
 	}
 	if env.Code != 0 {
 		return &apiError{Code: env.Code, Message: env.errText()}
+	}
+	for _, m := range []string{strings.TrimSpace(env.Msg), strings.TrimSpace(env.Message)} {
+		switch m {
+		case "f", "k", "fire":
+			return errors.New("bili: 弹幕包含直播间屏蔽词，未能上屏")
+		}
 	}
 	return nil
 }
