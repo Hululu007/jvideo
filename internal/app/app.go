@@ -1454,6 +1454,18 @@ func (a *app) openShare(v dy.Video) {
 	}()
 }
 
+func shareKey(v dy.Video, u dy.Sharee) string {
+	id := v.ID
+	if id == "" && v.Live != nil {
+		if v.Live.RoomID != "" {
+			id = "live:" + v.Live.RoomID
+		} else if v.Live.WebRID != "" {
+			id = "live:" + v.Live.WebRID
+		}
+	}
+	return id + "|" + u.ID
+}
+
 // shareTo sends v to u in a direct message, the panel's button showing how
 // it goes; one that fails can be tried again, and says why.
 func (a *app) shareTo(v dy.Video, u dy.Sharee) {
@@ -1463,7 +1475,7 @@ func (a *app) shareTo(v dy.Video, u dy.Sharee) {
 	if a.shared == nil {
 		a.shared = map[string]string{}
 	}
-	key := v.ID + "|" + u.ID
+	key := shareKey(v, u)
 	a.shared[key] = "sending"
 	go func() {
 		err := a.sendShare(v, u)

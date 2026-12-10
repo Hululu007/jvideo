@@ -226,8 +226,15 @@ func (v Video) HasLivePhoto() bool {
 	return v.IsAlbum() && slices.ContainsFunc(v.Album.Photos, Photo.IsLive)
 }
 
-// PageURL is v's page on www.douyin.com: /note/ for a 图文 post, /video/ else.
+// PageURL is v's page on Douyin: live.douyin.com for a live room,
+// www.douyin.com/note/ for a 图文 post, /video/ else.
 func (v Video) PageURL() string {
+	if v.Live != nil {
+		if v.Live.WebRID == "" {
+			return ""
+		}
+		return "https://live.douyin.com/" + v.Live.WebRID
+	}
 	if v.IsAlbum() {
 		return "https://www.douyin.com/note/" + v.ID
 	}
