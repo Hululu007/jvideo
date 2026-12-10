@@ -28,14 +28,38 @@ func callMFTEnumExForArch(
 	count *uint32,
 ) uintptr {
 	const eNotImpl uintptr = 0x80004001
-	var hr uintptr
+	if goarch != "amd64" && goarch != "arm64" {
+		return eNotImpl
+	}
+
+	// Indirect calls via a function value do not trigger the compiler's
+	// //go:uintptrescapes handling on (*syscall.LazyProc).Call, so stack growth
+	// inside LazyProc.Call/Find could relocate stack-allocated buffers while
+	// their raw uintptr addresses sit in the call slice. Pin every Go pointer
+	// (forcing heap escape + stable address) for the duration of the call.
+	var pinner runtime.Pinner
+	defer pinner.Unpin()
+	if input != nil {
+		pinner.Pin(input)
+	}
+	if output != nil {
+		pinner.Pin(output)
+	}
+	if activates != nil {
+		pinner.Pin(activates)
+	}
+	if count != nil {
+		pinner.Pin(count)
+	}
+
 	switch goarch {
 	case "amd64":
 		var storage [31]byte
+		pinner.Pin(&storage)
 		base := unsafe.Pointer(&storage[0])
 		aligned := unsafe.Add(base, -uintptr(base)&15)
 		*(*mfGUID)(aligned) = category
-		hr, _, _ = call(
+		hr, _, _ := call(
 			uintptr(aligned),
 			flags,
 			uintptr(input),
@@ -43,11 +67,11 @@ func callMFTEnumExForArch(
 			uintptr(unsafe.Pointer(activates)),
 			uintptr(unsafe.Pointer(count)),
 		)
-		runtime.KeepAlive(&storage)
+		return hr
 	case "arm64":
 		lo := uint64(category.Data1) | uint64(category.Data2)<<32 | uint64(category.Data3)<<48
 		hi := binary.LittleEndian.Uint64(category.Data4[:])
-		hr, _, _ = call(
+		hr, _, _ := call(
 			uintptr(lo),
 			uintptr(hi),
 			flags,
@@ -56,12 +80,8 @@ func callMFTEnumExForArch(
 			uintptr(unsafe.Pointer(activates)),
 			uintptr(unsafe.Pointer(count)),
 		)
+		return hr
 	default:
 		return eNotImpl
 	}
-	runtime.KeepAlive(input)
-	runtime.KeepAlive(output)
-	runtime.KeepAlive(activates)
-	runtime.KeepAlive(count)
-	return hr
 }

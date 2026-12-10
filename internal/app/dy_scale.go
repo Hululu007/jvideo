@@ -2,7 +2,7 @@ package app
 
 import "github.com/egoist/mygo/ui"
 
-// dyScaleMode controls how a Douyin/TikTok live stream or video fills its stage (#455).
+// dyScaleMode controls how a Douyin live stream or video fills its stage (#455).
 type dyScaleMode uint8
 
 const (
@@ -51,7 +51,7 @@ func (a *app) renderStageVideo(c *ui.Context, vp videoPlayer, viewport ui.Elemen
 func renderScaledVideo(c *ui.Context, surface *nativeSurface, vp videoPlayer, mode dyScaleMode, viewport ui.Element, radius float32) {
 	opt := mode.option()
 	if opt.zoom <= 1 {
-		surface.videoFit(c, vp, opt.fit, ui.Element{}, radius).Fill().Fit(opt.fit)
+		surface.videoFit(c, vp, opt.fit, viewport, radius).Fill().Fit(opt.fit)
 		return
 	}
 	stage := ui.Box(c.Key("dy-scale-stage")).Fill().Clip().PassThrough()
@@ -67,7 +67,11 @@ func renderScaledVideo(c *ui.Context, surface *nativeSurface, vp videoPlayer, mo
 		}
 	})
 	stage.Children(func() {
-		el := surface.videoFit(c, vp, opt.fit, stage, radius).Fit(opt.fit)
+		clipViewport := stage
+		if viewport.Valid() {
+			clipViewport = viewport
+		}
+		el := surface.videoFit(c, vp, opt.fit, clipViewport, radius).Fit(opt.fit)
 		if last.W > 0 && last.H > 0 {
 			zw, zh := last.W*opt.zoom, last.H*opt.zoom
 			el.Absolute().Left((last.W - zw) / 2).Top((last.H - zh) / 2).Size(zw, zh)
@@ -91,7 +95,7 @@ func dyScaleCompact(w float32, live bool) bool {
 }
 
 // scaleMenu renders the 画面 scale/aspect/zoom selector chip and popover in the
-// Douyin/TikTok player bar for both live streams and VOD videos (#455).
+// Douyin player bar for both live streams and VOD videos (#455).
 func (a *app) scaleMenu(c *ui.Context, w float32, live bool) {
 	opt := a.dyScale.option()
 	active := !a.dyScale.isDefault()

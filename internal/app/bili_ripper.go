@@ -61,7 +61,7 @@ func saveBiliAccelPrefs(dir string, p biliAccelPrefs) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, biliAccelFile), b, 0o644)
+	return writeFileAtomic(dir, filepath.Join(dir, biliAccelFile), b)
 }
 
 func (a *app) biliAccelDir() string {

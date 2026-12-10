@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
@@ -332,6 +333,73 @@ func TestDyScaleMenuMutualExclusionAndEscape(t *testing.T) {
 		}
 		tt.Key(0, ui.KeyEscape)
 		tt.Frame()
+	}
+
+	// Pressing O shortcut while scale menu is open opens chapters and closes scale.
+	if err := tt.Click("画面：适应"); err != nil {
+		t.Fatalf("open scale before O shortcut: %v", err)
+	}
+	tt.Frame()
+	if !a.scaleOpen {
+		t.Fatal("scale menu not open before O shortcut")
+	}
+	tt.Key(0, ui.KeyO)
+	tt.Frame()
+	if a.scaleOpen || !a.chaptersOpen {
+		t.Fatalf("after pressing O: scaleOpen=%v chaptersOpen=%v, want false/true", a.scaleOpen, a.chaptersOpen)
+	}
+}
+
+func TestRenderScaledVideoPreservesOuterViewportDuringSlideIn(t *testing.T) {
+	t.Parallel()
+
+	vp := &streamPlayer{native: true, closed: true, layer: &media.Layer{}}
+	for _, tc := range []struct {
+		name string
+		mode dyScaleMode
+	}{
+		{"fit", dyScaleFit},
+		{"cover", dyScaleCover},
+		{"zoom150", dyScale150},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			surface := nativeSurface{window: &mygo.Window{}, root: ui.Rect{W: 320, H: 260}}
+			var want, gotViewport, gotClip ui.Rect
+			var validViewport bool
+			tt := ui.NewTester(func(c *ui.Context) {
+				ui.Box(c).Fill().Children(func() {
+					outer := ui.Box(c.Key("picture")).Absolute().Left(40).Top(20).Size(240, 160).Clip()
+					outer.Children(func() {
+						// Simulate Jvideo's slideIn incoming wrapper translated vertically by +60px.
+						ui.Box(c.Key("incoming")).Absolute().Left(0).Top(60).Size(240, 160).Children(func() {
+							renderScaledVideo(c, &surface, vp, tc.mode, outer, 12)
+							// Prevent Draw from invoking OS window layer APIs in headless tests.
+							surface.player = nil
+						})
+					})
+					ui.Box(c.Key("probe")).Draw(func(_ *ui.Painter, _ ui.Rect) {
+						want = outer.Bounds()
+						validViewport = surface.viewport.Valid()
+						if validViewport {
+							gotViewport = surface.viewport.Bounds()
+						}
+						_, gotClip = surface.bounds()
+					})
+				})
+			}, 320, 260)
+			tt.Frame()
+			tt.Frame()
+
+			if !validViewport || gotViewport != want {
+				t.Fatalf("mode %s: surface.viewport.Bounds() = %+v (valid=%v), want outer picture %+v",
+					tc.name, gotViewport, validViewport, want)
+			}
+			if gotClip.W <= 0 || gotClip.H <= 0 ||
+				gotClip.X < want.X || gotClip.Y < want.Y ||
+				gotClip.X+gotClip.W > want.X+want.W || gotClip.Y+gotClip.H > want.Y+want.H {
+				t.Fatalf("mode %s: native clip %+v bled outside outer picture %+v", tc.name, gotClip, want)
+			}
+		})
 	}
 }
 

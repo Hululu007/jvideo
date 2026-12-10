@@ -169,6 +169,7 @@ func (m *biliMineState) resetAll() {
 	m.activeFolderID = 0
 	m.favLists = map[int64]*biliVideoList{}
 	m.resetFavBatch()
+	m.favBatch.busy = false
 	m.watchLater = nil
 	m.watchLaterLoaded = false
 	m.watchLaterLoading = false

@@ -1350,6 +1350,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 			}
 			if err != nil {
 				pl.close()
+				bp.accel.stop()
 				bp.errMsg = err.Error()
 				return
 			}

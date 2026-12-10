@@ -200,6 +200,7 @@ func (a *app) biliFavBatchDelete(m *biliMineState, folderID int64, fl *biliVideo
 	}
 	m.favBatch.busy = true
 	svc := b.svc
+	acctGen := b.acctGen
 	aidSet := make(map[int64]bool, len(aids))
 	for _, id := range aids {
 		aidSet[id] = true
@@ -210,7 +211,7 @@ func (a *app) biliFavBatchDelete(m *biliMineState, folderID int64, fl *biliVideo
 		err := svc.BatchDeleteFavResources(ctx, folderID, aids)
 		cancel()
 		a.post(func() {
-			if a.bili != b || b.mine != m {
+			if a.bili != b || b.mine != m || b.acctGen != acctGen {
 				return
 			}
 			m.favBatch.busy = false
@@ -236,6 +237,7 @@ func (a *app) biliFavBatchMove(m *biliMineState, srcFolderID, dstFolderID int64,
 	}
 	m.favBatch.busy = true
 	svc := b.svc
+	acctGen := b.acctGen
 	aidSet := make(map[int64]bool, len(aids))
 	for _, id := range aids {
 		aidSet[id] = true
@@ -246,7 +248,7 @@ func (a *app) biliFavBatchMove(m *biliMineState, srcFolderID, dstFolderID int64,
 		err := svc.MoveFavResources(ctx, srcFolderID, dstFolderID, aids)
 		cancel()
 		a.post(func() {
-			if a.bili != b || b.mine != m {
+			if a.bili != b || b.mine != m || b.acctGen != acctGen {
 				return
 			}
 			m.favBatch.busy = false
@@ -274,13 +276,14 @@ func (a *app) biliFavCleanInvalid(m *biliMineState, folderID int64, fl *biliVide
 	}
 	m.favBatch.busy = true
 	svc := b.svc
+	acctGen := b.acctGen
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		err := svc.CleanInvalidFavResources(ctx, folderID)
 		cancel()
 		a.post(func() {
-			if a.bili != b || b.mine != m {
+			if a.bili != b || b.mine != m || b.acctGen != acctGen {
 				return
 			}
 			m.favBatch.busy = false

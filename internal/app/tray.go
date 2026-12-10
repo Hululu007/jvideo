@@ -360,6 +360,7 @@ func (a *app) pauseOnScreenLock() {
 	a.screenLocked = true
 	a.screenLocks++
 	a.blurResume = nil
+	a.stealth.resume, a.stealth.sideResume = nil, nil
 	if a.blurPip {
 		a.blurPip = false
 		a.setPip(false)

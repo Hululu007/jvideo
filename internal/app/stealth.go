@@ -132,7 +132,7 @@ func (a *app) stealthApply(w stealthWindow, p mygo.Point, hold bool, now time.Ti
 	case wasHid == nil && nowHid != nil:
 		a.stealthPausePlayback(nowHid)
 	case wasHid != nil && nowHid == nil:
-		keepPaused := a.inTray || a.quitting || (w != nil && w.IsMinimized())
+		keepPaused := a.inTray || a.quitting || a.screenLocked || (w != nil && w.IsMinimized())
 		a.stealthRestorePlayback(keepPaused)
 	}
 	a.syncFollowAway()

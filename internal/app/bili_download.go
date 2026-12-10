@@ -904,7 +904,7 @@ func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wa
 		cands = append(cands, pb.DASH)
 		cands = append(cands, pb.FallbackDASH...)
 		var lastErr error
-		for i, cand := range cands {
+		for _, cand := range cands {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -926,7 +926,7 @@ func biliExecuteDownload(ctx context.Context, svc bili.Service, jobID string, wa
 				}
 			}
 			derr := media.DownloadDASH(ctx, client, pb.MediaHeaders, *dashSrc, dst, report)
-			if derr != nil && i > 0 && ctx.Err() == nil && strings.Contains(derr.Error(), "不一致") {
+			if derr != nil && ctx.Err() == nil && (strings.Contains(derr.Error(), "不一致") || strings.Contains(derr.Error(), "损坏")) {
 				_ = os.Remove(dst + ".part")
 				derr = media.DownloadDASH(ctx, client, pb.MediaHeaders, *dashSrc, dst, report)
 			}

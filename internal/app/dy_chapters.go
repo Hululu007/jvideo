@@ -34,7 +34,7 @@ func (a *app) toggleChaptersMenu() {
 	a.chaptersOpen = !a.chaptersOpen
 	if a.chaptersOpen {
 		a.chaptersReveal = true
-		a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen, a.subtitleOpen = false, false, false, false, false
+		a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen, a.subtitleOpen, a.scaleOpen = false, false, false, false, false, false
 	}
 }
 

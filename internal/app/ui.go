@@ -2039,11 +2039,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 				a.scaleOpen = false
 			}
 			if hasChapters && show[barChapters] {
-				chWas := a.chaptersOpen
 				a.chaptersMenu(c, s, shown, w)
-				if !chWas && a.chaptersOpen {
-					a.scaleOpen = false
-				}
 			}
 			if !live && show[barSpeed] {
 				a.speedMenu(c)

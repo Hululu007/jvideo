@@ -392,6 +392,10 @@ func (a *DASHAccel) race(ctx context.Context, src *ripSource, i int, from int64,
 				continue
 			}
 			hfrom = int(pgot.Load())
+			if hfrom >= len(dst) {
+				accelNodes.release(src.hosts[j])
+				continue
+			}
 			hbuf = make([]byte, len(dst)-hfrom)
 			var hctx context.Context
 			hctx, hcancel = context.WithCancel(ctx)
@@ -538,10 +542,6 @@ func (t *nodeTable) pick(hosts []string, avoid int, hedge bool) int {
 	now := time.Now()
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	prior := t.medianLocked(hosts)
-	if prior <= 0 {
-		prior = accelPrior
-	}
 	best, bestScore := -1, -1.0
 	cool, coolAt := 0, time.Time{}
 	for i, h := range hosts {

@@ -2579,6 +2579,10 @@ func (a *app) escape() {
 				a.bili.cardMenuKey = ""
 				return
 			}
+			if a.bili.mine != nil && a.bili.mine.favBatch.moveMenuOpen {
+				a.bili.mine.favBatch.moveMenuOpen = false
+				return
+			}
 		}
 		if a.portrait {
 			if a.bili != nil && a.bili.player != nil {
