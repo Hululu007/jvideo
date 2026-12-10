@@ -474,6 +474,34 @@ func tvClickScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
 	t.Fatalf("could not scroll %q into view", label)
 }
 
+// tvClickSelectScrolled scrolls label (a select) into the window's upper half
+// before clicking it, so the menu it opens has room below it whatever the
+// platform's font metrics put the row at (Windows CI's fonts run taller).
+func tvClickSelectScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
+	t.Helper()
+	const maxBottom = 760 * 0.55
+	for range 60 {
+		r, ok := tt.Find(label)
+		switch {
+		case ok && r.Y >= 0 && r.Y+r.H <= maxBottom:
+			if err := tt.Click(label); err != nil {
+				t.Fatal(err)
+			}
+			return
+		case ok && r.Y < 0:
+			tt.Scroll(550, 200, 0, -80)
+		default:
+			tt.Scroll(550, 200, 0, 80)
+		}
+		tt.Advance(100 * time.Millisecond)
+		for len(a.posted) > 0 {
+			(<-a.posted)()
+		}
+		tt.Frame()
+	}
+	t.Fatalf("could not scroll %q into the upper half", label)
+}
+
 func TestStartPageSettingAndInitialPage(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
 	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
@@ -598,7 +626,7 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	}
 
 	// Edit 红果短剧 settings via UI.
-	tvClickScrolled(t, a, tt, "红果启动默认页选择")
+	tvClickSelectScrolled(t, a, tt, "红果启动默认页选择")
 	tt.Frame()
 	if err := tt.Click("榜单"); err != nil {
 		t.Fatal(err)
@@ -606,7 +634,7 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	tt.Frame()
 	tvClickScrolled(t, a, tt, "红果自动连播开关")
 	tt.Frame()
-	tvClickScrolled(t, a, tt, "红果清晰度")
+	tvClickSelectScrolled(t, a, tt, "红果清晰度")
 	tt.Frame()
 	if err := tt.Click("720P"); err != nil {
 		t.Fatal(err)
@@ -617,7 +645,7 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	if a.bili != nil {
 		t.Fatal("opening 频道与账号 should not eagerly initialize Bilibili service")
 	}
-	tvClickScrolled(t, a, tt, "B站启动默认页选择")
+	tvClickSelectScrolled(t, a, tt, "B站启动默认页选择")
 	tt.Frame()
 	if err := tt.Click("热门"); err != nil {
 		t.Fatal(err)
@@ -627,7 +655,7 @@ func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	tt.Frame()
 	tvClickScrolled(t, a, tt, "B站自动连播开关")
 	tt.Frame()
-	tvClickScrolled(t, a, tt, "B站清晰度")
+	tvClickSelectScrolled(t, a, tt, "B站清晰度")
 	tt.Frame()
 	if err := tt.Click("1080P"); err != nil {
 		t.Fatal(err)
