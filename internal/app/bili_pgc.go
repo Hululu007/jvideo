@@ -1,6 +1,7 @@
 package app
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"strings"
@@ -357,7 +358,7 @@ func (a *app) biliOpenPGCAt(seasonID, epID int64, title, cover string, resume ti
 		detail:        bili.VideoDetail{Video: v},
 		drawerTab:     biliDrawerTabParts,
 		activeSubIdx:  -1,
-		wantQN:        a.biliQuality,
+		wantQN:        cmp.Or(biliPreferredQN(b), a.biliQuality),
 		resume:        max(0, resume),
 		comments:      newBiliCommentFeed(0),
 		pgcSeasonID:   seasonID,

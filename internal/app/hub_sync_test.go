@@ -1,6 +1,7 @@
 package app
 
 import (
+	"io"
 	"testing"
 	"time"
 
@@ -118,6 +119,7 @@ func TestHubHongguoRecordsDuration(t *testing.T) {
 
 	// Finishing the final episode records completion in Hub.
 	vp.pos = dur - 100*time.Millisecond
+	vp.setErr(io.EOF)
 	a.hgTick(hp, dur-100*time.Millisecond, dur)
 	if !hp.finished {
 		t.Fatal("expected hp.finished = true")

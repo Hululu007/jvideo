@@ -145,6 +145,27 @@ type dashPlan struct {
 	muxOrder    []muxSegKey
 	muxCache    map[muxSegKey][]byte
 	muxInflight map[muxSegKey]*muxSegFlight
+
+	onBytesMu sync.RWMutex
+	onBytes   func(int)
+}
+
+func (p *dashPlan) setOnBytes(fn func(int)) {
+	p.onBytesMu.Lock()
+	p.onBytes = fn
+	p.onBytesMu.Unlock()
+}
+
+func (p *dashPlan) noteBytes(n int) {
+	if n <= 0 {
+		return
+	}
+	p.onBytesMu.RLock()
+	fn := p.onBytes
+	p.onBytesMu.RUnlock()
+	if fn != nil {
+		fn(n)
+	}
 }
 
 const (
@@ -156,7 +177,7 @@ const (
 	dashAudioFile = "audio.mp4"
 )
 
-func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, headers map[string]string) (*dashPlan, error) {
+func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, headers map[string]string, onBytes func(int)) (*dashPlan, error) {
 	if src == nil {
 		return nil, errors.New("media: nil DASH source")
 	}
@@ -186,6 +207,7 @@ func newDASHPlan(ctx context.Context, client *http.Client, src *DASHSource, head
 		mode:        mode,
 		video:       vState,
 		audio:       aState,
+		onBytes:     onBytes,
 		muxCache:    make(map[muxSegKey][]byte),
 		muxInflight: make(map[muxSegKey]*muxSegFlight),
 	}
@@ -537,7 +559,7 @@ func (p *dashPlan) fetchUpstreamRange(ctx context.Context, ts *dashTrackState, s
 			if hasTotal {
 				ts.setTotalSize(total)
 			}
-			body, rerr := io.ReadAll(io.LimitReader(resp.Body, want+1))
+			body, rerr := io.ReadAll(io.LimitReader(&progressReader{r: resp.Body, onBytes: p.noteBytes}, want+1))
 			resp.Body.Close()
 			atEOF := allowEOF && hasTotal && len(body) > 0 && start+int64(len(body)) == total
 			if rerr == nil && (int64(len(body)) == want || atEOF) {
@@ -555,15 +577,16 @@ func (p *dashPlan) fetchUpstreamRange(ctx context.Context, ts *dashTrackState, s
 			if resp.ContentLength > 0 {
 				ts.setTotalSize(resp.ContentLength)
 			}
+			counted := &progressReader{r: resp.Body, onBytes: p.noteBytes}
 			// Rare origin ignoring Range: skip to start and read want bytes.
 			if start > 0 {
-				if _, derr := io.CopyN(io.Discard, resp.Body, start); derr != nil {
+				if _, derr := io.CopyN(io.Discard, counted, start); derr != nil {
 					resp.Body.Close()
 					lastErr = derr
 					continue
 				}
 			}
-			body, rerr := io.ReadAll(io.LimitReader(resp.Body, want))
+			body, rerr := io.ReadAll(io.LimitReader(counted, want))
 			resp.Body.Close()
 			if rerr == nil && (int64(len(body)) == want || (allowEOF && len(body) > 0)) {
 				ts.setActiveURL(idx)

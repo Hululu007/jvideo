@@ -963,7 +963,12 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 				idx := start + j
 				if idx < len(l.items) {
 					v := l.items[idx]
-					a.biliVideoCard(c.Key(fmt.Sprintf("%d:%s", idx, biliFirstNonEmpty(v.BVID, v.Link))), b, v, spec).Grow(1).Basis(0).MinWidth(0)
+					var openFn func()
+					if l.onOpen != nil && v.Link == "" {
+						cardIdx, cardVideo := idx, v
+						openFn = func() { l.onOpen(cardIdx, cardVideo) }
+					}
+					a.biliVideoCardWithOpen(c.Key(fmt.Sprintf("%d:%s", idx, biliFirstNonEmpty(v.BVID, v.Link))), b, v, spec, openFn).Grow(1).Basis(0).MinWidth(0)
 				} else {
 					ui.Box(c).Grow(1).Basis(0).MinWidth(0)
 				}
@@ -976,6 +981,10 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 // play/danmaku/like stats and hover quick 稍后再看, crisp title, and UP avatar
 // paired with a two-line author/date/tag footer.
 func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGridSpec) ui.Element {
+	return a.biliVideoCardWithOpen(c, b, v, spec, nil)
+}
+
+func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spec biliGridSpec, customOpen func()) ui.Element {
 	wrap := ui.Column(c).AlignItems(ui.Stretch).Gap(onOff(spec.wide, float32(10), 8))
 	cardHov := wrap.Hovered()
 	if spec.framed {
@@ -984,6 +993,8 @@ func (a *app) biliVideoCard(c *ui.Context, b *biliApp, v bili.Video, spec biliGr
 	open := func() {
 		if v.Link != "" {
 			c.OpenURL(v.Link)
+		} else if customOpen != nil {
+			customOpen()
 		} else {
 			a.biliOpenVideo(v)
 		}

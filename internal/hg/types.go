@@ -40,8 +40,11 @@ func isZeroEpisodeStatusText(raw string) bool {
 // motion comics (1004) on the playback API; PUGC single videos (漫剧解说 and
 // the like) only resolve under their own type.
 const (
-	ContentTypePUGC        = 1001
-	ContentTypeMotionComic = 1004
+	ContentTypeShortSeries     = 1
+	ContentTypeShortPlay       = 7
+	ContentTypePUGC            = 1001
+	ContentTypeUnrealShortPlay = 1002
+	ContentTypeMotionComic     = 1004
 )
 
 // BookTypeForContent is the cloud history book type a content type is kept

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo/audio"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -270,5 +271,115 @@ func TestWindowsLiveClosedInsideAnEngineCallClosesAfterIt(t *testing.T) {
 	}
 	if l.Player() != nil {
 		t.Fatal("a closed stream still answers")
+	}
+}
+
+type silentPCMDecoder struct {
+	frames int64
+	pos    int64
+}
+
+func (d *silentPCMDecoder) SampleRate() int { return sampleRate }
+func (d *silentPCMDecoder) Channels() int   { return 2 }
+func (d *silentPCMDecoder) Len() int64      { return d.frames }
+func (d *silentPCMDecoder) SetPosition(frame int64) error {
+	d.pos = max(0, min(frame, d.frames))
+	return nil
+}
+func (d *silentPCMDecoder) Read(buf []float32) (int, error) {
+	if d.pos >= d.frames {
+		return 0, io.EOF
+	}
+	rem := int(d.frames-d.pos) * 2
+	n := min(len(buf), rem)
+	n -= n % 2
+	clear(buf[:n])
+	d.pos += int64(n / 2)
+	if d.pos >= d.frames {
+		return n, io.EOF
+	}
+	return n, nil
+}
+
+type fakeSplitSource struct{ dur time.Duration }
+
+func (fakeSplitSource) current() splitState                       { return splitOn }
+func (fakeSplitSource) locate(time.Duration) (int, time.Duration) { return 0, 0 }
+func (f fakeSplitSource) length() time.Duration                   { return f.dur }
+func (fakeSplitSource) leadOf(int) time.Duration                  { return 0 }
+func (fakeSplitSource) setPlayhead(time.Duration)                 {}
+func (fakeSplitSource) restore()                                  {}
+
+// Split-audio streams switch to audio-master mode while the video-only MF
+// engine is dormant/unseen (#372): audio keeps playing & loops seamlessly,
+// Position follows audio, restoring returns audio's exact position without
+// pausing audio during seek settle, and non-looping end reports EOF.
+func TestSplitAudioParkedLoopAndRestoreSync(t *testing.T) {
+	l, _ := reenteringLive(t)
+	l.paused = false
+	l.loop = true
+
+	dec := &silentPCMDecoder{frames: int64(sampleRate) * 4 / 10} // 400ms clip
+	ap := audio.NewPlayer(dec)
+	ap.SetVolume(0)
+	l.split = &splitAudio{
+		split: fakeSplitSource{dur: 400 * time.Millisecond},
+		p:     ap,
+	}
+	l.split.attachEnd(l)
+
+	// Enter parked mode while unseen: audio starts and loops across 400ms EOF.
+	l.mu.Lock()
+	l.split.enterParkedLocked(l, time.Now())
+	l.mu.Unlock()
+
+	time.Sleep(650 * time.Millisecond)
+	if !ap.Playing() {
+		t.Fatal("looping split audio stopped while parked across EOF")
+	}
+	pos := l.Position()
+	if pos < 0 || pos > 450*time.Millisecond {
+		t.Fatalf("parked Position() = %v, want within [0, 450ms]", pos)
+	}
+
+	// Simulate restore: exitParkedLocked returns audio position & sets wakeUntil
+	// so syncLocked does not stall-pause audio while vp.Seek lands.
+	l.mu.Lock()
+	target := l.split.exitParkedLocked(l, time.Now(), 400*time.Millisecond)
+	l.split.syncLocked(l, 0) // stale vp position before seek lands
+	l.mu.Unlock()
+	if target < 0 || target > 450*time.Millisecond {
+		t.Fatalf("exitParkedLocked target = %v", target)
+	}
+	if !ap.Playing() {
+		t.Fatal("split audio paused during restore wakeUntil settle window")
+	}
+
+	// Non-looping audio end while parked reports UntilEnd == 0 and Frame == io.EOF.
+	l.SetLoop(false)
+	l.mu.Lock()
+	l.split.enterParkedLocked(l, time.Now())
+	l.mu.Unlock()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		l.mu.Lock()
+		ended := l.split.parkedEnded
+		l.mu.Unlock()
+		if ended {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	l.mu.Lock()
+	ended := l.split.parkedEnded
+	l.mu.Unlock()
+	if !ended {
+		t.Fatal("non-looping split audio did not mark parkedEnded at EOF")
+	}
+	if rem := l.UntilEnd(); rem != 0 {
+		t.Fatalf("UntilEnd() = %v after parkedEnded, want 0", rem)
+	}
+	if _, err := l.Frame(); err != io.EOF {
+		t.Fatalf("Frame() err = %v after parkedEnded, want io.EOF", err)
 	}
 }

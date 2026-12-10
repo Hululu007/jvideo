@@ -130,6 +130,7 @@ type proxyRoute struct {
 	// Optional one-shot cached playlist from preflight probe so the first
 	// Media Foundation request does not fetch the .m3u8 a second time.
 	mu                 sync.Mutex
+	playerURL          string // loopback URL handed to Media Foundation, for 0xc00d0035 diagnostics (#258)
 	hevcRemux          *tsFMP4Plan
 	avcVariants        map[string]bool
 	avcProbeGeneration map[string]string
@@ -150,6 +151,133 @@ type proxyRoute struct {
 	// It waits as long as the route lives: a preloaded video's turn may come
 	// minutes later. Guarded by mu; whoever takes it closes it.
 	headRest io.ReadCloser
+
+	// Bounded per-route LRU chunk cache of raw upstream bytes for instant
+	// backward seeks (#392). Released immediately when the route closes.
+	vodCache *vodRouteCache
+
+	// Upstream byte progress for low-bandwidth stall detection (#408).
+	bytesRead  atomic.Int64
+	lastReadAt atomic.Int64 // UnixNano of the last upstream chunk received
+}
+
+func (r *proxyRoute) noteBytes(n int) {
+	if r == nil || n <= 0 {
+		return
+	}
+	r.bytesRead.Add(int64(n))
+	r.lastReadAt.Store(time.Now().UnixNano())
+}
+
+func (r *proxyRoute) progress() (int64, time.Time) {
+	if r == nil {
+		return 0, time.Time{}
+	}
+	ns := r.lastReadAt.Load()
+	var last time.Time
+	if ns > 0 {
+		last = time.Unix(0, ns)
+	}
+	return r.bytesRead.Load(), last
+}
+
+type progressReader struct {
+	r       io.Reader
+	onBytes func(int)
+}
+
+func (p *progressReader) Read(buf []byte) (int, error) {
+	n, err := p.r.Read(buf)
+	if n > 0 && p.onBytes != nil {
+		p.onBytes(n)
+	}
+	return n, err
+}
+
+// idleDeadline cancels its context when no progress arrives for idle, or once
+// maxTotal elapses (when maxTotal > 0). Unlike a fixed short wall-clock
+// deadline, slow links actively receiving bytes keep making progress while
+// silent/dead upstreams still fail at idle (#408).
+type idleDeadline struct {
+	idle    time.Duration
+	cancel  context.CancelFunc
+	mu      sync.Mutex
+	timer   *time.Timer
+	done    bool
+	expired atomic.Bool
+}
+
+func withIdleDeadline(parent context.Context, idle, maxTotal time.Duration) (context.Context, *idleDeadline, func()) {
+	var (
+		ctx    context.Context
+		cancel context.CancelFunc
+	)
+	if maxTotal > 0 {
+		ctx, cancel = context.WithTimeout(parent, maxTotal)
+	} else {
+		ctx, cancel = context.WithCancel(parent)
+	}
+	d := &idleDeadline{idle: idle, cancel: cancel}
+	if idle > 0 {
+		d.timer = time.AfterFunc(idle, func() {
+			d.expired.Store(true)
+			cancel()
+		})
+	}
+	stop := func() {
+		d.mu.Lock()
+		d.done = true
+		if d.timer != nil {
+			d.timer.Stop()
+		}
+		d.mu.Unlock()
+		cancel()
+	}
+	return ctx, d, stop
+}
+
+func (d *idleDeadline) bump() {
+	if d == nil || d.idle <= 0 {
+		return
+	}
+	d.mu.Lock()
+	if !d.done && d.timer != nil {
+		d.timer.Reset(d.idle)
+	}
+	d.mu.Unlock()
+}
+
+func (d *idleDeadline) mapErr(err error) error {
+	if err != nil && d != nil && d.expired.Load() && errors.Is(err, context.Canceled) {
+		return context.DeadlineExceeded
+	}
+	return err
+}
+
+var (
+	vodPreflightIdle = 8 * time.Second
+	vodPreflightMax  = 20 * time.Second
+	dashInitIdle     = 15 * time.Second
+	dashInitMax      = 45 * time.Second
+)
+
+func (r *proxyRoute) setPlayerURL(u string) {
+	if r == nil || u == "" {
+		return
+	}
+	r.mu.Lock()
+	r.playerURL = u
+	r.mu.Unlock()
+}
+
+func (r *proxyRoute) loggedPlayerURL() string {
+	r.mu.Lock()
+	u := r.playerURL
+	r.mu.Unlock()
+	if u != "" {
+		return u
+	}
+	return "<unknown>"
 }
 
 func (r *proxyRoute) logMFPlaybackFailure(message string) {
@@ -166,16 +294,18 @@ func (r *proxyRoute) logMFPlaybackFailure(message string) {
 	// has it without MYDOUYIN_VIDEO_DIAG (#52).
 	log.Print(line)
 	if strings.Contains(message, "0xc00d0035") {
-		// NS_E_SERVER_NOT_FOUND on every video of a machine (#193, #258): did
-		// Media Foundation reach the proxy at all, and what proxy would its
-		// network source go through, as the system's settings say. Once a run.
-		serverNotFoundOnce.Do(func() {
-			log.Printf("MF server not found: the stream's proxy got %d requests; system proxy: %s", r.requests.Load(), systemProxyShape())
-		})
+		// NS_E_SERVER_NOT_FOUND on every video of a machine (#193, #258): log
+		// the exact loopback URL handed to MF, the proxy listen address, how
+		// many requests reached the route, system proxy shape, and proxy
+		// locator callback count. Once a run.
+		if serverNotFoundLogged.CompareAndSwap(false, true) {
+			log.Printf("MF server not found: url=%s listen=%s requests=%d system_proxy=(%s) locator_calls=%d",
+				r.loggedPlayerURL(), localProxy.listenAddr(), r.requests.Load(), systemProxyShape(), mfDirectProxyCalls())
+		}
 	}
 }
 
-var serverNotFoundOnce sync.Once
+var serverNotFoundLogged atomic.Bool
 
 func (r *proxyRoute) takeHeadRest() io.ReadCloser {
 	r.mu.Lock()
@@ -232,8 +362,9 @@ var localProxy = &streamProxy{
 				CipherSuites: mediaCipherSuites(),
 			},
 			ResponseHeaderTimeout: 20 * time.Second,
-			MaxIdleConns:          32,
-			MaxIdleConnsPerHost:   16,
+			MaxIdleConns:          64,
+			MaxIdleConnsPerHost:   32,
+			MaxConnsPerHost:       32,
 			IdleConnTimeout:       60 * time.Second,
 		},
 	},
@@ -255,7 +386,17 @@ var lanProxy = &streamProxy{
 // where it got to.
 var upstreamIdle = 15 * time.Second
 
+// Proxy upstream retry settings for transient network errors and 502/503/504
+// before any response body byte is written to the player (#392).
+const proxyRetryMax = 2
+
+var proxyRetryDelay = 300 * time.Millisecond
+
 var errUpstreamIdle = errors.New("media: the stream stopped sending")
+
+func isRetryableUpstreamStatus(code int) bool {
+	return code == http.StatusBadGateway || code == http.StatusServiceUnavailable || code == http.StatusGatewayTimeout
+}
 
 // CloseIdleConnections drops idle upstream keep-alive sockets owned by the
 // stream proxy, reducing goroutines and memory while hibernated in the tray.
@@ -275,11 +416,12 @@ func DropIdleConnections() {
 	CloseIdleConnections()
 }
 
-// fetch sends req through client; a read of the response's body fails
-// once it waited upstreamIdle for bytes.
-func fetch(client *http.Client, req *http.Request) (*http.Response, error) {
+// fetchOnce sends req once through client with an idle-read timeout; callers
+// that manage their own retry/backoff loop (such as mp4Split.fetchBlock) use
+// this to avoid nested retry amplification.
+func fetchOnce(client *http.Client, req *http.Request) (*http.Response, error) {
 	ctx, cancel := context.WithCancel(req.Context())
-	resp, err := client.Do(req.WithContext(ctx))
+	resp, err := client.Do(req.Clone(ctx))
 	if err != nil {
 		cancel()
 		return nil, err
@@ -289,6 +431,82 @@ func fetch(client *http.Client, req *http.Request) (*http.Response, error) {
 	b.timer.Stop()
 	resp.Body = b
 	return resp, nil
+}
+
+// fetch sends req through client; a read of the response's body fails
+// once it waited upstreamIdle for bytes. Idempotent GET/HEAD requests with no
+// body retry up to proxyRetryMax times on transient network errors or
+// 502/503/504 while req.Context() remains active.
+func fetch(client *http.Client, req *http.Request) (*http.Response, error) {
+	maxAttempts := 1
+	if req.Body == nil && (req.Method == http.MethodGet || req.Method == http.MethodHead) {
+		maxAttempts += proxyRetryMax
+	}
+	baseCtx := req.Context()
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		ctx, cancel := context.WithCancel(baseCtx)
+		resp, err := client.Do(req.Clone(ctx))
+		retryable := false
+		if err != nil {
+			cancel()
+			retryable = baseCtx.Err() == nil
+		} else if isRetryableUpstreamStatus(resp.StatusCode) && attempt+1 < maxAttempts && baseCtx.Err() == nil {
+			_ = resp.Body.Close()
+			cancel()
+			retryable = true
+		} else {
+			b := &idleBody{body: resp.Body, cancel: cancel}
+			b.timer = time.AfterFunc(upstreamIdle, b.expire)
+			b.timer.Stop()
+			resp.Body = b
+			return resp, nil
+		}
+		if !retryable || attempt+1 >= maxAttempts {
+			return nil, err
+		}
+		timer := time.NewTimer(proxyRetryDelay)
+		select {
+		case <-baseCtx.Done():
+			timer.Stop()
+			return nil, baseCtx.Err()
+		case <-timer.C:
+		}
+	}
+	return nil, baseCtx.Err()
+}
+
+// PrewarmConnection issues a lightweight HEAD request through the proxy's
+// upstream HTTP client to establish and pool a reusable TLS keep-alive
+// connection without downloading the media body (#392).
+func PrewarmConnection(ctx context.Context, rawURL string, opts StreamOptions) error {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return errors.New("media: unsupported stream URL")
+	}
+	hdrs, err := validateHTTPHeaders(opts.Headers)
+	if err != nil {
+		return err
+	}
+	warmCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(warmCtx, http.MethodHead, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	for k, v := range hdrs {
+		req.Header.Set(k, v)
+	}
+	client := localProxy.client
+	if opts.Client != nil {
+		client = opts.Client
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	return nil
 }
 
 type idleBody struct {
@@ -373,10 +591,22 @@ func (p *streamProxy) ensureStarted() error {
 			p.err = err
 			return
 		}
+		p.mu.Lock()
 		p.addr = ln.Addr().String()
+		p.mu.Unlock()
 		go p.serve(ln)
 	})
 	return p.err
+}
+
+func (p *streamProxy) listenAddr() string {
+	p.mu.RLock()
+	addr := p.addr
+	p.mu.RUnlock()
+	if addr == "" {
+		return "<stopped>"
+	}
+	return addr
 }
 
 func (p *streamProxy) serve(ln net.Listener) {
@@ -644,13 +874,18 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 	}
 
 	if opts.DASH != nil {
-		probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
-		defer probeCancel()
-		dp, derr := newDASHPlan(probeCtx, client, opts.DASH, hdrs)
+		probeCtx, probeDL, stopProbe := withIdleDeadline(ctx, dashInitIdle, dashInitMax)
+		defer stopProbe()
+		dp, derr := newDASHPlan(probeCtx, client, opts.DASH, hdrs, func(n int) {
+			probeDL.bump()
+			route.noteBytes(n)
+		})
 		if derr != nil {
+			derr = probeDL.mapErr(derr)
 			routeCancel()
 			return "", nil, derr
 		}
+		dp.setOnBytes(route.noteBytes)
 		route.dash = dp
 		p.mu.Lock()
 		p.routes[token] = route
@@ -665,7 +900,9 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				routeCancel()
 			})
 		}
-		return fmt.Sprintf("http://%s/s/%s/stream.m3u8", addr, token), release, nil
+		u := fmt.Sprintf("http://%s/s/%s/stream.m3u8", addr, token)
+		route.setPlayerURL(u)
+		return u, release, nil
 	}
 
 	if opts.SABR != nil {
@@ -694,7 +931,9 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				routeCancel()
 			})
 		}
-		return fmt.Sprintf("http://%s/s/%s/stream.m3u8", addr, token), release, nil
+		u := fmt.Sprintf("http://%s/s/%s/stream.m3u8", addr, token)
+		route.setPlayerURL(u)
+		return u, release, nil
 	}
 
 	fallbackExt := ".mp4"
@@ -707,8 +946,15 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		keyCopy := append([]byte(nil), opts.DecryptKey...)
 		probeCtx, probeCancel := context.WithTimeout(ctx, 15*time.Second)
 		defer probeCancel()
-		plan, perr := newCENCPlan(probeCtx, client, source, hdrs, keyCopy)
+		cencClient := client
+		if vod && !opts.SourceReader && os.Getenv("MYDOUYIN_NO_HEAD_CACHE") != "1" {
+			route.vodCache = defaultVODCache.newRoute(0)
+			route.vodCache.onBytes = route.noteBytes
+			cencClient = wrapClientWithVODCache(client, route.vodCache)
+		}
+		plan, perr := newCENCPlan(probeCtx, cencClient, source, hdrs, keyCopy)
 		if perr != nil {
+			route.vodCache.Close()
 			routeCancel()
 			return "", nil, perr
 		}
@@ -732,8 +978,8 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 	} else {
 		// Preflight check: verify the stream is reachable before starting the native
 		// player, and cache the initial HLS playlist so the player's first GET is free.
-		probeCtx, probeCancel := context.WithTimeout(ctx, 8*time.Second)
-		defer probeCancel()
+		probeCtx, probeDL, stopProbe := withIdleDeadline(ctx, vodPreflightIdle, vodPreflightMax)
+		defer stopProbe()
 		// The request lives with the route, so that a VOD's body can outlast
 		// the preflight (headRest); until detached, the probe's deadline ends it.
 		reqCtx, reqCancel := context.WithCancel(routeCtx)
@@ -758,9 +1004,11 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		}
 		resp, err := fetch(client, req)
 		if err != nil {
+			err = probeDL.mapErr(err)
 			routeCancel()
 			return "", nil, err
 		}
+		probeDL.bump()
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			resp.Body.Close()
 			routeCancel()
@@ -816,13 +1064,18 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				routeCancel()
 				return "", nil, perr
 			}
-			dashCtx, dashCancel := context.WithTimeout(ctx, 15*time.Second)
-			dp, derr := newDASHPlan(dashCtx, client, dashSrc, hdrs)
-			dashCancel()
+			dashCtx, dashDL, stopDash := withIdleDeadline(ctx, dashInitIdle, dashInitMax)
+			dp, derr := newDASHPlan(dashCtx, client, dashSrc, hdrs, func(n int) {
+				dashDL.bump()
+				route.noteBytes(n)
+			})
+			stopDash()
 			if derr != nil {
+				derr = dashDL.mapErr(derr)
 				routeCancel()
 				return "", nil, derr
 			}
+			dp.setOnBytes(route.noteBytes)
 			route.dash = dp
 			ext = ".m3u8"
 		} else if isPlaylistResponse(resp.Request.URL.String(), ct) {
@@ -885,10 +1138,14 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 				resp.StatusCode == http.StatusPartialContent && wholeResponse(resp) && resp.Header.Get("Content-Encoding") == ""
 			if resp.StatusCode == http.StatusPartialContent {
 				total, hasTotal := parseContentRangeTotal(resp.Header.Get("Content-Range"))
-				head, rerr := io.ReadAll(io.LimitReader(resp.Body, vodHeadCacheSize))
+				headReader := &progressReader{r: resp.Body, onBytes: func(n int) {
+					probeDL.bump()
+					route.noteBytes(n)
+				}}
+				head, rerr := io.ReadAll(io.LimitReader(headReader, vodHeadCacheSize))
 				if rerr == nil && len(head) > 0 && hasTotal && total > 0 {
 					if tryMP4Split {
-						_, head = mp4ProgressiveMoov(head, uint64(total), resp.Body)
+						_, head = mp4ProgressiveMoov(head, uint64(total), headReader)
 					}
 					route.headData = head
 					route.headTotal = total
@@ -908,7 +1165,11 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 					resp.Body.Close()
 				}
 			} else if resp.StatusCode == http.StatusOK && resp.ContentLength > 0 && resp.ContentLength <= vodHeadCacheSize {
-				head, rerr := io.ReadAll(io.LimitReader(resp.Body, vodHeadCacheSize))
+				headReader := &progressReader{r: resp.Body, onBytes: func(n int) {
+					probeDL.bump()
+					route.noteBytes(n)
+				}}
+				head, rerr := io.ReadAll(io.LimitReader(headReader, vodHeadCacheSize))
 				resp.Body.Close()
 				if rerr == nil && int64(len(head)) == resp.ContentLength {
 					route.headData = head
@@ -945,6 +1206,11 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 					ext = ".m3u8"
 				}
 			}
+			if route.mkvPlan == nil && !noHeadCache && route.headRanges && route.headTotal > 0 && len(route.headData) > 0 {
+				route.vodCache = defaultVODCache.newRoute(route.headTotal)
+				route.vodCache.onBytes = route.noteBytes
+				route.vodCache.put(0, route.headData)
+			}
 			if route.mkvPlan == nil && rewriteHEV1 && !route.passthrough {
 				patchHEV1InPlace(route.headData)
 			}
@@ -979,10 +1245,13 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 			p.mu.Lock()
 			delete(p.routes, token)
 			p.mu.Unlock()
+			route.vodCache.Close()
 			routeCancel()
 		})
 	}
-	return fmt.Sprintf("http://%s/s/%s/stream%s", addr, token, ext), release, nil
+	u := fmt.Sprintf("http://%s/s/%s/stream%s", addr, token, ext)
+	route.setPlayerURL(u)
+	return u, release, nil
 }
 
 // routeOf returns the route proxyURL names, if it is still registered.
@@ -1173,7 +1442,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, fmt.Sprintf("upstream HTTP %d", resp.StatusCode), http.StatusBadGateway)
 			return
 		}
-		tsBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxTSSegmentSize+1))
+		tsBytes, err := io.ReadAll(io.LimitReader(&progressReader{r: resp.Body, onBytes: route.noteBytes}, maxTSSegmentSize+1))
 		if err != nil || len(tsBytes) > maxTSSegmentSize {
 			http.Error(w, "segment read failed", http.StatusBadGateway)
 			return
@@ -1283,6 +1552,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(resp.StatusCode)
 	if method == http.MethodGet {
+		body = &progressReader{r: body, onBytes: route.noteBytes}
 		if route.renamesHEV1(r.URL.Path, ct) {
 			pw := &hev1PatchWriter{dst: w}
 			_, _ = io.Copy(pw, body)
@@ -1531,10 +1801,13 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 		writeMeta(end - start + 1)
 		return true
 	}
+	reqLen := end - start + 1
+	if route.vodCache != nil {
+		return p.serveVODCached(w, r, route, start, end, reqLen, writeMeta, t0, &restState, &headWrite, &tailFirst, &fromRest, &fromFallback)
+	}
 	if start >= headLen {
 		return false
 	}
-	reqLen := end - start + 1
 	if end < headLen {
 		writeMeta(reqLen)
 		_, _ = w.Write(route.headData[start : end+1])
@@ -1564,7 +1837,7 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 	pos := headLen
 	if rest := route.takeHeadRest(); rest != nil {
 		restState, tailFirst = "used", time.Since(t0)
-		n, _ := io.CopyN(out, rest, end-pos+1)
+		n, _ := io.CopyN(out, &progressReader{r: rest, onBytes: route.noteBytes}, end-pos+1)
 		rest.Close()
 		pos += n
 		fromRest = n
@@ -1602,17 +1875,215 @@ func (p *streamProxy) serveCachedHead(w http.ResponseWriter, r *http.Request, ro
 	if respETag := resp.Header.Get("ETag"); route.headETag != "" && respETag != "" && respETag != route.headETag {
 		return true
 	}
+	countedBody := &progressReader{r: resp.Body, onBytes: route.noteBytes}
 	if resp.StatusCode == http.StatusPartialContent {
 		if !validTailContentRange(resp.Header.Get("Content-Range"), pos, route.headTotal) {
 			return true
 		}
-		fromFallback, _ = io.CopyN(out, resp.Body, end-pos+1)
+		fromFallback, _ = io.CopyN(out, countedBody, end-pos+1)
 	} else if resp.StatusCode == http.StatusOK {
 		if resp.ContentLength >= 0 && route.headTotal > 0 && resp.ContentLength != route.headTotal {
 			return true
 		}
-		if _, err := io.CopyN(io.Discard, resp.Body, pos); err == nil {
-			fromFallback, _ = io.CopyN(out, resp.Body, end-pos+1)
+		if _, err := io.CopyN(io.Discard, countedBody, pos); err == nil {
+			fromFallback, _ = io.CopyN(out, countedBody, end-pos+1)
+		}
+	}
+	return true
+}
+
+// serveVODCached serves a Range/GET request from route.vodCache, seamlessly
+// filling any uncached holes from headRest or upstream and caching every raw
+// upstream byte read along the way (#392).
+func (p *streamProxy) serveVODCached(
+	w http.ResponseWriter,
+	r *http.Request,
+	route *proxyRoute,
+	start, end, reqLen int64,
+	writeMeta func(int64),
+	t0 time.Time,
+	restState *string,
+	headWrite, tailFirst *time.Duration,
+	fromRest, fromFallback *int64,
+) bool {
+	headLen := int64(len(route.headData))
+	var (
+		headersSent bool
+		out         io.Writer = w
+		pw          *hev1PatchWriter
+		buf         [32 << 10]byte
+	)
+	defer func() {
+		if pw != nil {
+			_ = pw.Flush()
+		}
+	}()
+	ensureHeaders := func() {
+		if headersSent {
+			return
+		}
+		headersSent = true
+		writeMeta(reqLen)
+		if route.renamesHEV1(r.URL.Path, route.headType) {
+			pw = &hev1PatchWriter{dst: w}
+			out = pw
+		}
+	}
+	streamAndCache := func(src io.Reader, pos *int64, limitEnd int64, counter *int64) bool {
+		fl, canFlush := w.(http.Flusher)
+		for *pos <= limitEnd {
+			want := min(int64(len(buf)), limitEnd-*pos+1)
+			n, err := src.Read(buf[:want])
+			if n > 0 {
+				route.noteBytes(n)
+				chunk := buf[:n]
+				route.vodCache.put(*pos, chunk)
+				if _, werr := out.Write(chunk); werr != nil {
+					return false
+				}
+				if canFlush {
+					fl.Flush()
+				}
+				*pos += int64(n)
+				*counter += int64(n)
+			}
+			if err != nil {
+				return false
+			}
+		}
+		return true
+	}
+
+	pos := start
+	for pos <= end {
+		if cached := route.vodCache.readPrefix(pos, end-pos+1); len(cached) > 0 {
+			first := !headersSent
+			ensureHeaders()
+			if _, err := out.Write(cached); err != nil {
+				return true
+			}
+			pos += int64(len(cached))
+			if first {
+				*headWrite = time.Since(t0)
+				if pos <= end {
+					if fl, ok := w.(http.Flusher); ok {
+						fl.Flush()
+					}
+				}
+			}
+			continue
+		}
+
+		if pos == headLen {
+			if rest := route.takeHeadRest(); rest != nil {
+				*restState, *tailFirst = "used", time.Since(t0)
+				ensureHeaders()
+				streamAndCache(rest, &pos, end, fromRest)
+				_ = rest.Close()
+				if pos > end || r.Context().Err() != nil {
+					return true
+				}
+				*restState = "dropped"
+				continue
+			}
+		}
+
+		holeEnd := route.vodCache.nextHoleEnd(pos, end)
+		reqCtx, cancel := context.WithCancel(r.Context())
+		stop := context.AfterFunc(route.ctx, cancel)
+		upReq, err := http.NewRequestWithContext(reqCtx, http.MethodGet, route.source, nil)
+		if err != nil {
+			stop()
+			cancel()
+			if !headersSent {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+			}
+			return true
+		}
+		for k, v := range route.headers {
+			upReq.Header.Set(k, v)
+		}
+		upReq.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", pos, holeEnd))
+		if route.headETag != "" && !strings.HasPrefix(route.headETag, "W/") {
+			upReq.Header.Set("If-Range", route.headETag)
+		}
+		resp, err := fetch(route.client, upReq)
+		if err != nil {
+			stop()
+			cancel()
+			if !headersSent {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+			}
+			return true
+		}
+		*tailFirst = time.Since(t0)
+		// Refuse a tail from a different object than the cached head.
+		if respETag := resp.Header.Get("ETag"); route.headETag != "" && respETag != "" && respETag != route.headETag {
+			_ = resp.Body.Close()
+			stop()
+			cancel()
+			if !headersSent {
+				http.Error(w, "upstream ETag mismatch", http.StatusBadGateway)
+			}
+			return true
+		}
+		switch resp.StatusCode {
+		case http.StatusPartialContent:
+			if !validTailContentRange(resp.Header.Get("Content-Range"), pos, route.headTotal) {
+				_ = resp.Body.Close()
+				stop()
+				cancel()
+				if !headersSent {
+					http.Error(w, "upstream Content-Range mismatch", http.StatusBadGateway)
+				}
+				return true
+			}
+			ensureHeaders()
+			ok := streamAndCache(resp.Body, &pos, holeEnd, fromFallback)
+			_ = resp.Body.Close()
+			stop()
+			cancel()
+			if !ok {
+				return true
+			}
+		case http.StatusOK:
+			if resp.ContentLength >= 0 && route.headTotal > 0 && resp.ContentLength != route.headTotal {
+				_ = resp.Body.Close()
+				stop()
+				cancel()
+				if !headersSent {
+					http.Error(w, "upstream Content-Length mismatch", http.StatusBadGateway)
+				}
+				return true
+			}
+			if pos > 0 {
+				if _, err := io.CopyN(io.Discard, &progressReader{r: resp.Body, onBytes: route.noteBytes}, pos); err != nil {
+					_ = resp.Body.Close()
+					stop()
+					cancel()
+					if !headersSent {
+						http.Error(w, err.Error(), http.StatusBadGateway)
+					}
+					return true
+				}
+			}
+			ensureHeaders()
+			ok := streamAndCache(resp.Body, &pos, holeEnd, fromFallback)
+			_ = resp.Body.Close()
+			stop()
+			cancel()
+			if !ok {
+				return true
+			}
+		default:
+			code := resp.StatusCode
+			_ = resp.Body.Close()
+			stop()
+			cancel()
+			if !headersSent {
+				http.Error(w, fmt.Sprintf("upstream HTTP %d", code), http.StatusBadGateway)
+			}
+			return true
 		}
 	}
 	return true

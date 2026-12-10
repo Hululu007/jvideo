@@ -434,6 +434,7 @@ func (t *rawHTTPTransport) Do(ctx context.Context, req *sdk.Request) (*sdk.Respo
 		return nil, err
 	}
 	headers := make(map[string]string, len(resp.Header))
+	captureNewReleaseContentTypes(ctx, req.URL, body)
 	for k, values := range resp.Header {
 		if strings.EqualFold(k, "Set-Cookie") || strings.EqualFold(k, "Cookie") {
 			continue
@@ -568,6 +569,7 @@ func (c *Client) ShortFilter(ctx context.Context, genre string, selected map[str
 }
 
 func (c *Client) NewReleases(ctx context.Context, date, cursor string) (NewReleasePage, error) {
+	ctx, captured := withNewReleaseCTCapture(ctx)
 	page, err := c.sdkClient().NewReleases(ctx, sdk.NewReleaseQuery{
 		Date:   date,
 		Cursor: cursor,
@@ -575,7 +577,18 @@ func (c *Client) NewReleases(ctx context.Context, date, cursor string) (NewRelea
 	if err != nil {
 		return NewReleasePage{}, err
 	}
-	return mapNewReleasePage(page, date), nil
+	res := mapNewReleasePage(page, date)
+	for i := range res.Items {
+		if res.Items[i].ContentType == 0 {
+			if ct := captured.byID[res.Items[i].ID]; ct != 0 {
+				res.Items[i].ContentType = ct
+			}
+		}
+		if res.Items[i].ContentType != 0 {
+			c.noteContentType(res.Items[i].ID, res.Items[i].ContentType)
+		}
+	}
+	return res, nil
 }
 
 func (c *Client) GetSeries(ctx context.Context, seriesID string) (Series, error) {
@@ -589,9 +602,26 @@ func (c *Client) GetSeries(ctx context.Context, seriesID string) (Series, error)
 }
 
 // GetSeriesBatch loads several series at once, those found in the order of
-// seriesIDs.
+// seriesIDs. Invalid non-numeric IDs are skipped so one unexpected entry never
+// fails the whole batch.
 func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]Series, error) {
-	details, err := c.sdkClient().GetSeriesBatch(ctx, seriesIDs)
+	valid := make([]string, 0, len(seriesIDs))
+	seen := make(map[string]struct{}, len(seriesIDs))
+	for _, id := range seriesIDs {
+		id = strings.TrimSpace(id)
+		if !isValidSeriesID(id) {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		valid = append(valid, id)
+	}
+	if len(valid) == 0 {
+		return nil, nil
+	}
+	details, err := c.sdkClient().GetSeriesBatch(ctx, valid)
 	if err != nil {
 		return nil, err
 	}
@@ -604,6 +634,18 @@ func (c *Client) GetSeriesBatch(ctx context.Context, seriesIDs []string) ([]Seri
 		}
 	}
 	return out, nil
+}
+
+func isValidSeriesID(id string) bool {
+	if len(id) < 4 || len(id) > 25 {
+		return false
+	}
+	for i := range len(id) {
+		if id[i] < '0' || id[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func (c *Client) ListEpisodes(ctx context.Context, seriesID string) ([]Episode, error) {

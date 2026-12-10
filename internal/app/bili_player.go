@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -31,7 +32,60 @@ const (
 	biliDrawerTabDanmaku  = 2
 	biliDrawerTabRelated  = 3
 	biliDrawerTabDetail   = 4 // 详情, the immersive side panel's alone (#295)
+	biliDrawerTabPlaylist = 5 // 播放列表, Watch Later / Fav folder queue (#397)
 )
+
+// biliDASHAttemptTimeout gives low-bandwidth links enough headroom to fetch
+// DASH init+sidx before degrading to a lower-bitrate rendition (#408).
+var biliDASHAttemptTimeout = 20 * time.Second
+
+// biliPreferredQNStore remembers the user's explicit Bilibili quality choice
+// (e.g. 360P/480P/720P) across videos within a biliApp session (#408).
+var (
+	biliPreferredQNMu    sync.Mutex
+	biliPreferredQNStore = map[*biliApp]int{}
+)
+
+func biliPreferredQN(b *biliApp) int {
+	if b == nil {
+		return 0
+	}
+	biliPreferredQNMu.Lock()
+	qn := biliPreferredQNStore[b]
+	biliPreferredQNMu.Unlock()
+	return qn
+}
+
+func setBiliPreferredQN(b *biliApp, qn int) {
+	if b == nil {
+		return
+	}
+	biliPreferredQNMu.Lock()
+	if qn <= 0 {
+		delete(biliPreferredQNStore, b)
+	} else {
+		biliPreferredQNStore[b] = qn
+	}
+	biliPreferredQNMu.Unlock()
+}
+
+// biliNextLowerQN returns the highest accessible quality strictly below
+// belowQN advertised in accept, or 0 if none is available (#408).
+func biliNextLowerQN(accept []bili.QualityOption, belowQN int) int {
+	if belowQN <= 0 {
+		return 0
+	}
+	best := 0
+	for _, opt := range accept {
+		if opt.QN <= 0 || opt.QN >= belowQN || opt.NeedLogin || opt.NeedVIP {
+			continue
+		}
+		if opt.QN > best {
+			best = opt.QN
+		}
+	}
+	return best
+}
 
 type biliReplyThread struct {
 	open    bool
@@ -147,9 +201,10 @@ func (f *biliCommentFeed) find(rpid int64) *bili.Comment {
 // biliPlayer manages active 16:9 video playback, multi-P / UGC season
 // switching, protobuf danmaku, read-only comments, and related videos.
 type biliPlayer struct {
-	video   bili.Video
-	detail  bili.VideoDetail
-	partIdx int
+	video    bili.Video
+	detail   bili.VideoDetail
+	partIdx  int
+	playlist *biliPlaylist
 
 	// Optional Bangumi / PGC season state when playing PGC episodes.
 	pgc         *bili.PGCSeason
@@ -296,6 +351,10 @@ func (bp *biliPlayer) hasCollection() bool {
 	return len(bp.detail.Pages) > 1 || (bp.detail.Season != nil && len(bp.detail.Season.Episodes) > 1)
 }
 
+func (bp *biliPlayer) hasPlaylist() bool {
+	return bp != nil && bp.playlist != nil && len(bp.playlist.queue) > 0
+}
+
 // seasonEpIndex returns the active episode's index in bp.detail.Season.Episodes,
 // or -1 when there is no multi-episode UGC season (including 0- or 1-episode
 // seasons) or the current video is not found in it (#283).
@@ -339,6 +398,15 @@ func (bp *biliPlayer) episodeNav() (hasPrev, hasNext, hasMulti bool) {
 			hasPrev = true
 		}
 		if idx+1 < len(bp.detail.Season.Episodes) {
+			hasNext = true
+		}
+	}
+	if bp.hasPlaylist() {
+		hasMulti = true
+		if bp.playlist.hasPrev() {
+			hasPrev = true
+		}
+		if bp.playlist.hasNext() {
 			hasNext = true
 		}
 	}
@@ -762,13 +830,31 @@ func (a *app) biliOpenVideo(v bili.Video) {
 // biliOpenVideoAt opens v at resume; at 0, where this machine last left it
 // (#360), with 已为您定位到上次播放 over the picture.
 func (a *app) biliOpenVideoAt(v bili.Video, resume time.Duration) {
+	a.biliOpenVideoWithPlaylist(v, resume, nil, false)
+}
+
+func (a *app) biliOpenVideoWithPlaylist(v bili.Video, resume time.Duration, pl *biliPlaylist, initialPlaylist bool) {
 	if strings.TrimSpace(v.BVID) == "" {
 		return
 	}
 	b := a.ensureBili()
-	if a.pipOn && b.player != nil && b.player.pgc == nil && b.player.video.BVID == v.BVID && resume == 0 {
+	if pl == nil && a.pipOn && b.player != nil && b.player.pgc == nil && b.player.video.BVID == v.BVID && resume == 0 {
 		a.biliRestoreFromPip()
 		return
+	}
+	var (
+		keepDrawer     bool
+		prevDrawerInit bool
+		prevDrawerOpen bool
+		prevDrawerTab  int
+		prevDrawerFull theaterDrawer
+	)
+	if !initialPlaylist && pl != nil && b.player != nil && b.player.playlist == pl {
+		keepDrawer = true
+		prevDrawerInit = b.player.drawerInit
+		prevDrawerOpen = b.player.drawerOpen
+		prevDrawerTab = b.player.drawerTab
+		prevDrawerFull = b.player.drawerFull
 	}
 	a.biliReleasePlayer() // records where the video playing stopped, which may be v
 	a.biliReleaseLive()
@@ -785,15 +871,26 @@ func (a *app) biliOpenVideoAt(v bili.Video, resume time.Duration) {
 		}
 	}
 
+	drawerTab := biliDrawerTabComments
+	if pl != nil {
+		drawerTab = biliDrawerTabPlaylist
+	}
 	bp := &biliPlayer{
 		video:        v,
 		detail:       bili.VideoDetail{Video: v},
-		drawerTab:    biliDrawerTabComments,
+		playlist:     pl,
+		drawerTab:    drawerTab,
 		activeSubIdx: -1,
-		wantQN:       a.biliQuality,
+		wantQN:       cmp.Or(biliPreferredQN(b), a.biliQuality),
 		resume:       max(0, resume),
 		resumeHint:   hint,
 		comments:     newBiliCommentFeed(v.AID),
+	}
+	if keepDrawer {
+		bp.drawerInit = prevDrawerInit
+		bp.drawerOpen = prevDrawerOpen
+		bp.drawerTab = prevDrawerTab
+		bp.drawerFull = prevDrawerFull
 	}
 	p := &biliPage{
 		kind:  biliPagePlayer,
@@ -1016,6 +1113,10 @@ func (a *app) biliStepPart(delta int) {
 			return
 		}
 	}
+	if bp.hasPlaylist() {
+		a.biliStepPlaylist(delta)
+		return
+	}
 	if idx := bp.seasonEpIndex(); idx >= 0 {
 		next := idx + delta
 		if next >= 0 && next < len(bp.detail.Season.Episodes) {
@@ -1051,74 +1152,120 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 	bp.fastRates = hlsRateCap && a.speedOf(modeBili) > 2
 	fastRates := bp.fastRates
 	bvid := bp.video.BVID
+	if bp.wantQN == 0 {
+		bp.wantQN = cmp.Or(biliPreferredQN(b), a.biliQuality)
+	}
 	qn := bp.wantQN
 	svc := b.svc
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.biliStreamOpener(bvid)
 
 	go func() {
-		rctx, rcancel := context.WithTimeout(ctx, biliRequestTimeout)
-		var (
-			pb  bili.Playback
-			err error
-		)
-		if pgcEPID > 0 {
-			pb, err = svc.PGCPlayURL(rctx, pgcEPID, cid, qn)
-		} else {
-			pb, err = svc.PlayURL(rctx, bvid, cid, qn)
+		fetchPlayURL := func(reqQN int) (bili.Playback, error) {
+			rctx, rcancel := context.WithTimeout(ctx, biliRequestTimeout)
+			defer rcancel()
+			if pgcEPID > 0 {
+				return svc.PGCPlayURL(rctx, pgcEPID, cid, reqQN)
+			}
+			return svc.PlayURL(rctx, bvid, cid, reqQN)
 		}
-		rcancel()
+		pb, err := fetchPlayURL(qn)
 
 		var pl players
 		if err == nil {
 			if pb.DASH != nil {
-				dashCandidates := make([]*bili.DASHStream, 0, 1+len(pb.FallbackDASH))
-				dashCandidates = append(dashCandidates, pb.DASH)
-				dashCandidates = append(dashCandidates, pb.FallbackDASH...)
+				tryDASH := func(cur *bili.Playback, allowLowerRetry bool) (players, error, int) {
+					dashCandidates := make([]*bili.DASHStream, 0, 1+len(cur.FallbackDASH))
+					dashCandidates = append(dashCandidates, cur.DASH)
+					dashCandidates = append(dashCandidates, cur.FallbackDASH...)
 
-				var lastErr error
-				for i, cand := range dashCandidates {
-					if ctx.Err() != nil {
-						lastErr = ctx.Err()
-						break
+					var (
+						lastErr       error
+						timedOutMaxQN int
+						minTriedQN    int
+					)
+					for i, cand := range dashCandidates {
+						if ctx.Err() != nil {
+							lastErr = ctx.Err()
+							break
+						}
+						if cand == nil || len(cand.Video.URLs) == 0 {
+							continue
+						}
+						// After a high-bitrate DASH timeout, skip same-or-higher QN
+						// alternate codecs and drop straight to a lower bitrate (#408).
+						if timedOutMaxQN > 0 && cand.Video.ID >= timedOutMaxQN {
+							continue
+						}
+						dashSrc := toMediaDASH(cand)
+						if dashSrc == nil {
+							continue
+						}
+						if minTriedQN == 0 || (cand.Video.ID > 0 && cand.Video.ID < minTriedQN) {
+							minTriedQN = cand.Video.ID
+						}
+						dashSrc.Duration = cur.Duration
+						opts := media.StreamOptions{
+							Headers:   cur.MediaHeaders,
+							Client:    svc.MediaClient(),
+							DASH:      dashSrc,
+							Loudness:  cur.Loudness,
+							FastRates: fastRates,
+						}
+						attemptCtx := ctx
+						var attemptCancel context.CancelFunc
+						hasMore := i < len(dashCandidates)-1 || cur.DurlURL != "" || (allowLowerRetry && biliNextLowerQN(cur.AcceptQualities, cand.Video.ID) > 0)
+						if hasMore {
+							// Reading whole tracks for FastRates takes longer than
+							// a stream that will not open.
+							attemptCtx, attemptCancel = context.WithTimeout(ctx, onOff(fastRates, 90*time.Second, biliDASHAttemptTimeout))
+						}
+						p, perr := openFn(attemptCtx, cand.Video.URLs[0], opts, native)
+						if attemptCancel != nil {
+							attemptCancel()
+						}
+						if perr == nil {
+							cur.DASH = cand
+							cur.FallbackDASH = append([]*bili.DASHStream(nil), dashCandidates[i+1:]...)
+							cur.Quality = cand.Video.ID
+							cur.QualityLabel = bili.QualityLabel(cand.Video.ID)
+							cur.URL = cand.Video.URLs[0]
+							// With the "dash: video … transfer=" line before it, app.log
+							// tells whether a dark picture was an HDR (PQ) tier.
+							log.Printf("bilibili: %s plays qn=%d %s", bvid, cand.Video.ID, cand.Video.Codecs)
+							return p, nil, minTriedQN
+						}
+						lastErr = perr
+						if errors.Is(perr, context.DeadlineExceeded) && cand.Video.ID > 0 && (timedOutMaxQN == 0 || cand.Video.ID < timedOutMaxQN) {
+							timedOutMaxQN = cand.Video.ID
+						}
 					}
-					dashSrc := toMediaDASH(cand)
-					if dashSrc == nil {
-						continue
+					return players{}, lastErr, minTriedQN
+				}
+
+				var (
+					lastErr    error
+					minTriedQN int
+				)
+				pl, lastErr, minTriedQN = tryDASH(&pb, true)
+				// If every high-bitrate DASH candidate timed out and the video
+				// advertises a lower quality not present in FallbackDASH,
+				// re-request PlayURL at that lower quality once (#408).
+				if lastErr != nil && errors.Is(lastErr, context.DeadlineExceeded) && ctx.Err() == nil {
+					if lowerQN := biliNextLowerQN(pb.AcceptQualities, minTriedQN); lowerQN > 0 {
+						if pb2, err2 := fetchPlayURL(lowerQN); err2 == nil && pb2.DASH != nil && pb2.DASH.Video.ID < minTriedQN {
+							if len(pb2.AcceptQualities) == 0 {
+								pb2.AcceptQualities = pb.AcceptQualities
+							}
+							if p2, errOpen, _ := tryDASH(&pb2, false); errOpen == nil {
+								pl = p2
+								pb = pb2
+								lastErr = nil
+							} else {
+								lastErr = errOpen
+							}
+						}
 					}
-					dashSrc.Duration = pb.Duration
-					opts := media.StreamOptions{
-						Headers:   pb.MediaHeaders,
-						Client:    svc.MediaClient(),
-						DASH:      dashSrc,
-						Loudness:  pb.Loudness,
-						FastRates: fastRates,
-					}
-					attemptCtx := ctx
-					var attemptCancel context.CancelFunc
-					if i < len(dashCandidates)-1 || pb.DurlURL != "" {
-						// Reading whole tracks for FastRates takes longer than
-						// a stream that will not open.
-						attemptCtx, attemptCancel = context.WithTimeout(ctx, onOff(fastRates, 90*time.Second, 12*time.Second))
-					}
-					p, perr := openFn(attemptCtx, cand.Video.URLs[0], opts, native)
-					if attemptCancel != nil {
-						attemptCancel()
-					}
-					if perr == nil {
-						pl = p
-						pb.DASH = cand
-						pb.FallbackDASH = append([]*bili.DASHStream(nil), dashCandidates[i+1:]...)
-						pb.Quality = cand.Video.ID
-						pb.QualityLabel = bili.QualityLabel(cand.Video.ID)
-						pb.URL = cand.Video.URLs[0]
-						// With the "dash: video … transfer=" line before it, app.log
-						// tells whether a dark picture was an HDR (PQ) tier.
-						log.Printf("bilibili: %s plays qn=%d %s", bvid, cand.Video.ID, cand.Video.Codecs)
-						lastErr = nil
-						break
-					}
-					lastErr = perr
 				}
 				// Last-resort fallback to single-file durl when DASH fails on all tracks.
 				if lastErr != nil && pb.DurlURL != "" && ctx.Err() == nil {
@@ -1134,7 +1281,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 						attemptCtx := ctx
 						var attemptCancel context.CancelFunc
 						if i == 0 && len(pb.DurlBackupURLs) > 0 {
-							attemptCtx, attemptCancel = context.WithTimeout(ctx, 12*time.Second)
+							attemptCtx, attemptCancel = context.WithTimeout(ctx, biliDASHAttemptTimeout)
 						}
 						p, perr := openFn(attemptCtx, u, opts, native)
 						if attemptCancel != nil {
@@ -1166,7 +1313,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 					attemptCtx := ctx
 					var attemptCancel context.CancelFunc
 					if i < len(candidates)-1 {
-						attemptCtx, attemptCancel = context.WithTimeout(ctx, 12*time.Second)
+						attemptCtx, attemptCancel = context.WithTimeout(ctx, biliDASHAttemptTimeout)
 					}
 					p, perr := openFn(attemptCtx, u, opts, native)
 					if attemptCancel != nil {
@@ -1385,6 +1532,9 @@ func (a *app) biliSeekRelative(delta time.Duration) {
 
 func (a *app) setBiliDefaultQuality(qn int) {
 	qn = parseBiliQuality(qn)
+	if a.bili != nil {
+		setBiliPreferredQN(a.bili, qn)
+	}
 	if a.biliQuality == qn {
 		return
 	}
@@ -1400,9 +1550,11 @@ func (a *app) biliSetQuality(qn int, label string) {
 	}
 	bp := a.bili.player
 	if bp.wantQN == qn && (qn == 0 || bp.pb.Quality == qn) {
+		setBiliPreferredQN(a.bili, qn)
 		return
 	}
 	bp.wantQN = qn
+	setBiliPreferredQN(a.bili, qn)
 	pos := bp.currentPos()
 	bp.releasePlayer()
 	a.toast = "清晰度：" + label
@@ -1610,6 +1762,14 @@ func (a *app) biliFinish(bp *biliPlayer, at, dur time.Duration) {
 				a.biliPlayPart(nextIdx)
 			}
 		})
+	} else if !a.biliAutoNextOff && bp.hasPlaylist() && bp.playlist.hasNext() {
+		pl := bp.playlist
+		nextPos := pl.pos + 1
+		a.post(func() {
+			if a.bili == b && b.player == bp && bp.playlist == pl && pl.pos+1 == nextPos {
+				a.biliPlayPlaylistAt(pl, nextPos)
+			}
+		})
 	} else if !a.biliAutoNextOff {
 		if idx := bp.seasonEpIndex(); idx >= 0 && idx+1 < len(bp.detail.Season.Episodes) {
 			nextEp := bp.detail.Season.Episodes[idx+1]
@@ -1782,6 +1942,7 @@ func (a *app) biliPlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 		bp = &biliPlayer{
 			video:        p.video,
 			detail:       bili.VideoDetail{Video: p.video},
+			wantQN:       cmp.Or(biliPreferredQN(b), a.biliQuality),
 			drawerTab:    biliDrawerTabComments,
 			activeSubIdx: -1,
 			comments:     newBiliCommentFeed(p.video.AID),
@@ -2428,13 +2589,17 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 				a.biliTogglePlay()
 			}
 			if hasMulti && show[biliBarNav] {
-				prev := iconButton(c.Key("bili-prev-p"), iconBack, 15, onOff(hasPrev, white, vid.faint), "上一集")
+				prevLabel, nextLabel := "上一集", "下一集"
+				if !bp.hasCollection() && bp.hasPlaylist() {
+					prevLabel, nextLabel = "上一条", "下一条"
+				}
+				prev := iconButton(c.Key("bili-prev-p"), iconBack, 15, onOff(hasPrev, white, vid.faint), prevLabel)
 				if !hasPrev {
 					prev.Disabled(true)
 				} else if prev.Clicked() {
 					a.biliStepPart(-1)
 				}
-				next := iconButton(c.Key("bili-next-p"), iconNext, 15, onOff(hasNext, white, vid.faint), "下一集")
+				next := iconButton(c.Key("bili-next-p"), iconNext, 15, onOff(hasNext, white, vid.faint), nextLabel)
 				if !hasNext {
 					next.Disabled(true)
 				} else if next.Clicked() {
@@ -2696,7 +2861,8 @@ func (a *app) biliPickQuality(opt bili.QualityOption) {
 		a.biliOpenLogin()
 		return
 	}
-	if opt.NeedVIP && (a.bili == nil || !a.bili.account.IsVIP()) {
+	hasVIP := a.bili != nil && (a.bili.account.IsVIP() || (a.bili.player != nil && a.bili.player.pb.VIPProviderName != ""))
+	if opt.NeedVIP && !hasVIP {
 		a.toast = "该清晰度需 B 站大会员账号"
 		return
 	}
@@ -2713,7 +2879,18 @@ func (a *app) biliQualityMenu(c *ui.Context, bp *biliPlayer) {
 			bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false
 		}
 	}
-	barMenu(c, "bili-quality-menu", btn, &bp.qualityOpen, 154, func() {
+	menuW := float32(154)
+	if bp.pb.VIPProviderName != "" {
+		menuW = 248
+	}
+	barMenu(c, "bili-quality-menu", btn, &bp.qualityOpen, menuW, func() {
+		if bp.pb.VIPProviderName != "" {
+			ui.Column(c.Key("bili-quality-vip-hint")).FillWidth().Padding(6, 10, 8, 10).Gap(6).Children(func() {
+				ui.Text(c, tl("正在使用大会员账号 "+bp.pb.VIPProviderName+" 的清晰度")).
+					FontSize(11.5).FontWeight(600).TextColor(pal.accent).MaxLines(2)
+				ui.Box(c).Height(1).Background(pal.hairline)
+			})
+		}
 		for _, opt := range bp.qualityOptions() {
 			if choice(c, biliQualityText(opt), opt.QN == bp.pb.Quality).Clicked() {
 				bp.qualityOpen = false
@@ -2970,6 +3147,11 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			if immersive {
 				tabs = append(tabs, tabSpec{idx: biliDrawerTabDetail, key: "detail", label: "详情"})
 			}
+			if bp.hasPlaylist() {
+				tabs = append(tabs, tabSpec{idx: biliDrawerTabPlaylist, key: "playlist", label: "播放列表"})
+			} else if bp.drawerTab == biliDrawerTabPlaylist {
+				bp.drawerTab = biliDrawerTabComments
+			}
 			if bp.hasCollection() {
 				partsLbl := "选集"
 				if bp.pgc != nil && len(bp.pgc.Episodes) > 0 {
@@ -3027,6 +3209,8 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 			switch bp.drawerTab {
 			case biliDrawerTabDetail:
 				a.biliDetailDrawerBody(c, b, bp)
+			case biliDrawerTabPlaylist:
+				a.biliPlaylistDrawerBody(c, b, bp)
 			case biliDrawerTabParts:
 				a.biliPartsDrawerBody(c, b, bp)
 			case biliDrawerTabRelated:
@@ -3797,6 +3981,97 @@ func (a *app) biliToggleDrawer() {
 	case a.biliLivePlaying() && a.bili.live != nil:
 		a.bili.live.drawerOpen = !a.bili.live.drawerOpen
 	}
+}
+
+func (a *app) biliVideoInteractPlayer() *biliPlayer {
+	if !a.biliPlaying() || a.bili == nil || a.bili.player == nil {
+		return nil
+	}
+	bp := a.bili.player
+	if bp.pgc != nil && (bp.video.AID <= 0 || !strings.HasPrefix(bp.video.BVID, "BV")) {
+		return nil
+	}
+	return bp
+}
+
+func (a *app) biliShortcutLike() {
+	if bp := a.biliVideoInteractPlayer(); bp != nil {
+		a.biliToggleLike(bp)
+	}
+}
+
+func (a *app) biliShortcutTriple() {
+	bp := a.biliVideoInteractPlayer()
+	if bp == nil {
+		return
+	}
+	if bp.rel.Liked && bp.rel.Coins >= 2 && bp.rel.Favorited {
+		a.toast = "已三连"
+		return
+	}
+	a.biliTripleVideo(bp)
+}
+
+func (a *app) biliShortcutCoin() {
+	bp := a.biliVideoInteractPlayer()
+	if bp == nil {
+		return
+	}
+	if !a.biliRequireLogin("请先扫码登录 B 站账号") {
+		return
+	}
+	if bp.rel.Coins >= 2 {
+		a.toast = "已达到本视频投币上限（2 币）"
+		return
+	}
+	a.biliCoinVideo(bp, 1)
+}
+
+func (a *app) biliShortcutFav() {
+	if bp := a.biliVideoInteractPlayer(); bp != nil {
+		a.biliOpenFavDialog(bp)
+	}
+}
+
+func (a *app) biliShortcutLater() {
+	if bp := a.biliVideoInteractPlayer(); bp != nil {
+		a.biliAddWatchLater(bp.video.BVID)
+	}
+}
+
+func (a *app) biliShortcutFollow() {
+	switch {
+	case a.biliPlaying() && a.bili != nil && a.bili.player != nil:
+		a.biliToggleFollow(a.bili.player)
+	case a.biliLivePlaying() && a.bili != nil && a.bili.live != nil:
+		a.biliToggleLiveFollow(a.bili.live)
+	}
+}
+
+func (a *app) biliShortcutDanmaku() {
+	a.dmOff = !a.dmOff
+	if a.biliPlaying() && a.bili != nil && a.bili.player != nil {
+		a.biliEnsureDanmaku(a.bili.player)
+	}
+	a.indicate(onOff(a.dmOff, "已关闭弹幕", "已开启弹幕"), "")
+}
+
+func (a *app) biliShortcutMute() {
+	if !a.muted && a.volume == 0 {
+		a.volume = 0.5
+	}
+	a.setVolume(a.volume, !a.muted)
+	a.indicate(onOff(a.muted, "已静音", "取消静音"), "")
+}
+
+func (a *app) biliNavigateBack() {
+	if a.mode != modeBili || a.bili == nil || a.bili.top() == nil {
+		return
+	}
+	if a.theater || a.fullScreen() {
+		a.setFullScreen(false)
+	}
+	a.biliPop()
 }
 
 // toggleComments opens the side panel on 评论, or closes it showing them.
