@@ -18,6 +18,10 @@ import (
 // flight is how long a bullet comment takes to cross the video at 1x speed.
 const flight = 8 * time.Second
 
+// dmSeekJump is the minimum playback timestamp jump that triggers a clean
+// dmField layout rebuild instead of smoothing across existing lanes (#476).
+const dmSeekJump = 2 * time.Second
+
 const dmLanes, dmLanesMax, dmGap = 7, 24, 24 // default/max lanes over the video; px kept between two in a lane
 
 const (
@@ -360,6 +364,40 @@ type dmField struct {
 	repeat       map[dmRepeatKey]*dmGroup // by mode + dmFoldKey: the latest shown, which repeats fold into
 	linger       time.Duration            // how long past its flight a merged comment's pill can be on screen
 	held         map[any]*dmHeld          // those the pointer held still, until they have flown on and gone
+	hasAt        bool                     // lastAt and highWater have been recorded
+	lastAt       time.Duration            // playback timestamp of the previous layout pass
+	highWater    time.Duration            // highest playback timestamp seen since the last layout reset
+	wallAt       time.Time                // frame clock of the previous danmakuLayer paint (zero outside layer)
+	wallMove     bool                     // whether playback was moving at wallAt
+}
+
+// resetLayout clears transient lane assignments, repeat folds, held comments,
+// and clock watermarks while preserving the user's own sent bullet markers.
+func (f *dmField) resetLayout() {
+	f.lane, f.group, f.repeat, f.held = nil, nil, nil, nil
+	f.tail = [dmLanesMax]laneTail{}
+	f.topPin = [dmLanesMax]pinTail{}
+	f.botPin = [dmLanesMax]pinTail{}
+	f.linger = 0
+	f.hasAt, f.lastAt, f.highWater = false, 0, 0
+	f.wallAt, f.wallMove = time.Time{}, false
+}
+
+// seek updates f for a playback seek to target and reports whether it triggered
+// a full layout rebuild. Jumps of at least dmSeekJump clear stale lanes, fold
+// groups, and held items so the next pass rebuilds the active window in place
+// at each comment's already-elapsed flight offset; smaller micro-adjustments
+// keep existing lanes intact.
+func (f *dmField) seek(target time.Duration) bool {
+	if !f.hasAt {
+		return false
+	}
+	delta := target - f.lastAt
+	if delta >= dmSeekJump || delta <= -dmSeekJump || f.highWater-target >= dmSeekJump {
+		f.resetLayout()
+		return true
+	}
+	return false
 }
 
 // dmPointer is where the pointer is over the comments' layer, when over it.
@@ -620,7 +658,7 @@ func (a *app) dmSetOff(f *dmField, b dmBullet, w float32, flightDur, pinDur time
 		return place()
 	}
 	rk := dmRepeatKey{mode: mode, key: dmFoldKey(b.Text)}
-	if g := f.repeat[rk]; g != nil && b.At <= g.until && a.dmFold(f, g, b.At, w, flightDur) {
+	if g := f.repeat[rk]; g != nil && b.At >= g.d.At && b.At <= g.until && a.dmFold(f, g, b.At, w, flightDur) {
 		place()
 		f.hide(b)
 		return -1
@@ -802,6 +840,20 @@ func flyDanmakuBulletsIn(a *app, f *dmField, list []dmBullet, at time.Duration, 
 	return flyDanmakuBulletsBy(a, f, list, func(b dmBullet) dmBullet { return b }, at, w, h, flightDur, pt)
 }
 
+func (a *app) dmExpiredAt(f *dmField, b dmBullet, mk any, at time.Duration, w float32, flightDur, pinDur time.Duration) bool {
+	age := at - b.At
+	if dmEffectiveMode(b.Mode) != 0 {
+		return age >= pinDur
+	}
+	tw := a.danmakuText(b.Text).w
+	room := tw
+	if g := f.group[mk]; g != nil {
+		room = g.w
+	}
+	x := w - float32(age)/float32(flightDur)*(w+tw)
+	return x+room <= 0
+}
+
 // flyDanmakuBulletsBy returns the comments of list active at at over a video
 // w×h, scrolling right-to-left in flightDur (Mode 0/1) or pinned stationary at
 // top (Mode 5) / bottom (Mode 4) for min(flightDur, 4s). The one under pt
@@ -820,12 +872,29 @@ func flyDanmakuBulletsBy[D any](a *app, f *dmField, list []D, key func(D) dmBull
 	st := a.danmakuStyle()
 	lanes := a.dmLaneCount(h)
 	merge := !a.dmMergeOff
+	wallNow, wallMoving := a.dmSprites.layerNow, a.dmSprites.layerMoving
 	if f.flight != flightDur || f.size != st.Size || f.lanes != lanes || f.merge != merge || f.mergeText != a.dmMergeText || !slices.Equal(f.block, a.dmBlock) {
-		f.lane, f.group, f.repeat, f.held = nil, nil, nil, nil
-		f.tail = [dmLanesMax]laneTail{}
-		f.topPin = [dmLanesMax]pinTail{}
-		f.botPin = [dmLanesMax]pinTail{}
+		f.resetLayout()
 		f.flight, f.size, f.lanes, f.merge, f.mergeText, f.block = flightDur, st.Size, lanes, merge, a.dmMergeText, a.dmBlock
+	} else if f.hasAt {
+		delta := at - f.lastAt
+		switch {
+		case delta <= -dmSeekJump || f.highWater-at >= dmSeekJump:
+			f.resetLayout()
+		case !wallNow.IsZero() && !f.wallAt.IsZero() && delta >= dmSeekJump:
+			wallDt := max(0, wallNow.Sub(f.wallAt))
+			var expected time.Duration
+			if wallMoving || f.wallMove {
+				rate := a.rate()
+				if rate <= 0 {
+					rate = 1
+				}
+				expected = time.Duration(float64(wallDt) * rate)
+			}
+			if delta-expected >= dmSeekJump {
+				f.resetLayout()
+			}
+		}
 	}
 	laneH := a.dmLaneHeight()
 	fly := func(b dmBullet, mk any, l int, age time.Duration) {
@@ -870,6 +939,11 @@ func flyDanmakuBulletsBy[D any](a *app, f *dmField, list []D, key func(D) dmBull
 		dur := flightDur
 		if dmEffectiveMode(b.Mode) != 0 {
 			dur = pinDur
+		}
+		// On a small backward micro-adjustment (< dmSeekJump), skip items that
+		// already exited by highWater so they never resurrect on top of active lanes.
+		if f.hasAt && at < f.highWater && a.dmExpiredAt(f, b, mk, f.highWater, w, flightDur, pinDur) {
+			continue
 		}
 		l, ok := f.lane[mk]
 		if !ok {
@@ -924,6 +998,15 @@ func flyDanmakuBulletsBy[D any](a *app, f *dmField, list []D, key func(D) dmBull
 		pt = dmPointer{}
 	}
 	out = f.holdUnder(a, out, pt, at, w, flightDur, pinDur, lanes, laneH)
+	if !f.hasAt || at > f.highWater {
+		f.highWater = at
+	}
+	f.hasAt = true
+	f.lastAt = at
+	if !wallNow.IsZero() {
+		f.wallAt = wallNow
+		f.wallMove = wallMoving
+	}
 	if len(f.lane) > dmPruneLaneLimit || len(f.repeat) > dmPruneRepeatLimit {
 		f.prune(at, flightDur)
 	}
@@ -1125,6 +1208,8 @@ type dmSpriteCache struct {
 	// frameLayers are the layers painted in frameNow's pass: a second layer
 	// of the same frame, as 分屏's other pane, is not a repaint.
 	frameLayers []string
+	layerNow    time.Time // non-zero only while danmakuLayer invokes its fly callback
+	layerMoving bool
 }
 
 func (c *dmSpriteCache) clear() {
@@ -1391,7 +1476,11 @@ func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h
 				pt.x, pt.y, pt.over = canvas.PointerPosition()
 			}
 		}
+		a.dmSprites.layerNow = p.Now()
+		a.dmSprites.layerMoving = moving
 		flying, next := fly(r.W, r.H, late, pt)
+		a.dmSprites.layerNow = time.Time{}
+		a.dmSprites.layerMoving = false
 		for _, f := range flying {
 			sh := a.danmakuText(f.d.Text)
 			if f.x+a.danmakuWidth(f.d.Text, f.n) <= 0 || f.x >= r.W {

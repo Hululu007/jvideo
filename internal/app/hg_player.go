@@ -338,13 +338,6 @@ func (hp *hgPlayer) clearDanmaku() {
 	hp.dmList = ui.ListState{}
 }
 
-func (hp *hgPlayer) resetDanmakuLayout() {
-	if hp == nil {
-		return
-	}
-	hp.dm = dmField{}
-}
-
 func (hp *hgPlayer) isSeeking() bool {
 	if hp == nil {
 		return false
@@ -1573,7 +1566,7 @@ func (a *app) hgSeek(hp *hgPlayer, target time.Duration) {
 		target = max(0, target)
 	}
 	hp.jump(target)
-	hp.resetDanmakuLayout()
+	hp.dm.seek(target)
 	a.hgCheckpoint(true)
 }
 
@@ -2502,12 +2495,14 @@ func (a *app) hgSubtitleMenu(c *ui.Context, hp *hgPlayer) {
 // late as danmakuLayer gives it.
 func (a *app) hgFly(hp *hgPlayer, w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 	if hp.seeking && hp.isSeeking() {
-		return nil, seekPollEvery
+		flying, _ := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, hp.seekTarget, w, h, dmPointer{})
+		return flying, seekPollEvery
 	}
-	at := hp.at() - time.Duration(float64(late)*a.rateOf(modeHongguo))
+	rate := a.rateOf(modeHongguo)
+	at := hp.at() - time.Duration(float64(late)*rate)
 	flying, next := flyDanmakuArea(a, &hp.dm, hp.danmaku, func(d hg.Danmaku) dy.Danmaku { return dy.Danmaku{At: d.At, Text: d.Text} }, at, w, h, pt)
 	if next > 0 {
-		next = time.Duration(float64(next) / a.rateOf(modeHongguo))
+		next = time.Duration(float64(next) / rate)
 	}
 	return flying, next
 }
