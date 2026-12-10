@@ -47,6 +47,7 @@ type stubBiliService struct {
 	navFn           func(ctx context.Context) (bili.Account, bool, error)
 	qrGenerateFn    func(ctx context.Context) (bili.QRCode, error)
 	qrPollFn        func(ctx context.Context, key string) (bili.QRPollResult, error)
+	importCookieFn  func(ctx context.Context, raw string) (bili.Account, error)
 	refreshCookieFn func(ctx context.Context) (bool, error)
 	logoutFn        func(ctx context.Context) error
 	playerInfoFn    func(ctx context.Context, bvid string, cid int64) (bili.PlayerInfo, error)
@@ -296,6 +297,16 @@ func (s *stubBiliService) QRPoll(ctx context.Context, key string) (bili.QRPollRe
 		return fn(ctx, key)
 	}
 	return bili.QRPollResult{Status: bili.QRWaiting, Message: "等待扫码"}, nil
+}
+
+func (s *stubBiliService) ImportCookie(ctx context.Context, raw string) (bili.Account, error) {
+	s.mu.Lock()
+	fn := s.importCookieFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, raw)
+	}
+	return bili.Account{}, nil
 }
 
 func (s *stubBiliService) CheckAndRefreshCookie(ctx context.Context) (bool, error) {

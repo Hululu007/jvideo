@@ -194,6 +194,8 @@ type Session struct {
 	BiliJCT       string  `json:"bili_jct"`
 	DedeUserID    string  `json:"dede_user_id"`
 	DedeUserIDMd5 string  `json:"dede_user_id_ckmd5"`
+	SID           string  `json:"sid,omitempty"`
+	BNut          string  `json:"b_nut,omitempty"`
 	RefreshToken  string  `json:"refresh_token"`
 	Account       Account `json:"account"`
 }
@@ -727,6 +729,7 @@ type Service interface {
 	NavAccount(ctx context.Context) (Account, bool, error)
 	QRGenerate(ctx context.Context) (QRCode, error)
 	QRPoll(ctx context.Context, key string) (QRPollResult, error)
+	ImportCookie(ctx context.Context, raw string) (Account, error)
 	CheckAndRefreshCookie(ctx context.Context) (bool, error)
 	Logout(ctx context.Context) error
 

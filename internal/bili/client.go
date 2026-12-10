@@ -184,7 +184,10 @@ func (c *Client) deviceCookieHeader(ctx context.Context) string {
 
 func (c *Client) cookieHeaderForSession(ctx context.Context, sess Session) string {
 	b3, b4 := c.ensureBuvid(ctx)
+	return buildCookieHeader(b3, b4, sess)
+}
 
+func buildCookieHeader(b3, b4 string, sess Session) string {
 	var parts []string
 	if b3 != "" {
 		parts = append(parts, "buvid3="+b3)
@@ -203,6 +206,12 @@ func (c *Client) cookieHeaderForSession(ctx context.Context, sess Session) strin
 	}
 	if sess.DedeUserIDMd5 != "" {
 		parts = append(parts, "DedeUserID__ckMd5="+sess.DedeUserIDMd5)
+	}
+	if sess.SID != "" {
+		parts = append(parts, "sid="+sess.SID)
+	}
+	if sess.BNut != "" {
+		parts = append(parts, "b_nut="+sess.BNut)
 	}
 	return strings.Join(parts, "; ")
 }

@@ -3,17 +3,181 @@ package app
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 	qrcode "github.com/skip2/go-qrcode"
 
 	"douyin/internal/bili"
 )
 
-const biliQRPollInterval = 2 * time.Second
+const (
+	biliQRPollInterval  = 2 * time.Second
+	biliWebPollInterval = 1500 * time.Millisecond
+	biliWebLoginURL     = "https://passport.bilibili.com/login"
+	biliWebLoginDomain  = "bilibili.com"
+)
+
+var (
+	biliWebViewAvailableFn = mygo.WebViewAvailable
+	biliReadWebCookiesFn   = readBiliSessionCookies
+	biliReadClipboardFn    = func() string { return mygo.Clipboard.ReadText() }
+)
+
+type biliAuthTab uint8
+
+const (
+	biliAuthTabQR biliAuthTab = iota
+	biliAuthTabWeb
+	biliAuthTabCookie
+)
+
+type biliLoginState struct {
+	tab biliAuthTab
+
+	webView    *mygo.WebView
+	webSession *mygo.Session
+	webStatus  string
+	webErr     string
+	webBusy    bool
+	webGen     int
+	webCancel  context.CancelFunc
+
+	cookieInput string
+	cookieBox   ui.Handle
+	cookieBusy  bool
+	cookieErr   string
+	cookieGen   int
+}
+
+var (
+	biliLoginStatesMu sync.Mutex
+	biliLoginStates   = map[*biliApp]*biliLoginState{}
+)
+
+func biliLoginStateOf(b *biliApp) *biliLoginState {
+	if b == nil {
+		return nil
+	}
+	biliLoginStatesMu.Lock()
+	defer biliLoginStatesMu.Unlock()
+	st := biliLoginStates[b]
+	if st == nil {
+		st = &biliLoginState{tab: biliAuthTabQR}
+		biliLoginStates[b] = st
+	}
+	return st
+}
+
+func biliLoginStatePeek(b *biliApp) *biliLoginState {
+	if b == nil {
+		return nil
+	}
+	biliLoginStatesMu.Lock()
+	defer biliLoginStatesMu.Unlock()
+	return biliLoginStates[b]
+}
+
+func biliDropLoginState(b *biliApp) {
+	if b == nil {
+		return
+	}
+	biliLoginStatesMu.Lock()
+	delete(biliLoginStates, b)
+	biliLoginStatesMu.Unlock()
+}
+
+func readBiliSessionCookies(sess *mygo.Session) ([]mygo.Cookie, error) {
+	if sess == nil {
+		sess = mygo.DefaultSession()
+	}
+	list, err := sessionCookies(sess, biliWebLoginDomain)
+	if err == nil && biliCookiesHaveSessdata(list, time.Now()) {
+		return list, nil
+	}
+	var merged []mygo.Cookie
+	if err == nil {
+		merged = append(merged, list...)
+	}
+	for _, rawURL := range []string{"https://www.bilibili.com", "https://passport.bilibili.com"} {
+		if more, merr := sess.Cookies.List(mygo.CookieFilter{URL: rawURL}); merr == nil {
+			merged = append(merged, more...)
+		}
+	}
+	if len(merged) > 0 {
+		return merged, nil
+	}
+	return list, err
+}
+
+func biliCookiesHaveSessdata(list []mygo.Cookie, now time.Time) bool {
+	_, sessdata := biliExtractWebCookies(list, "", now)
+	return sessdata != ""
+}
+
+func biliExtractWebCookies(list []mygo.Cookie, acTimeValue string, now time.Time) (cookieStr, sessdata string) {
+	type entry struct {
+		val    string
+		isRoot bool
+	}
+	picked := make(map[string]entry, len(list))
+	for _, ck := range list {
+		host := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(ck.Domain)), ".")
+		if host != "" && host != biliWebLoginDomain && !strings.HasSuffix(host, "."+biliWebLoginDomain) {
+			continue
+		}
+		if !ck.Expires.IsZero() && !ck.Expires.After(now) {
+			continue
+		}
+		name := strings.TrimSpace(ck.Name)
+		val := strings.TrimSpace(ck.Value)
+		if name == "" || val == "" {
+			continue
+		}
+		isRoot := host == biliWebLoginDomain
+		if prev, exists := picked[name]; !exists || (isRoot && !prev.isRoot) {
+			picked[name] = entry{val: val, isRoot: isRoot}
+		}
+	}
+	sess := picked["SESSDATA"].val
+	if sess == "" {
+		return "", ""
+	}
+	if ac := strings.TrimSpace(acTimeValue); ac != "" {
+		if _, exists := picked["ac_time_value"]; !exists {
+			picked["ac_time_value"] = entry{val: ac, isRoot: true}
+		}
+	}
+	names := make([]string, 0, len(picked))
+	for name := range picked {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, name := range names {
+		parts = append(parts, name+"="+picked[name].val)
+	}
+	return strings.Join(parts, "; "), sess
+}
+
+func biliReadACTimeValue(ctx context.Context, p *mygo.Page) string {
+	if p == nil {
+		return ""
+	}
+	ectx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	defer cancel()
+	val, err := p.EvalContext(ectx, `return (() => { try { return localStorage.getItem("ac_time_value") || ""; } catch (e) { return ""; } })()`)
+	if err != nil {
+		return ""
+	}
+	s, _ := val.(string)
+	return strings.TrimSpace(s)
+}
 
 // biliCheckAuth validates any persisted Bilibili session on entry to MyBili
 // and triggers RSA-OAEP cookie rotation in the background if needed.
@@ -113,7 +277,7 @@ func (b *biliApp) vipProvider() (bili.SavedAccount, bool) {
 	return bili.SavedAccount{}, false
 }
 
-// biliOpenLogin opens the Bilibili Web QR login modal and generates a fresh QR code.
+// biliOpenLogin opens the Bilibili login modal (QR / WebView / Cookie) and starts on QR login.
 func (a *app) biliOpenLogin() {
 	b := a.ensureBili()
 	if b == nil || b.svc == nil {
@@ -121,15 +285,21 @@ func (a *app) biliOpenLogin() {
 	}
 	b.accountOpen = false
 	b.loginOpen = true
+	a.biliCloseWebLogin()
+	st := biliLoginStateOf(b)
+	st.tab = biliAuthTabQR
+	st.cookieInput = ""
+	st.cookieErr = ""
+	st.cookieBusy = false
+	st.cookieGen++
 	a.biliStartQR()
 }
 
-func (a *app) biliCloseLogin() {
+func (a *app) biliStopQR() {
 	b := a.bili
 	if b == nil {
 		return
 	}
-	b.loginOpen = false
 	b.qrGen++
 	if b.qrCancel != nil {
 		b.qrCancel()
@@ -138,18 +308,55 @@ func (a *app) biliCloseLogin() {
 	b.qrLoading = false
 }
 
+func (a *app) biliCloseLogin() {
+	b := a.bili
+	if b == nil {
+		return
+	}
+	b.loginOpen = false
+	a.biliStopQR()
+	a.biliCloseWebLogin()
+	if st := biliLoginStatePeek(b); st != nil {
+		st.cookieGen++
+		st.cookieInput = ""
+		st.cookieErr = ""
+		st.cookieBusy = false
+	}
+	biliDropLoginState(b)
+}
+
+func (a *app) biliSwitchAuthTab(tab biliAuthTab) {
+	b := a.bili
+	if b == nil {
+		return
+	}
+	st := biliLoginStateOf(b)
+	if st.tab == tab {
+		return
+	}
+	st.tab = tab
+	st.cookieErr = ""
+	switch tab {
+	case biliAuthTabQR:
+		a.biliCloseWebLogin()
+		a.biliStartQR()
+	case biliAuthTabWeb:
+		a.biliStopQR()
+		a.biliOpenWebLogin()
+	case biliAuthTabCookie:
+		a.biliStopQR()
+		a.biliCloseWebLogin()
+	}
+}
+
 func (a *app) biliStartQR() {
 	b := a.bili
 	if b == nil || b.svc == nil {
 		return
 	}
-	if b.qrCancel != nil {
-		b.qrCancel()
-		b.qrCancel = nil
-	}
+	a.biliStopQR()
 	ctx, cancel := context.WithCancel(context.Background())
 	b.qrCancel = cancel
-	b.qrGen++
 	gen := b.qrGen
 	b.qrLoading = true
 	b.qrErr = ""
@@ -159,6 +366,12 @@ func (a *app) biliStartQR() {
 	b.qrStatus = bili.QRWaiting
 	b.qrMsg = "正在生成登录二维码…"
 	svc := b.svc
+	qrActive := func() bool {
+		if a.bili != b || b.qrGen != gen {
+			return false
+		}
+		return b.loginOpen && biliLoginStateOf(b).tab == biliAuthTabQR
+	}
 
 	go func() {
 		gctx, gcancel := context.WithTimeout(ctx, biliRequestTimeout)
@@ -173,7 +386,7 @@ func (a *app) biliStartQR() {
 			}
 		}
 		a.post(func() {
-			if a.bili != b || b.qrGen != gen || !b.loginOpen {
+			if !qrActive() {
 				return
 			}
 			b.qrLoading = false
@@ -216,7 +429,7 @@ func (a *app) biliStartQR() {
 			}
 			done := res.Status == bili.QRExpired || res.Status == bili.QRSuccess
 			a.post(func() {
-				if a.bili != b || b.qrGen != gen || !b.loginOpen {
+				if !qrActive() {
 					return
 				}
 				b.qrStatus = res.Status
@@ -229,6 +442,250 @@ func (a *app) biliStartQR() {
 				return
 			}
 		}
+	}()
+}
+
+func (a *app) biliCloseWebLogin() {
+	b := a.bili
+	if b == nil {
+		return
+	}
+	st := biliLoginStatePeek(b)
+	if st == nil {
+		return
+	}
+	st.webGen++
+	if st.webCancel != nil {
+		st.webCancel()
+		st.webCancel = nil
+	}
+	if st.webView != nil {
+		st.webView.Destroy()
+		st.webView = nil
+	}
+	st.webSession = nil
+	st.webBusy = false
+	st.webStatus = ""
+	st.webErr = ""
+}
+
+func (a *app) biliOpenWebLogin() {
+	b := a.bili
+	if b == nil || b.svc == nil {
+		return
+	}
+	a.biliCloseWebLogin()
+	st := biliLoginStateOf(b)
+	if !biliWebViewAvailableFn() {
+		st.webStatus = "当前环境不支持内置网页登录，请切换至 Cookie 登录或扫码登录"
+		return
+	}
+	if a.win == nil {
+		st.webStatus = "需要桌面窗口才能打开内置网页登录，请切换至 Cookie 登录或扫码登录"
+		return
+	}
+
+	st.webStatus = "正在打开 B 站网页登录…"
+	webSess := mygo.NewEphemeralSession()
+	v, err := a.win.NewWebView(mygo.WebViewOptions{
+		URL: biliWebLoginURL,
+		Page: mygo.PageOptions{
+			Session:         webSess,
+			UserAgentSuffix: safariUA,
+		},
+		BackgroundColor: onOff(pal.dark, "#1b1c23", "#ffffff"),
+	})
+	if err != nil {
+		st.webStatus = "打开内置网页登录失败，请切换至 Cookie 登录或扫码登录"
+		st.webErr = err.Error()
+		return
+	}
+	st.webView = v
+	st.webSession = webSess
+	st.webStatus = "请在下方页面登录 B 站（支持密码、短信或国际版账号），成功后将自动导入"
+
+	p := v.Page()
+	p.SetAudioMuted(true)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	st.webCancel = cancel
+	gen := st.webGen
+	live := func() bool {
+		return ctx.Err() == nil && a.bili == b && st.webGen == gen && b.loginOpen && st.tab == biliAuthTabWeb
+	}
+	post := func(fn func()) {
+		a.post(func() {
+			if live() {
+				fn()
+			}
+		})
+	}
+	p.OnDidFailLoad(func(e *mygo.LoadError) {
+		if e == nil || e.URL == "about:blank" || e.Code == -999 {
+			return
+		}
+		desc := e.Description
+		post(func() {
+			if !st.webBusy {
+				st.webStatus = "网页登录加载失败，可稍后重试或切换至 Cookie 登录"
+				st.webErr = desc
+			}
+		})
+	})
+
+	svc := b.svc
+	readCookies := biliReadWebCookiesFn
+	go func() {
+		tk := time.NewTicker(biliWebPollInterval)
+		defer tk.Stop()
+		var lastFailedSess string
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-tk.C:
+			}
+			list, err := readCookies(webSess)
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				continue
+			}
+			_, sessdata := biliExtractWebCookies(list, "", time.Now())
+			if sessdata == "" || sessdata == lastFailedSess {
+				continue
+			}
+			acTime := biliReadACTimeValue(ctx, p)
+			cookieStr, sessdata := biliExtractWebCookies(list, acTime, time.Now())
+			if sessdata == "" || sessdata == lastFailedSess {
+				continue
+			}
+			post(func() {
+				st.webBusy = true
+				st.webStatus = "检测到登录凭证，正在验证账号…"
+				st.webErr = ""
+			})
+			ictx, icancel := context.WithTimeout(ctx, biliRequestTimeout)
+			acc, ierr := svc.ImportCookie(ictx, cookieStr)
+			icancel()
+			if ctx.Err() != nil {
+				return
+			}
+			if ierr == nil {
+				post(func() {
+					st.webBusy = false
+					a.biliOnLoginSuccess(acc)
+				})
+				return
+			}
+			lastFailedSess = sessdata
+			errStr := ierr.Error()
+			post(func() {
+				st.webBusy = false
+				st.webStatus = "登录凭证验证未通过，请重新登录"
+				st.webErr = errStr
+			})
+		}
+	}()
+}
+
+func (a *app) biliImportWebViewCookiesNow() {
+	b := a.bili
+	if b == nil || b.svc == nil {
+		return
+	}
+	st := biliLoginStateOf(b)
+	if st.webBusy || st.webView == nil {
+		return
+	}
+	st.webBusy = true
+	st.webErr = ""
+	st.webStatus = "正在读取网页 Cookie…"
+	gen := st.webGen
+	svc := b.svc
+	webSess := st.webSession
+	p := st.webView.Page()
+	readCookies := biliReadWebCookiesFn
+	go func() {
+		list, err := readCookies(webSess)
+		if err != nil {
+			errStr := err.Error()
+			a.post(func() {
+				if a.bili != b || st.webGen != gen {
+					return
+				}
+				st.webBusy = false
+				st.webStatus = "读取网页 Cookie 失败"
+				st.webErr = errStr
+			})
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
+		defer cancel()
+		acTime := biliReadACTimeValue(ctx, p)
+		cookieStr, sessdata := biliExtractWebCookies(list, acTime, time.Now())
+		if sessdata == "" {
+			a.post(func() {
+				if a.bili != b || st.webGen != gen {
+					return
+				}
+				st.webBusy = false
+				st.webStatus = "尚未检测到 SESSDATA，请先在网页中完成登录"
+			})
+			return
+		}
+		acc, ierr := svc.ImportCookie(ctx, cookieStr)
+		a.post(func() {
+			if a.bili != b || st.webGen != gen {
+				return
+			}
+			st.webBusy = false
+			if ierr != nil {
+				st.webStatus = "导入网页凭证失败"
+				st.webErr = ierr.Error()
+				return
+			}
+			a.biliOnLoginSuccess(acc)
+		})
+	}()
+}
+
+func (a *app) biliSubmitCookieImport() {
+	b := a.ensureBili()
+	if b == nil || b.svc == nil {
+		return
+	}
+	st := biliLoginStateOf(b)
+	if st.cookieBusy {
+		return
+	}
+	raw := strings.TrimSpace(st.cookieInput)
+	if raw == "" {
+		st.cookieErr = "请先粘贴包含 SESSDATA 的 B 站 Cookie"
+		return
+	}
+	st.cookieBusy = true
+	st.cookieErr = ""
+	st.cookieGen++
+	gen := st.cookieGen
+	svc := b.svc
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
+		acc, err := svc.ImportCookie(ctx, raw)
+		cancel()
+		a.post(func() {
+			if a.bili != b || st.cookieGen != gen {
+				return
+			}
+			st.cookieBusy = false
+			if err != nil {
+				st.cookieErr = err.Error()
+				return
+			}
+			st.cookieInput = ""
+			a.biliOnLoginSuccess(acc)
+		})
 	}()
 }
 
@@ -443,29 +900,87 @@ func (a *app) biliModalOpen() bool {
 	return false
 }
 
-// biliLoginDialog renders the Bilibili Web QR scan login modal.
+// biliLoginDialog renders the Bilibili login modal supporting QR scan,
+// built-in WebView login, and Cookie paste import.
 func (a *app) biliLoginDialog(c *ui.Context) {
 	b := a.bili
 	if a.mode != modeBili || b == nil || !b.loginOpen {
 		return
 	}
+	st := biliLoginStateOf(b)
+	_, winH := c.Size()
+	isWeb := st.tab == biliAuthTabWeb
+	panelW := onOff[float32](isWeb, 540, 396)
+
 	dlg := ui.DialogBase(c.Key("bili-login"), &b.loginOpen, func(back, panel ui.Element) {
 		back.Background(ui.RGBA(0, 0, 0, 0.56))
-		panel.Width(356).Padding(22, 24).Gap(14).Radius(18).
-			AlignItems(ui.Center).Background(pal.popover).Border(1, pal.popoverBd).
-			Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("扫码登录 bilibili"))
+		panel.Width(panelW).Padding(20, 22).Gap(14).Radius(18).
+			AlignItems(ui.Stretch).Background(pal.popover).Border(1, pal.popoverBd).
+			Shadow(0, 20, 48, -12, pal.cardShadow).Label(tl("登录 bilibili"))
+		if isWeb {
+			panel.Height(min(620, max(460, winH-56)))
+		}
+
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Children(func() {
 				if biliLogo != nil {
 					ui.Image(c, biliLogo).Size(22, 22).Radius(6).Fit(ui.Cover)
 				}
-				ui.Text(c, tl("扫码登录 bilibili")).FontSize(15.5).FontWeight(700).TextColor(pal.strong)
+				ui.Text(c, tl("登录 bilibili")).FontSize(15.5).FontWeight(700).TextColor(pal.strong)
 			})
 			if iconButton(c.Key("bili-login-close"), iconClose, 16, pal.muted, "关闭").Clicked() {
 				a.biliCloseLogin()
 			}
 		})
 
+		ui.Row(c.Key("bili-auth-tabs")).Padding(3).Gap(3).Radius(10).
+			Background(onOff(pal.dark, ui.RGBA(0, 0, 0, 0.28), ui.RGBA(17, 20, 30, 0.06))).
+			Border(1, pal.hairline).Children(func() {
+			for _, tb := range []struct {
+				id    biliAuthTab
+				key   string
+				label string
+			}{
+				{biliAuthTabQR, "qr", "扫码登录"},
+				{biliAuthTabWeb, "web", "网页登录"},
+				{biliAuthTabCookie, "cookie", "Cookie 登录"},
+			} {
+				tabID := tb.id
+				on := st.tab == tabID
+				btn := ui.ButtonBase(c.Key("bili-auth-tab:" + tb.key)).Height(28).Radius(7).Grow(1).Center().
+					FocusRing(false).AccessSelected(on).Label(tl(tb.label))
+				switch {
+				case on:
+					btn.Background(onOff(pal.dark, ui.Hex("#2c2e38"), ui.Hex("#ffffff")))
+				case btn.Hovered():
+					btn.Background(pal.hover)
+				}
+				btn.Children(func() {
+					ui.Text(c, tl(tb.label)).FontSize(12.5).FontWeight(onOff(on, 600, 500)).
+						TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+				})
+				if btn.Clicked() {
+					a.biliSwitchAuthTab(tabID)
+				}
+			}
+		})
+
+		switch st.tab {
+		case biliAuthTabQR:
+			a.biliLoginQRBody(c, b)
+		case biliAuthTabWeb:
+			a.biliLoginWebBody(c, st)
+		case biliAuthTabCookie:
+			a.biliLoginCookieBody(c, st)
+		}
+	})
+	if dlg.Dismissed() {
+		a.biliCloseLogin()
+	}
+}
+
+func (a *app) biliLoginQRBody(c *ui.Context, b *biliApp) {
+	ui.Column(c.Key("bili-qr-body")).AlignItems(ui.Center).Gap(12).Children(func() {
 		ui.Text(c, tl("登录后解锁 1080P+/4K DASH 高清画质、AI 字幕、云端进度及完整互动")).
 			FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
 
@@ -520,13 +1035,81 @@ func (a *app) biliLoginDialog(c *ui.Context) {
 			}
 		})
 	})
-	if dlg.Dismissed() {
-		a.biliCloseLogin()
-	}
+}
+
+func (a *app) biliLoginWebBody(c *ui.Context, st *biliLoginState) {
+	ui.Column(c.Key("bili-web-body")).Grow(1).MinHeight(0).Gap(10).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			if st.webStatus != "" {
+				ui.Text(c, tl(st.webStatus)).FontSize(12).TextColor(pal.muted).Grow(1).Shrink(1).MinWidth(0).MaxLines(2)
+			} else {
+				ui.Spacer(c)
+			}
+			if ui.Button(c.Key("bili-web-import"), tl(onOff(st.webBusy, "验证中…", "已完成登录，导入凭证"))).
+				Disabled(st.webBusy || st.webView == nil).Clicked() {
+				a.biliImportWebViewCookiesNow()
+			}
+		})
+		if st.webErr != "" {
+			ui.Text(c, tl(st.webErr)).FontSize(11.5).TextColor(biliAccent).MaxLines(2)
+		}
+		if st.webView != nil {
+			ui.WebView(c.Key("bili-web-login-view"), st.webView).FillWidth().Grow(1)
+		} else {
+			ui.Column(c.Key("bili-web-fallback")).FillWidth().Grow(1).Center().Gap(12).Padding(24).Radius(12).Background(pal.hover).Children(func() {
+				ui.Text(c, tl(biliFirstNonEmpty(st.webStatus, "正在准备 B 站网页登录…"))).
+					FontSize(13).TextColor(pal.muted).TextAlign(ui.Center).MaxLines(3)
+				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+					if ui.Button(c.Key("bili-web-to-cookie"), tl("改用 Cookie 登录")).Clicked() {
+						a.biliSwitchAuthTab(biliAuthTabCookie)
+					}
+					if ui.Button(c.Key("bili-web-to-qr"), tl("返回扫码登录")).Clicked() {
+						a.biliSwitchAuthTab(biliAuthTabQR)
+					}
+				})
+			})
+		}
+	})
+}
+
+func (a *app) biliLoginCookieBody(c *ui.Context, st *biliLoginState) {
+	ui.Column(c.Key("bili-cookie-body")).Gap(12).Children(func() {
+		ui.Text(c, tl("粘贴包含 SESSDATA 与 bili_jct 的 Cookie（支持 Header 或 JSON 格式）")).
+			FontSize(12).LineHeight(1.45).TextColor(pal.muted)
+
+		focused := c.Focused(st.cookieBox)
+		ui.Row(c.Key("bili-cookie-wrap")).Height(38).PaddingX(12).Radius(10).AlignItems(ui.Center).
+			Background(onOff(focused, pal.searchFocus, pal.searchTint)).
+			Border(1, onOff(focused, pal.focusBorder, pal.searchBorder)).Children(func() {
+			in := ui.TextInputBase(c.Key("bili-cookie-input"), &st.cookieInput).Bind(&st.cookieBox).Grow(1).
+				Placeholder(tl("SESSDATA=...; bili_jct=...; DedeUserID=...")).FontSize(13).Label(tl("B 站 Cookie 输入框"))
+			if in.Submitted() && !in.Composing() {
+				a.biliSubmitCookieImport()
+			}
+		})
+
+		if st.cookieErr != "" {
+			ui.Text(c, tl(st.cookieErr)).FontSize(12).TextColor(biliAccent).MaxLines(3)
+		}
+
+		ui.Row(c).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c.Key("bili-cookie-paste"), tl("粘贴")).Disabled(st.cookieBusy).Clicked() {
+				st.cookieInput = strings.TrimSpace(biliReadClipboardFn())
+				st.cookieErr = ""
+			}
+			if ui.Button(c.Key("bili-cookie-submit"), tl(onOff(st.cookieBusy, "验证中…", "导入并验证"))).
+				Disabled(st.cookieBusy).Clicked() {
+				a.biliSubmitCookieImport()
+			}
+			if ui.Button(c.Key("bili-cookie-cancel"), tl("取消")).Clicked() {
+				a.biliCloseLogin()
+			}
+		})
+	})
 }
 
 // biliAccountDialog shows the signed-in Bilibili user profile, multi-account
-// switcher, VIP HD borrowing notice, add-account QR trigger, and logout action.
+// switcher, VIP HD borrowing notice, add-account login trigger, and logout action.
 func (a *app) biliAccountDialog(c *ui.Context) {
 	b := a.bili
 	if a.mode != modeBili || b == nil || !b.accountOpen {

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/egoist/mygo"
+
 	"douyin/internal/bili"
 )
 
@@ -239,5 +241,149 @@ func TestBiliPlayerQualityMenuShowsBorrowedVIPAndSelects4K(t *testing.T) {
 	}
 	if got := tl("高清视频流将自动优先使用大会员账号 大会员大号"); got != "HD streams automatically prefer Big VIP account 大会员大号" {
 		t.Fatalf("English VIP account hint = %q", got)
+	}
+}
+
+func TestBiliLoginDialogCookieImportAndMultiAccount(t *testing.T) {
+	_, client := newTestBiliMultiAccountServer(t)
+	a, tt, _ := newBiliTestApp(t, client)
+	a.mode = modeBili
+	b := a.ensureBili()
+	b.qrPollInterval = time.Hour
+	tt.Frame()
+
+	waitUntil(t, a, tt, "active normal account shown", func() bool {
+		return b.signedIn && b.account.MID == 1001 && tt.HasText("日常小号")
+	})
+
+	// Open account dialog and trigger "+ 添加账号".
+	if err := tt.Click("日常小号"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("+ 添加账号"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !b.loginOpen {
+		t.Fatal("expected login dialog open")
+	}
+	for _, tab := range []string{"扫码登录", "网页登录", "Cookie 登录"} {
+		if !tt.HasText(tab) {
+			t.Fatalf("login dialog missing tab %q; texts=%q", tab, tt.Texts())
+		}
+	}
+
+	// Switch to 网页登录 in headless mode (a.win == nil): must show clear fallback and offer Cookie switch.
+	if err := tt.Click("网页登录"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("需要桌面窗口才能打开内置网页登录，请切换至 Cookie 登录或扫码登录") {
+		t.Fatalf("expected headless web login fallback; texts=%q", tt.Texts())
+	}
+	if err := tt.Click("改用 Cookie 登录"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !tt.HasText("粘贴包含 SESSDATA 与 bili_jct 的 Cookie（支持 Header 或 JSON 格式）") {
+		t.Fatalf("expected Cookie login hint; texts=%q", tt.Texts())
+	}
+
+	origClip := biliReadClipboardFn
+	t.Cleanup(func() { biliReadClipboardFn = origClip })
+	var clipVal string
+	biliReadClipboardFn = func() string { return clipVal }
+
+	// 1. Missing SESSDATA surfaces clear validation error without disturbing existing accounts.
+	clipVal = "bili_jct=ONLY_CSRF; DedeUserID=3003"
+	if err := tt.Click("粘贴"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("导入并验证"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "missing SESSDATA error shown", func() bool {
+		return tt.HasText("未在 Cookie 中找到 SESSDATA，请检查粘贴内容")
+	})
+	if !b.loginOpen || len(client.Accounts()) != 2 || b.account.MID != 1001 {
+		t.Fatalf("missing SESSDATA corrupted state: loginOpen=%v accounts=%d mid=%d", b.loginOpen, len(client.Accounts()), b.account.MID)
+	}
+
+	// 2. Expired SESSDATA rejected by /nav surfaces clear error and preserves existing accounts.
+	clipVal = "SESSDATA=EXPIRED_TOKEN; bili_jct=BAD_CSRF"
+	if err := tt.Click("粘贴"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("导入并验证"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "expired cookie error shown", func() bool {
+		return tt.HasText("Cookie 无效或已过期，请重新获取并包含有效的 SESSDATA")
+	})
+	if !b.loginOpen || len(client.Accounts()) != 2 || b.account.MID != 1001 {
+		t.Fatalf("expired cookie corrupted state: loginOpen=%v accounts=%d mid=%d", b.loginOpen, len(client.Accounts()), b.account.MID)
+	}
+
+	// 3. Valid Cookie header adds and activates 3rd account while keeping previous 2 saved accounts.
+	clipVal = "Cookie: SESSDATA=SESS_THIRD; bili_jct=CSRF_THIRD; DedeUserID=3003; ac_time_value=AC_THIRD"
+	if err := tt.Click("粘贴"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("导入并验证"); err != nil {
+		t.Fatal(err)
+	}
+	var sawToast bool
+	waitUntil(t, a, tt, "3rd account imported via Cookie", func() bool {
+		if a.toast == "已登录 B 站：三号测试" || tt.HasText("已登录 B 站：三号测试") {
+			sawToast = true
+		}
+		return !b.loginOpen && b.signedIn && b.account.MID == 3003 && b.account.Name == "三号测试"
+	})
+	if !sawToast {
+		t.Fatalf("expected login success toast %q", "已登录 B 站：三号测试")
+	}
+	accs := client.Accounts()
+	if len(accs) != 3 {
+		t.Fatalf("saved accounts len = %d, want 3 (existing accounts must be preserved)", len(accs))
+	}
+	var found3 bool
+	for _, acc := range accs {
+		if acc.MID == "3003" {
+			found3 = true
+			if !acc.Active || acc.Session.BiliJCT != "CSRF_THIRD" || acc.Session.RefreshToken != "AC_THIRD" {
+				t.Fatalf("imported saved account 3003 = %+v", acc)
+			}
+		}
+	}
+	if !found3 {
+		t.Fatalf("account 3003 missing from saved accounts: %+v", accs)
+	}
+}
+
+func TestBiliExtractWebCookies(t *testing.T) {
+	now := time.Now()
+	list := []mygo.Cookie{
+		{Name: "SESSDATA", Value: "OTHER", Domain: ".example.com"},
+		{Name: "SESSDATA", Value: "EXPIRED", Domain: ".bilibili.com", Expires: now.Add(-time.Minute)},
+		{Name: "SESSDATA", Value: "SUB_SESS", Domain: "passport.bilibili.com", Expires: now.Add(time.Hour)},
+		{Name: "SESSDATA", Value: "ROOT_SESS", Domain: ".bilibili.com", Expires: now.Add(time.Hour)},
+		{Name: "bili_jct", Value: "ROOT_CSRF", Domain: ".bilibili.com"},
+		{Name: "DedeUserID", Value: "4242", Domain: ".bilibili.com"},
+	}
+	cookieStr, sess := biliExtractWebCookies(list, "AC_FROM_LS", now)
+	if sess != "ROOT_SESS" {
+		t.Fatalf("sess = %q, want ROOT_SESS", sess)
+	}
+	for _, want := range []string{"SESSDATA=ROOT_SESS", "bili_jct=ROOT_CSRF", "DedeUserID=4242", "ac_time_value=AC_FROM_LS"} {
+		if !strings.Contains(cookieStr, want) {
+			t.Fatalf("cookieStr %q missing %q", cookieStr, want)
+		}
+	}
+	if gotStr, gotSess := biliExtractWebCookies([]mygo.Cookie{{Name: "bili_jct", Value: "ONLY", Domain: ".bilibili.com"}}, "", now); gotStr != "" || gotSess != "" {
+		t.Fatalf("expected empty result without SESSDATA, got %q %q", gotStr, gotSess)
 	}
 }
