@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -109,6 +110,7 @@ type settings struct {
 	ClearScreen    bool    `json:"clearScreen,omitempty"`    // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
 	DockLabels     bool    `json:"dockLabels,omitempty"`     // 侧栏显示文字: each dock entry's name under its icon (#151)
 	DockAway       bool    `json:"dockAway,omitempty"`       // 播放时隐藏侧栏: collapse the left dock while a video plays (#331)
+	SoftwareRender bool    `json:"softwareRender,omitempty"` // Windows 兼容渲染模式 (MYGO_GPU=0, #457)
 	UIScale        float32 `json:"uiScale,omitempty"`        // 界面大小, one of uiScales; 0 for 100%
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
@@ -234,6 +236,7 @@ func (s settings) equal(other settings) bool {
 		s.ClearScreen == other.ClearScreen &&
 		s.DockLabels == other.DockLabels &&
 		s.DockAway == other.DockAway &&
+		s.SoftwareRender == other.SoftwareRender &&
 		s.UIScale == other.UIScale &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
 		s.BossKey == other.BossKey
@@ -373,6 +376,7 @@ func (a *app) loadSettings(file string) {
 	a.setClear(s.ClearScreen)
 	a.dockLabels = s.DockLabels
 	a.dockAwayWhilePlaying = s.DockAway
+	a.softwareRender = s.SoftwareRender
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
 	}
@@ -489,6 +493,7 @@ func (a *app) current() settings {
 		ClearScreen:      a.clear,
 		DockLabels:       a.dockLabels,
 		DockAway:         a.dockAwayWhilePlaying,
+		SoftwareRender:   a.softwareRender,
 		UIScale:          onOff(a.uiScale == 1, 0, a.uiScale),
 		KeyBindings:      a.keyOverrides,
 		BossKey:          bossKey,
@@ -1478,6 +1483,13 @@ func (a *app) settingsBody(c *ui.Context) {
 					ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(a.seeThrough*100)))).FontSize(13).TextColor(pal.muted).Width(36)
 				})
 			})
+			if runtime.GOOS == "windows" {
+				row("兼容渲染模式（禁用 GPU 界面渲染）", "遇到画面泛白、过曝、花屏或与游戏监控叠加层冲突时开启，重启后生效", func() {
+					if ui.Switch(c.Key("softwareRender"), &a.softwareRender).Label(tl("兼容渲染模式开关")).Changed() {
+						a.toast = tl(onOff(a.softwareRender, "已开启兼容渲染模式，重启 Jvideo 后生效", "已恢复 GPU 加速渲染，重启 Jvideo 后生效"))
+					}
+				})
+			}
 		})
 
 	case settingsChannels:

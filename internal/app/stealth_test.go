@@ -163,3 +163,96 @@ func TestStealthButton(t *testing.T) {
 		t.Fatal("关闭隐身模式 left it on")
 	}
 }
+
+// #370: stealth hiding automatically pauses active playback and resumes it
+// when the window reveals, without unpausing playback the user already paused
+// or resuming when hidden away by tray / boss-key / minimize.
+func TestStealthAutoPauseAndResume(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 1)
+	ready(t, p.list[0])
+	a := withRoots(&app{pages: []*page{p}})
+	win := &fakeStealthWin{bounds: mygo.Rectangle{X: 100, Y: 100, Width: 800, Height: 600}, opacity: 1, shadow: true}
+	in, out := mygo.Point{X: 400, Y: 300}, mygo.Point{X: 1000, Y: 50}
+	now := time.Unix(2000, 0)
+	step := func(pt mygo.Point, hold bool, after time.Duration) {
+		now = now.Add(after)
+		a.stealthApply(win, pt, hold, now)
+	}
+
+	a.stealth.on = true
+	if a.paused {
+		t.Fatal("expected playback initially running")
+	}
+
+	// 1. Pointer leaves -> after stealthDelay, window hides and playback pauses.
+	step(out, false, stealthTick)
+	if a.paused || a.stealth.hid != nil {
+		t.Fatalf("hid/paused before delay: paused=%v hid=%v", a.paused, a.stealth.hid)
+	}
+	step(out, false, stealthDelay)
+	if !a.paused || a.stealth.hid != win {
+		t.Fatalf("after hide: paused=%v hid=%v; want paused=true, hid=win", a.paused, a.stealth.hid)
+	}
+
+	// 2. Pointer returns -> window shows and playback resumes.
+	step(in, false, stealthTick)
+	if a.paused || a.stealth.hid != nil {
+		t.Fatalf("after reveal: paused=%v hid=%v; want paused=false, hid=nil", a.paused, a.stealth.hid)
+	}
+
+	// 3. User manually pauses -> hide & reveal must keep playback paused.
+	a.toggle()
+	if !a.paused {
+		t.Fatal("expected manual pause")
+	}
+	step(out, false, stealthTick)
+	step(out, false, stealthDelay)
+	if !a.paused || a.stealth.hid != win {
+		t.Fatalf("manual pause hidden: paused=%v hid=%v", a.paused, a.stealth.hid)
+	}
+	step(in, false, stealthTick)
+	if !a.paused || a.stealth.hid != nil {
+		t.Fatalf("manual pause should remain paused after reveal: paused=%v hid=%v", a.paused, a.stealth.hid)
+	}
+
+	// 4. Turning stealth off while hidden restores window and resumes playback.
+	a.toggle()
+	step(out, false, stealthTick)
+	step(out, false, stealthDelay)
+	if !a.paused {
+		t.Fatal("expected pause on hide before turning stealth off")
+	}
+	a.stealth.on = false
+	step(out, false, stealthTick)
+	if a.paused || a.stealth.hid != nil {
+		t.Fatalf("stealth off while hidden: paused=%v hid=%v; want resumed and shown", a.paused, a.stealth.hid)
+	}
+
+	// 5. Tray / boss hide while stealth-hidden does not resume playback.
+	a.stealth.on = true
+	step(out, false, stealthTick)
+	step(out, false, stealthDelay)
+	if !a.paused {
+		t.Fatal("expected pause before tray hide")
+	}
+	a.inTray = true
+	step(out, true, stealthTick)
+	if !a.paused || a.stealth.hid != nil {
+		t.Fatalf("inTray while stealth-hidden: paused=%v hid=%v; want paused=true, hid=nil", a.paused, a.stealth.hid)
+	}
+	a.inTray = false
+
+	// 6. Minimized window while stealth-hidden does not resume playback.
+	a.toggle()
+	step(out, false, stealthTick)
+	step(out, false, stealthDelay)
+	if !a.paused {
+		t.Fatal("expected pause before minimize")
+	}
+	win.minimized = true
+	step(out, false, stealthTick)
+	if !a.paused || a.stealth.hid != nil {
+		t.Fatalf("minimized while stealth-hidden: paused=%v hid=%v; want paused=true, hid=nil", a.paused, a.stealth.hid)
+	}
+}

@@ -641,8 +641,8 @@ func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
 		if a.win != nil {
 			a.win.Hide()
 			mygo.App.Dock.Hide()
-			a.syncFollowAway()
 		}
+		a.syncFollowAway()
 		return true
 	}
 	a.hibernateForTray()

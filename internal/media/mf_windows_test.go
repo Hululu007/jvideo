@@ -383,3 +383,83 @@ func TestSplitAudioParkedLoopAndRestoreSync(t *testing.T) {
 		t.Fatalf("Frame() err = %v after parkedEnded, want io.EOF", err)
 	}
 }
+
+// #440: entering parked mode while a looping split-audio stream is briefly
+// paused mid-video must resume from the current position rather than seeking
+// back to 0 (which would look like a loop and skip the video prematurely).
+// When the audio already reached the end before parking, it loops back to 0.
+func TestSplitAudioParkedMidVideoDoesNotJumpToZero(t *testing.T) {
+	l, _ := reenteringLive(t)
+	l.paused = false
+	l.loop = true
+
+	dec := &silentPCMDecoder{frames: int64(sampleRate) * 2} // 2s clip
+	ap := audio.NewPlayer(dec)
+	ap.SetVolume(0)
+	l.split = &splitAudio{
+		split: fakeSplitSource{dur: 2 * time.Second},
+		p:     ap,
+	}
+	l.split.attachEnd(l)
+
+	// Paused mid-video at 1s: enterParkedLocked resumes from ~1s, not 0.
+	ap.Seek(time.Second)
+	l.mu.Lock()
+	l.split.enterParkedLocked(l, time.Now())
+	l.mu.Unlock()
+	if !ap.Playing() {
+		t.Fatal("enterParkedLocked did not start mid-video looping split audio")
+	}
+	if pos := l.Position(); pos < 900*time.Millisecond {
+		t.Fatalf("mid-video enterParkedLocked jumped backward to %v, want >= 900ms", pos)
+	}
+
+	// Paused at the end (>= dur - splitResync): enterParkedLocked loops to 0.
+	ap.Pause()
+	ap.Seek(1900 * time.Millisecond)
+	l.mu.Lock()
+	l.split.enterParkedLocked(l, time.Now())
+	l.mu.Unlock()
+	if !ap.Playing() {
+		t.Fatal("enterParkedLocked did not restart at-end looping split audio")
+	}
+	if pos := l.Position(); pos > 500*time.Millisecond {
+		t.Fatalf("at-end enterParkedLocked did not seek to 0: pos = %v", pos)
+	}
+}
+
+// #439: a newly opened non-looping split-audio stream started while unseen
+// transitions into parked audio-master mode via onVideoUnseen, plays audio to
+// completion, and reports Ended() == true and Frame() == io.EOF with no UI
+// frame ever rendered.
+func TestSplitAudioNewlyOpenedUnseenPlaysAndEnds(t *testing.T) {
+	l, _ := reenteringLive(t)
+	l.loop = false
+
+	dec := &silentPCMDecoder{frames: int64(sampleRate) * 3 / 10} // 300ms clip
+	ap := audio.NewPlayer(dec)
+	ap.SetVolume(0)
+	l.split = &splitAudio{
+		split: fakeSplitSource{dur: 300 * time.Millisecond},
+		p:     ap,
+	}
+	l.split.attachEnd(l)
+
+	l.SetMuted(false)
+	l.Play()
+	l.onVideoUnseen(l.Player())
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if l.Ended() {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !l.Ended() {
+		t.Fatal("newly opened unseen split-audio stream did not report Ended() after audio EOF")
+	}
+	if _, err := l.Frame(); err != io.EOF {
+		t.Fatalf("Frame() err = %v after unseen audio EOF, want io.EOF", err)
+	}
+}

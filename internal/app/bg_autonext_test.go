@@ -220,3 +220,78 @@ func TestFollowAwayLifecycleAndCleanup(t *testing.T) {
 		t.Fatal("third followAway stop channel was not closed on restore")
 	}
 }
+
+// #440: Douyin with 连播 and 缩到托盘时继续播放 enabled must advance across
+// multiple videos and keep each new video actively playing while hidden in the
+// tray with no UI frames rendered.
+func TestDouyinTrayAutoNextMultiVideo(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 3)
+	a := withRoots(&app{
+		pages:            []*page{p},
+		autoNext:         true,
+		closeToTray:      true,
+		trayKeepsPlaying: true,
+		posted:           make(chan func(), 64),
+	})
+	t.Cleanup(func() { a.followAway(false) })
+
+	ready(t, p.list[0])
+	t.Cleanup(func() {
+		for _, s := range p.list {
+			if s.vp != nil {
+				s.vp.Close()
+			}
+		}
+	})
+	a.sync()
+
+	// Hide to tray keeping playback on.
+	if !a.hideToTrayWithMode(true, false) || a.paused {
+		t.Fatalf("hideToTrayWithMode(true): paused=%v", a.paused)
+	}
+	if !a.inTray || a.trayHibernated {
+		t.Fatalf("inTray=%v trayHibernated=%v, want true/false", a.inTray, a.trayHibernated)
+	}
+	if a.awayStop == nil {
+		t.Fatal("followAway did not start in tray with trayKeepsPlaying enabled")
+	}
+
+	advanceVideo := func(wantIdx int) {
+		t.Helper()
+		cur := p.list[p.idx]
+		cur.resume = 12 * time.Second
+		a.followVideo()
+		cur.resume = 100 * time.Millisecond
+		a.followVideo()
+
+		drainPostedUntil(t, a, 2*time.Second, func() bool {
+			return p.idx == wantIdx
+		})
+
+		// Simulate the newly selected video finishing prepare() in the background.
+		next := p.list[wantIdx]
+		if next.vp == nil {
+			ready(t, next)
+			a.fill()
+		}
+		if next.vp == nil || !next.vp.Playing() || a.paused {
+			t.Fatalf("video %d not actively playing after tray auto-next: vp=%v playing=%v paused=%v",
+				wantIdx, next.vp != nil, next.vp != nil && next.vp.Playing(), a.paused)
+		}
+	}
+
+	// Video 1 loops -> advances to Video 2 and plays; Video 2 loops -> Video 3 and plays.
+	advanceVideo(1)
+	advanceVideo(2)
+
+	// Disabling trayKeepsPlaying hibernates on tray hide, pauses, and stops followAway.
+	a.trayKeepsPlaying = false
+	a.hideToTrayWithMode(false, false)
+	if !a.paused {
+		t.Fatal("hideToTrayWithMode(false) did not pause when trayKeepsPlaying is off")
+	}
+	if a.awayStop != nil {
+		t.Fatal("followAway stayed running after tray hibernation paused playback")
+	}
+}
