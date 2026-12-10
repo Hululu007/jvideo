@@ -25,8 +25,9 @@ import (
 type stubBiliService struct {
 	mu sync.Mutex
 
-	recommendFn func(ctx context.Context, freshIdx int) ([]bili.Video, error)
-	regionFn    func(ctx context.Context, tid int, page int) ([]bili.Video, bool, error)
+	recommendFn    func(ctx context.Context, freshIdx int) ([]bili.Video, error)
+	appRecommendFn func(ctx context.Context, idx int, pull bool) ([]bili.Video, error)
+	regionFn       func(ctx context.Context, tid int, page int) ([]bili.Video, bool, error)
 	popularFn   func(ctx context.Context, page int) ([]bili.Video, bool, error)
 	rankingFn   func(ctx context.Context, rid int) ([]bili.Video, error)
 	searchFn    func(ctx context.Context, keyword string, page int) ([]bili.Video, bool, error)
@@ -47,6 +48,7 @@ type stubBiliService struct {
 	navFn           func(ctx context.Context) (bili.Account, bool, error)
 	qrGenerateFn    func(ctx context.Context) (bili.QRCode, error)
 	qrPollFn        func(ctx context.Context, key string) (bili.QRPollResult, error)
+	importCookieFn  func(ctx context.Context, raw string) (bili.Account, error)
 	refreshCookieFn func(ctx context.Context) (bool, error)
 	logoutFn        func(ctx context.Context) error
 	playerInfoFn    func(ctx context.Context, bvid string, cid int64) (bili.PlayerInfo, error)
@@ -58,7 +60,11 @@ type stubBiliService struct {
 	tripleVideoFn   func(ctx context.Context, bvid string) (bili.VideoRelation, error)
 	favFoldersFn    func(ctx context.Context, aid int64) ([]bili.FavFolder, error)
 	favoriteVideoFn func(ctx context.Context, aid int64, addIDs, delIDs []int64) error
+	batchDelFavFn   func(ctx context.Context, folderID int64, aids []int64) error
+	moveFavFn       func(ctx context.Context, srcFolderID, dstFolderID int64, aids []int64) error
+	cleanInvalidFn  func(ctx context.Context, folderID int64) error
 	followAuthorFn  func(ctx context.Context, mid int64, follow bool) error
+	blockAuthorFn   func(ctx context.Context, mid int64, blocked bool) error
 	postCommentFn   func(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (bili.Comment, error)
 	likeCommentFn   func(ctx context.Context, aid, rpid int64, like bool) error
 	sendDanmakuFn   func(ctx context.Context, aid, cid int64, at time.Duration, text string, color uint32, mode int) (int64, error)
@@ -102,6 +108,16 @@ func (s *stubBiliService) Recommend(ctx context.Context, freshIdx int) ([]bili.V
 	s.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, freshIdx)
+	}
+	return nil, nil
+}
+
+func (s *stubBiliService) AppRecommend(ctx context.Context, idx int, pull bool) ([]bili.Video, error) {
+	s.mu.Lock()
+	fn := s.appRecommendFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, idx, pull)
 	}
 	return nil, nil
 }
@@ -298,6 +314,16 @@ func (s *stubBiliService) QRPoll(ctx context.Context, key string) (bili.QRPollRe
 	return bili.QRPollResult{Status: bili.QRWaiting, Message: "等待扫码"}, nil
 }
 
+func (s *stubBiliService) ImportCookie(ctx context.Context, raw string) (bili.Account, error) {
+	s.mu.Lock()
+	fn := s.importCookieFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, raw)
+	}
+	return bili.Account{}, nil
+}
+
 func (s *stubBiliService) CheckAndRefreshCookie(ctx context.Context) (bool, error) {
 	s.mu.Lock()
 	fn := s.refreshCookieFn
@@ -410,12 +436,52 @@ func (s *stubBiliService) FavoriteVideo(ctx context.Context, aid int64, addIDs, 
 	return nil
 }
 
+func (s *stubBiliService) BatchDeleteFavResources(ctx context.Context, folderID int64, aids []int64) error {
+	s.mu.Lock()
+	fn := s.batchDelFavFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, folderID, aids)
+	}
+	return nil
+}
+
+func (s *stubBiliService) MoveFavResources(ctx context.Context, srcFolderID, dstFolderID int64, aids []int64) error {
+	s.mu.Lock()
+	fn := s.moveFavFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, srcFolderID, dstFolderID, aids)
+	}
+	return nil
+}
+
+func (s *stubBiliService) CleanInvalidFavResources(ctx context.Context, folderID int64) error {
+	s.mu.Lock()
+	fn := s.cleanInvalidFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, folderID)
+	}
+	return nil
+}
+
 func (s *stubBiliService) FollowAuthor(ctx context.Context, mid int64, follow bool) error {
 	s.mu.Lock()
 	fn := s.followAuthorFn
 	s.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, mid, follow)
+	}
+	return nil
+}
+
+func (s *stubBiliService) SetAuthorBlocked(ctx context.Context, mid int64, blocked bool) error {
+	s.mu.Lock()
+	fn := s.blockAuthorFn
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, mid, blocked)
 	}
 	return nil
 }

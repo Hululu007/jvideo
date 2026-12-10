@@ -591,18 +591,39 @@ type dockLook struct {
 	rowH       float32
 }
 
+const (
+	dockMinTop      = float32(topBarHeight + 10)
+	dockBottomClear = float32(16)
+)
+
 // dockFrame starts a mode's left dock of rows entries and divs dividers,
 // centred down a window winH high, and tells its entries how to look.
+// When the dock is taller than the safe vertical band in shorter windows,
+// its height is capped and its container becomes vertically scrollable.
 func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int) (ui.Element, dockLook) {
 	rowH := onOff(a.dockLabels, dockStackedH, dockRowH)
-	estH := 16 + float32(rows)*(rowH+5) + float32(divs)*9
-	if maxH := winH - 76; winH > 0 && rows > 0 && estH > maxH {
-		fit := (maxH - 16 - float32(divs)*9)/float32(rows) - 5
-		rowH = max(38, min(rowH, fit))
-		estH = 16 + float32(rows)*(rowH+5) + float32(divs)*9
-	}
 	look := dockLook{stacked: a.dockLabels, rowH: rowH}
-	dock := ui.Column(c.Key(key)).Absolute().Left(dockLeft).Top(max(66, (winH-estH)/2)).
+	estH := float32(16) + float32(rows)*rowH + float32(divs)*5
+	if children := rows + divs; children > 1 {
+		estH += float32(children-1) * 5
+	}
+	maxH := max(rowH+16, winH-dockMinTop-dockBottomClear)
+	overflow := winH > 0 && estH > maxH
+	dockH := estH
+	if overflow {
+		dockH = maxH
+	}
+	top := max(dockMinTop, (winH-dockH)/2)
+	if winH > 0 {
+		top = max(dockMinTop, min((winH-dockH)/2, winH-dockBottomClear-dockH))
+	}
+	var dock ui.Element
+	if overflow {
+		dock = ui.Scroll(c.Key(key)).Height(dockH).ScrollbarInsets(14, 2, 14, 0)
+	} else {
+		dock = ui.Column(c.Key(key))
+	}
+	dock.Absolute().Left(dockLeft).Top(top).
 		Padding(8, 7).Gap(5).Radius(22).Clip().AlignItems(ui.Stretch).
 		Background(pal.dockTint).Border(1, pal.dockBorder).
 		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
@@ -696,78 +717,5 @@ func dockRow(c *ui.Context, key string, icon *ui.SVG, label string, on bool, act
 // names as the pointer comes over it, or always under them (#151). The root
 // shown is marked; pressed again it is refreshed.
 func (a *app) dock(c *ui.Context, h float32) {
-	type dockItem struct {
-		key   string
-		icon  *ui.SVG
-		label string
-		page  *page
-		div   bool
-	}
-	var items []dockItem
-	if a.feed != nil {
-		items = append(items, dockItem{key: "feed", icon: iconSpark, label: "推荐", page: a.feed})
-	}
-	if a.picks != nil {
-		items = append(items, dockItem{key: "picks", icon: iconCompass, label: "精选", page: a.picks})
-	}
-	if a.follow != nil {
-		items = append(items, dockItem{key: "follow", icon: iconFollow, label: "关注", page: a.follow})
-	}
-	if a.friends != nil {
-		items = append(items, dockItem{key: "friends", icon: iconFriends, label: "朋友", page: a.friends})
-	}
-	if a.live != nil {
-		items = append(items, dockItem{key: "live", icon: iconLive, label: "直播", page: a.live})
-	}
-	if a.drama != nil {
-		items = append(items, dockItem{key: "drama", icon: iconDrama, label: "短剧", page: a.drama})
-	}
-	if a.lv.page != nil { // the videos of folders here (#273)
-		items = append(items, dockItem{key: "div2", div: true}, dockItem{key: "local", icon: iconFolder, label: "本地", page: a.lv.page})
-	}
-
-	root := a.pages[0]
-	// 历史 + 下载列表 + content roots + 私信 & 通知, with 2+ dividers.
-	rows, divs := 4, 2
-	for _, it := range items {
-		if it.div {
-			divs++
-		} else {
-			rows++
-		}
-	}
-	dock, look := a.dockFrame(c, "dock", h, rows, divs)
-	dock.Children(func() {
-		if dockRow(c, "dock:hist", iconHistory, "历史", a.hubUI.open, pal.strong, look, "") {
-			a.openHubHistory()
-		}
-		if dockActionRow(c, "dock:downloads", iconDownload, "下载列表", "下载列表", a.dl.open, pal.strong, look, a.activeDownloadCount(), "") {
-			a.dl.open = !a.dl.open
-		}
-		ui.Box(c.Key("div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
-		for _, it := range items {
-			if it.div {
-				ui.Box(c.Key("dock:" + it.key)).Height(1).Margin(2, 10).Background(pal.hairline)
-				continue
-			}
-			if dockRow(c, "dock:"+it.key, it.icon, it.label, it.page == root, pal.strong, look, "") && it.page != nil {
-				a.root(it.page)
-			}
-		}
-		ui.Box(c.Key("div-msg")).Height(1).Margin(2, 10).Background(pal.hairline)
-		if dockActionRow(c, "dock:dm", iconChat, "私信", onOff(a.dms != nil, "收起私信", "私信"), a.dms != nil, pal.strong, look, 0, "") {
-			if a.dms != nil {
-				a.dms = nil
-			} else {
-				a.openDMs()
-			}
-		}
-		if dockActionRow(c, "dock:bell", iconBell, "通知", onOff(a.notes != nil, "收起通知", "通知"), a.notes != nil, pal.strong, look, a.unread, "") {
-			if a.notes != nil {
-				a.notes = nil
-			} else {
-				a.openNotes()
-			}
-		}
-	})
+	a.renderDouyinDock(c, h)
 }

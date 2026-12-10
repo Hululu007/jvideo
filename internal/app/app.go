@@ -268,6 +268,8 @@ func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned, cl
 func (a *app) setClear(on bool) {
 	a.clear = on
 	if on {
+		a.chaptersOpen = false
+		a.scaleOpen = false
 		a.stageHUD.activeAt = time.Time{}
 		if a.hg != nil && a.hg.player != nil {
 			a.hg.player.hud.activeAt = time.Time{}
@@ -470,6 +472,10 @@ type app struct {
 	qualityOpen         bool           // the bar's menus
 	speedOpen           bool
 	volumeOpen          bool
+	chaptersOpen        bool
+	chaptersReveal      bool
+	scaleOpen           bool
+	dyScale             dyScaleMode
 	volumeRect          ui.Rect      // the volume slider's box as laid out last, so the speaker and it hover as one
 	volumeHeld          bool         // the volume slider pressed: it stays open while the drag strays
 	pip                 *mygo.Window // 小窗, which shows the current video over other windows
@@ -526,6 +532,9 @@ type app struct {
 	// 播放时隐藏侧栏: while a video plays the dock waits past the window's
 	// left edge, and the page takes its room (dockAway, #331).
 	dockAwayWhilePlaying bool
+	// softwareRender opts Windows into MYGO_GPU=0 (CPU + GDI) on launch when
+	// D3D11 flip-model swapchains clash with HDR/OSD hooks (#457).
+	softwareRender bool
 
 	stageHUD stageHUD // Stage HUD (controls, caption, rail, cursor) auto-hide state (ui.go).
 
@@ -570,6 +579,7 @@ type app struct {
 	// replies pages through a comment's replies; a test puts its own.
 	replies       func(videoID, commentID string) dy.Pager[dy.Comment]
 	openAuthorFn  func(p *page, name, id string) // test override for openAuthor
+	openLoginFn   func()                         // test override for openLogin
 	fetchVideo    func(id string) (dy.Video, error)
 	fetchLiveRoom func(ctx context.Context, webRID string) (dy.Video, error)
 	openLive      func(ctx context.Context, url string, native bool) (players, error)
@@ -617,8 +627,9 @@ type app struct {
 
 	mode          appMode
 	enabledModes  []appMode  // empty means all four modes enabled (backward compatible default)
-	modes         modeLayout // their order and the ones hidden from the lists (#197)
-	edge          modeDock   // the mode switcher out of the window's left edge
+	modes         modeLayout   // their order and the ones hidden from the lists (#197)
+	dyDock        dyDockLayout // Douyin's left sidebar order and hidden entries (#449)
+	edge          modeDock     // the mode switcher out of the window's left edge
 	dockOff       bool       // 边缘浮窗 off: the left edge brings no dock out
 	brandMenuOpen bool
 	hg            *hgApp
@@ -2556,6 +2567,22 @@ func (a *app) escape() {
 				a.bili.accountOpen = false
 				return
 			}
+			if a.bili.filterOpen {
+				a.bili.filterOpen = false
+				return
+			}
+			if a.bili.dlPickerOpen {
+				a.bili.dlPickerOpen = false
+				return
+			}
+			if a.bili.cardMenuKey != "" {
+				a.bili.cardMenuKey = ""
+				return
+			}
+			if a.bili.mine != nil && a.bili.mine.favBatch.moveMenuOpen {
+				a.bili.mine.favBatch.moveMenuOpen = false
+				return
+			}
 		}
 		if a.portrait {
 			if a.bili != nil && a.bili.player != nil {
@@ -2564,8 +2591,8 @@ func (a *app) escape() {
 					bp.favOpen = false
 					return
 				}
-				if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen {
-					bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
+				if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.accel.menuOpen {
+					bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.accel.menuOpen = false, false, false, false, false, false, false
 					return
 				}
 			}
@@ -2582,18 +2609,14 @@ func (a *app) escape() {
 			a.exitPortrait()
 			return
 		}
-		if a.theater || a.fullScreen() {
-			a.setFullScreen(false)
-			return
-		}
 		if a.bili != nil && a.bili.player != nil {
 			bp := a.bili.player
 			if bp.favOpen {
 				bp.favOpen = false
 				return
 			}
-			if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen {
-				bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
+			if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.accel.menuOpen {
+				bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.accel.menuOpen = false, false, false, false, false, false, false
 				return
 			}
 		}
@@ -2604,6 +2627,10 @@ func (a *app) escape() {
 				return
 			}
 		}
+		if a.theater || a.fullScreen() {
+			a.setFullScreen(false)
+			return
+		}
 		a.biliPopExit()
 		return
 	}
@@ -2613,8 +2640,8 @@ func (a *app) escape() {
 		}
 		return
 	}
-	if a.dmSettingsOpen {
-		a.dmSettingsOpen = false
+	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen {
+		a.dmSettingsOpen, a.subtitleOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen, a.moreOpen, a.shareOpen = false, false, false, false, false, false, false, false, false
 		return
 	}
 	if chat := a.liveChat; chat != nil && chat.gifts.open {
@@ -3054,6 +3081,8 @@ func (a *app) open(p *page) {
 	}
 	a.pages = append(a.pages, p)
 	a.sheet = nil
+	a.chaptersOpen = false
+	a.scaleOpen = false
 	a.paused = false
 	a.fill()
 }
@@ -3256,6 +3285,8 @@ func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.
 // A grid page playing goes back to its covers first.
 func (a *app) back() {
 	a.mentionSeq++
+	a.chaptersOpen = false
+	a.scaleOpen = false
 	if p := a.cur(); p.grid && p.playing {
 		p.paused = a.paused
 		if p.idx < len(p.list) {
@@ -3935,6 +3966,8 @@ func (a *app) stepVideo(p *page, d int, now time.Time) {
 
 func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 	a.lastNav = now
+	a.chaptersOpen = false
+	a.scaleOpen = false
 	prev := a.sheet
 	if prev == nil {
 		prev = p.sheetAway
@@ -4462,6 +4495,9 @@ func Run() error {
 	a.openLivePhoto = a.openLiveClip
 	a.web.a = a
 	a.loadSettings(settingsFile())
+	if applySoftwareRenderEnv(runtime.GOOS, a.softwareRender) {
+		log.Print("jvideo: software UI rendering enabled (MYGO_GPU=0)")
+	}
 	a.loadDyDownloads()
 	a.loadLocalVideos()
 	a.settingsDebounce = settingsSaveDebounce

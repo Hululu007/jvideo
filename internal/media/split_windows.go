@@ -131,12 +131,14 @@ func (s *splitAudio) enterParkedLocked(l *Live, now time.Time) {
 		s.split.setPlayhead(s.p.Position())
 	}
 	if !s.p.Playing() && !s.parkedEnded {
-		if l.loop {
+		atEnd := s.audioEnded || (s.mp4 != nil && s.mp4.ended.Load()) || (s.p.Duration() > 0 && s.p.Position() >= s.p.Duration()-splitResync)
+		switch {
+		case atEnd && l.loop:
 			s.seek(0, now)
 			s.p.Play()
-		} else if s.audioEnded || (s.mp4 != nil && s.mp4.ended.Load()) || (s.p.Duration() > 0 && s.p.Position() >= s.p.Duration()-splitResync) {
+		case atEnd:
 			s.parkedEnded = true
-		} else {
+		default:
 			s.p.Play()
 		}
 	}

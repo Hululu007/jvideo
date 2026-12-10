@@ -360,6 +360,7 @@ func (a *app) pauseOnScreenLock() {
 	a.screenLocked = true
 	a.screenLocks++
 	a.blurResume = nil
+	a.stealth.resume, a.stealth.sideResume = nil, nil
 	if a.blurPip {
 		a.blurPip = false
 		a.setPip(false)
@@ -471,7 +472,7 @@ func (a *app) hibernateForTray() {
 	}
 	a.brandMenuOpen = false
 	a.split.menu = sideMenuNone
-	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
+	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false, false, false, false
 	a.cancelLogin()
 	a.dl.open = false
 	a.dlConfirm = nil
@@ -641,8 +642,8 @@ func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
 		if a.win != nil {
 			a.win.Hide()
 			mygo.App.Dock.Hide()
-			a.syncFollowAway()
 		}
+		a.syncFollowAway()
 		return true
 	}
 	a.hibernateForTray()

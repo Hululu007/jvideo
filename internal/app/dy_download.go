@@ -100,7 +100,7 @@ func (a *app) loadDyDownloads() {
 		if j.Platform == "" {
 			j.Platform = platformDouyin
 		}
-		if j.Platform == platformDouyin || j.Platform == platformHongguo {
+		if j.Platform == platformDouyin || j.Platform == platformHongguo || j.Platform == platformBili {
 			d.jobs = append(d.jobs, j)
 		}
 	}
@@ -390,6 +390,10 @@ func (a *app) runDownload(j *dyDownloadJob) {
 	}
 	if j.Platform == platformHongguo {
 		a.hgRunDownload(j)
+		return
+	}
+	if j.Platform == platformBili {
+		a.biliRunDownload(j)
 		return
 	}
 	if j.cancel != nil {

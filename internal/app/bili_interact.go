@@ -556,6 +556,7 @@ func (a *app) biliWatchActionBar(c *ui.Context, bp *biliPlayer, compact bool) {
 			a.biliVideoActions(c, bp, compact)
 		}
 		a.biliShareButton(c, bp, compact)
+		a.biliWatchDownloadButton(c, bp, compact)
 	})
 }
 

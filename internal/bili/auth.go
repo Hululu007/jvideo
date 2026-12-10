@@ -140,7 +140,7 @@ func (c *Client) clearSession() {
 func (c *Client) LoggedIn() bool {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.session.SESSDATA != "" && c.session.BiliJCT != ""
+	return sessionValid(c.session)
 }
 
 // CurrentAccount returns the last known signed-in account profile.
@@ -304,6 +304,14 @@ func extractSessionCookies(cookies []*http.Cookie, callbackURL string) Session {
 			if s.DedeUserIDMd5 == "" {
 				s.DedeUserIDMd5 = val
 			}
+		case "sid":
+			if s.SID == "" {
+				s.SID = val
+			}
+		case "b_nut":
+			if s.BNut == "" {
+				s.BNut = val
+			}
 		}
 	}
 	for _, ck := range cookies {
@@ -311,17 +319,205 @@ func extractSessionCookies(cookies []*http.Cookie, callbackURL string) Session {
 	}
 	if u, err := url.Parse(strings.TrimSpace(callbackURL)); err == nil {
 		q := u.Query()
-		for _, k := range []string{"SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5"} {
+		for _, k := range []string{"SESSDATA", "bili_jct", "DedeUserID", "DedeUserID__ckMd5", "sid", "b_nut"} {
 			apply(k, q.Get(k))
 		}
 	}
 	return s
 }
 
-// NavAccount fetches /x/web-interface/nav to verify the stored login state,
-// populate the signed-in Account profile, and refresh cached WBI keys.
-func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
-	cookie := c.cookieHeader(ctx)
+func isBiliCookieDomain(domain string) bool {
+	host := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(domain)), ".")
+	return host == "" || host == "bilibili.com" || strings.HasSuffix(host, ".bilibili.com")
+}
+
+func parseImportedCookies(raw string) (sess Session, buvid3, buvid4 string) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return Session{}, "", ""
+	}
+	if len(s) >= 2 && s[0] == '"' && s[len(s)-1] == '"' {
+		var unquoted string
+		if json.Unmarshal([]byte(s), &unquoted) == nil {
+			s = strings.TrimSpace(unquoted)
+		}
+	} else if len(s) >= 2 && s[0] == '\'' && s[len(s)-1] == '\'' {
+		s = strings.TrimSpace(s[1 : len(s)-1])
+	}
+
+	rootRank := map[string]bool{}
+	apply := func(domain, name, val string) {
+		if !isBiliCookieDomain(domain) {
+			return
+		}
+		name = strings.TrimSpace(name)
+		val = strings.TrimSpace(strings.Trim(val, `"`))
+		if name == "" || val == "" {
+			return
+		}
+		host := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(domain)), ".")
+		isRoot := host == "bilibili.com"
+		setField := func(dst *string, key string) {
+			if *dst == "" || (isRoot && !rootRank[key]) {
+				*dst = val
+				if isRoot {
+					rootRank[key] = true
+				}
+			}
+		}
+		switch name {
+		case "SESSDATA":
+			setField(&sess.SESSDATA, "SESSDATA")
+		case "bili_jct":
+			setField(&sess.BiliJCT, "bili_jct")
+		case "DedeUserID":
+			setField(&sess.DedeUserID, "DedeUserID")
+		case "DedeUserID__ckMd5":
+			setField(&sess.DedeUserIDMd5, "DedeUserID__ckMd5")
+		case "sid":
+			setField(&sess.SID, "sid")
+		case "b_nut":
+			setField(&sess.BNut, "b_nut")
+		case "buvid3":
+			setField(&buvid3, "buvid3")
+		case "buvid4":
+			setField(&buvid4, "buvid4")
+		case "ac_time_value", "refresh_token":
+			setField(&sess.RefreshToken, "refresh_token")
+		}
+	}
+
+	var applyJSONArray func(data []byte) bool
+	applyJSONArray = func(data []byte) bool {
+		var items []struct {
+			Domain string     `json:"domain"`
+			Name   string     `json:"name"`
+			Value  flexString `json:"value"`
+		}
+		if json.Unmarshal(data, &items) != nil {
+			return false
+		}
+		for _, it := range items {
+			apply(it.Domain, it.Name, string(it.Value))
+		}
+		return true
+	}
+
+	applyHeaderPairs := func(line string) {
+		for _, part := range strings.Split(line, ";") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			k, v, ok := strings.Cut(part, "=")
+			if !ok {
+				continue
+			}
+			apply("", k, v)
+		}
+	}
+
+	if strings.HasPrefix(s, "[") && applyJSONArray([]byte(s)) {
+		return sess, buvid3, buvid4
+	}
+	if strings.HasPrefix(s, "{") {
+		var m map[string]json.RawMessage
+		if json.Unmarshal([]byte(s), &m) == nil {
+			for k, rawVal := range m {
+				trimmed := strings.TrimSpace(string(rawVal))
+				if strings.EqualFold(k, "cookies") && strings.HasPrefix(trimmed, "[") {
+					applyJSONArray(rawVal)
+					continue
+				}
+				var fs flexString
+				if json.Unmarshal(rawVal, &fs) == nil {
+					if strings.EqualFold(k, "cookie") || strings.EqualFold(k, "cookies") {
+						applyHeaderPairs(string(fs))
+					} else {
+						apply("", k, string(fs))
+					}
+				}
+			}
+			return sess, buvid3, buvid4
+		}
+	}
+
+	for _, line := range strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(line), "#httponly_") {
+			line = line[len("#httponly_"):]
+		} else if strings.HasPrefix(line, "#") {
+			continue
+		}
+		if fields := strings.Split(line, "\t"); len(fields) >= 7 {
+			apply(fields[0], fields[5], fields[6])
+			continue
+		} else if len(fields) == 2 && !strings.ContainsAny(fields[0], "=;") {
+			apply("", fields[0], fields[1])
+			continue
+		}
+		if strings.HasPrefix(strings.ToLower(line), "cookie:") {
+			line = strings.TrimSpace(line[len("cookie:"):])
+		}
+		applyHeaderPairs(line)
+	}
+	return sess, buvid3, buvid4
+}
+
+// ImportCookie parses raw Bilibili cookies (HTTP Cookie header, Cookie-Editor
+// JSON array/object, Netscape cookies.txt, or newline-separated key=value
+// lines), validates them against /x/web-interface/nav without disturbing any
+// existing saved accounts on failure, and activates/upserts the verified
+// account into multi-account storage on success.
+func (c *Client) ImportCookie(ctx context.Context, raw string) (Account, error) {
+	if strings.TrimSpace(raw) == "" {
+		return Account{}, errors.New("请先粘贴包含 SESSDATA 的 B 站 Cookie")
+	}
+	cand, impB3, impB4 := parseImportedCookies(raw)
+	if cand.SESSDATA == "" {
+		return Account{}, errors.New("未在 Cookie 中找到 SESSDATA，请检查粘贴内容")
+	}
+
+	b3, b4 := c.ensureBuvid(ctx)
+	if b3 == "" && impB3 != "" {
+		b3, b4 = impB3, impB4
+	}
+	cookie := buildCookieHeader(b3, b4, cand)
+
+	acc, ok, err := c.fetchNavAccount(ctx, cookie)
+	if err != nil {
+		return Account{}, fmt.Errorf("验证 Cookie 失败：%w", err)
+	}
+	if !ok {
+		return Account{}, errors.New("Cookie 无效或已过期，请重新获取并包含有效的 SESSDATA")
+	}
+
+	cand.Account = acc
+	cand.DedeUserID = strconv.FormatInt(acc.MID, 10)
+
+	saveDev := false
+	c.mu.Lock()
+	if c.buvid3 == "" && impB3 != "" {
+		c.buvid3 = impB3
+		c.buvid4 = impB4
+		saveDev = true
+	}
+	c.upsertAccountLocked(cand, true)
+	c.saveSessionLocked()
+	c.saveAccountsLocked()
+	c.mu.Unlock()
+	if saveDev {
+		c.saveDevice(impB3, impB4)
+	}
+	return acc, nil
+}
+
+// fetchNavAccount queries /x/web-interface/nav using cookie without mutating
+// the client's stored session or accounts, while refreshing WBI keys when present.
+func (c *Client) fetchNavAccount(ctx context.Context, cookie string) (Account, bool, error) {
 	var resp struct {
 		Code int `json:"code"`
 		Data struct {
@@ -365,9 +561,6 @@ func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
 	}
 
 	if resp.Code != 0 || !resp.Data.IsLogin || resp.Data.MID <= 0 {
-		if c.LoggedIn() {
-			c.clearSession()
-		}
 		return Account{}, false, nil
 	}
 
@@ -387,7 +580,7 @@ func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
 	if vipLabel == "" {
 		vipLabel = strings.TrimSpace(resp.Data.VIP.Label.Text)
 	}
-	acc := Account{
+	return Account{
 		MID:       int64(resp.Data.MID),
 		Name:      strings.TrimSpace(resp.Data.Uname),
 		Avatar:    NormalizeImageURL(resp.Data.Face),
@@ -396,6 +589,21 @@ func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
 		VIPStatus: vipStatus,
 		VIPLabel:  vipLabel,
 		Coins:     resp.Data.Money,
+	}, true, nil
+}
+
+// NavAccount fetches /x/web-interface/nav to verify the stored login state,
+// populate the signed-in Account profile, and refresh cached WBI keys.
+func (c *Client) NavAccount(ctx context.Context) (Account, bool, error) {
+	acc, ok, err := c.fetchNavAccount(ctx, c.cookieHeader(ctx))
+	if err != nil {
+		return Account{}, false, err
+	}
+	if !ok {
+		if c.LoggedIn() {
+			c.clearSession()
+		}
+		return Account{}, false, nil
 	}
 	c.mu.Lock()
 	c.session.Account = acc

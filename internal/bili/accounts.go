@@ -82,7 +82,7 @@ func parseMIDInt64(mid string) int64 {
 }
 
 func sessionValid(s Session) bool {
-	return strings.TrimSpace(s.SESSDATA) != "" && strings.TrimSpace(s.BiliJCT) != ""
+	return strings.TrimSpace(s.SESSDATA) != ""
 }
 
 func accountVIPStatus(acc Account) (vipType, vipStatus int) {

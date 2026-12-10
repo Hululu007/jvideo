@@ -657,6 +657,12 @@ func (a *app) biliSuspend() {
 	if a.bili != nil {
 		a.biliCloseLogin()
 		a.bili.accountOpen = false
+		a.bili.filterOpen = false
+		a.bili.dlPickerOpen = false
+		a.bili.cardMenuKey = ""
+		if a.bili.mine != nil {
+			a.bili.mine.favBatch.moveMenuOpen = false
+		}
 		if a.bili.player != nil {
 			bp := a.bili.player
 			if bp.pl.vp != nil && !bp.finished {

@@ -114,6 +114,7 @@ type Config struct {
 	PassportURL string       // optional override for https://passport.bilibili.com
 	WebURL      string       // optional override for https://www.bilibili.com
 	LiveBaseURL string       // optional override for https://api.live.bilibili.com
+	AppBaseURL  string       // optional override for https://app.bilibili.com
 }
 
 // Partition describes a Bilibili homepage feed tab.
@@ -194,6 +195,8 @@ type Session struct {
 	BiliJCT       string  `json:"bili_jct"`
 	DedeUserID    string  `json:"dede_user_id"`
 	DedeUserIDMd5 string  `json:"dede_user_id_ckmd5"`
+	SID           string  `json:"sid,omitempty"`
+	BNut          string  `json:"b_nut,omitempty"`
 	RefreshToken  string  `json:"refresh_token"`
 	Account       Account `json:"account"`
 }
@@ -239,21 +242,30 @@ type Stat struct {
 	Share    int64
 }
 
+// DislikeReason is one actionable feedback option from App feed's three_point_v2.
+type DislikeReason struct {
+	ID    int    `json:"id"`
+	Name  string `json:"name"`
+	Toast string `json:"toast,omitempty"`
+}
+
 // Video represents one Bilibili video card or archive metadata.
 type Video struct {
-	AID        int64
-	BVID       string
-	CID        int64
-	Title      string
-	Cover      string
-	Duration   time.Duration
-	PubDate    time.Time
-	PubText    string // optional human time fallback (e.g. "2小时前") when PubDate is zero
-	Owner      Author
-	Stat       Stat
-	Desc       string
-	TName      string
-	RcmdReason string
+	AID            int64
+	BVID           string
+	CID            int64
+	Title          string
+	Cover          string
+	Duration       time.Duration
+	PubDate        time.Time
+	PubText        string // optional human time fallback (e.g. "2小时前") when PubDate is zero
+	Owner          Author
+	Stat           Stat
+	Desc           string
+	TID            int
+	TName          string
+	RcmdReason     string
+	DislikeReasons []DislikeReason
 	// Link is the page of a 关注动态 post that is no video (图文), opened in
 	// the browser; "" for a video, which plays.
 	Link string
@@ -261,6 +273,9 @@ type Video struct {
 	// bilibili.com labels it: "充电专属" (UP 主充电), "付费" (UGC 付费) or
 	// "付费合集"; "" for a free video or a list that does not say.
 	PayBadge string
+	// Invalid marks an expired or deleted video (e.g. a favorite folder entry
+	// whose attr != 0 or title is "已失效视频").
+	Invalid bool
 }
 
 // Page is one part (分P) of a multi-part Bilibili video.
@@ -705,6 +720,7 @@ type WatchProgress struct {
 type Service interface {
 	// Read feeds & metadata
 	Recommend(ctx context.Context, freshIdx int) ([]Video, error)
+	AppRecommend(ctx context.Context, idx int, pull bool) ([]Video, error)
 	RegionFeed(ctx context.Context, tid int, page int) ([]Video, bool, error)
 	Popular(ctx context.Context, page int) ([]Video, bool, error)
 	Ranking(ctx context.Context, rid int) ([]Video, error)
@@ -727,6 +743,7 @@ type Service interface {
 	NavAccount(ctx context.Context) (Account, bool, error)
 	QRGenerate(ctx context.Context) (QRCode, error)
 	QRPoll(ctx context.Context, key string) (QRPollResult, error)
+	ImportCookie(ctx context.Context, raw string) (Account, error)
 	CheckAndRefreshCookie(ctx context.Context) (bool, error)
 	Logout(ctx context.Context) error
 
@@ -742,7 +759,11 @@ type Service interface {
 	TripleVideo(ctx context.Context, bvid string) (VideoRelation, error)
 	FavFolders(ctx context.Context, aid int64) ([]FavFolder, error)
 	FavoriteVideo(ctx context.Context, aid int64, addIDs, delIDs []int64) error
+	BatchDeleteFavResources(ctx context.Context, folderID int64, aids []int64) error
+	MoveFavResources(ctx context.Context, srcFolderID, dstFolderID int64, aids []int64) error
+	CleanInvalidFavResources(ctx context.Context, folderID int64) error
 	FollowAuthor(ctx context.Context, mid int64, follow bool) error
+	SetAuthorBlocked(ctx context.Context, mid int64, blocked bool) error
 	PostComment(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (Comment, error)
 	LikeComment(ctx context.Context, aid, rpid int64, like bool) error
 	SendDanmaku(ctx context.Context, aid, cid int64, at time.Duration, text string, color uint32, mode int) (int64, error)
