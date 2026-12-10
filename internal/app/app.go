@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -390,13 +391,16 @@ type app struct {
 	tab      int           // 精选's tab shown, a dy.Tabs ID
 	tabPages map[int]*page // 精选's tabs opened, kept as they were scrolled
 
-	notes  *notes // the notifications open beside the page, or nil
-	unread int
-	hot    []dy.Hot // the hot search list, under the search box
-	sugs   []string // what Douyin suggests for sugFor, under the search box
-	sugFor string
-	sugSeq int  // the search box's changes, the last of which a suggestion waits for
-	dms    *dms // the direct messages open beside the page, or nil
+	notes           *notes // the notifications open beside the page, or nil
+	unread          int
+	rawUnread       int      // last raw /notice/count/ total from Douyin for this account (#461)
+	notesOpened     bool     // whether the user already opened notifications in this account generation
+	notesReadSynced bool     // whether openNotes' post-read Unread() already updated rawUnread
+	hot             []dy.Hot // the hot search list, under the search box
+	sugs            []string // what Douyin suggests for sugFor, under the search box
+	sugFor          string
+	sugSeq          int  // the search box's changes, the last of which a suggestion waits for
+	dms             *dms // the direct messages open beside the page, or nil
 
 	mentionSeq int // invalidates a pending mention lookup on another click or navigation
 
@@ -626,11 +630,11 @@ type app struct {
 	hubRev int        // counts what was recorded, so the panel reloads after one
 
 	mode          appMode
-	enabledModes  []appMode  // empty means all four modes enabled (backward compatible default)
+	enabledModes  []appMode    // empty means all four modes enabled (backward compatible default)
 	modes         modeLayout   // their order and the ones hidden from the lists (#197)
 	dyDock        dyDockLayout // Douyin's left sidebar order and hidden entries (#449)
 	edge          modeDock     // the mode switcher out of the window's left edge
-	dockOff       bool       // 边缘浮窗 off: the left edge brings no dock out
+	dockOff       bool         // 边缘浮窗 off: the left edge brings no dock out
 	brandMenuOpen bool
 	hg            *hgApp
 	bili          *biliApp
@@ -717,16 +721,18 @@ type app struct {
 	startLoginBusy bool    // startup login check is in flight
 	acctGen        int     // counts the accounts used: what one before asked for lands nowhere
 
-	feedSeen map[string][]string // per account session, the IDs 推荐 showed (feed_seen.go); nil until read
+	feedSeen   map[string][]string        // per account session, the IDs 推荐 showed (feed_seen.go); nil until read
+	noticeSeen map[string]noticeSeenEntry // per account sec_uid, last viewed notice watermark (notice_seen.go); nil until read
 }
 
 // notes is the notifications, loaded a page at a time.
 type notes struct {
-	items    []dy.Notice
-	next     dy.Pager[dy.Notice]
-	fetching bool
-	done     bool
-	msg      string
+	items     []dy.Notice
+	next      dy.Pager[dy.Notice]
+	firstPage bool
+	fetching  bool
+	done      bool
+	msg       string
 }
 
 // dms is the inbox, and the chat open in it, -1 for the list. works are
@@ -806,7 +812,13 @@ func (a *app) openDMs() {
 // openNotes shows the notifications, in the place of the comments.
 func (a *app) openNotes() {
 	a.sheet, a.dms, a.unread = nil, nil, 0
-	a.notes = &notes{next: a.c.Notices()}
+	a.notesOpened = true
+	a.markNoticesSeen(a.currentAccountID(), a.rawUnread, nil)
+	if a.c == nil {
+		a.notes = &notes{done: true}
+		return
+	}
+	a.notes = &notes{next: a.c.NoticesRead(), firstPage: true}
 	a.moreNotes()
 }
 
@@ -816,16 +828,35 @@ func (a *app) moreNotes() {
 		return
 	}
 	n.fetching = true
+	firstPage := n.firstPage
+	gen := a.acctGen
 	go func() {
 		ns, err := n.next()
+		var postUnread int
+		var postUnreadOK bool
+		if err == nil && firstPage && a.c != nil {
+			if u, uerr := a.c.Unread(); uerr == nil {
+				postUnread, postUnreadOK = u, true
+			}
+		}
 		a.post(func() {
 			n.fetching = false
 			if err != nil {
 				n.msg = err.Error()
 				return
 			}
+			n.firstPage = false
 			n.msg, n.done = "", len(ns) == 0
 			n.items = append(n.items, ns...)
+			if firstPage && a.acctGen == gen {
+				baseline := a.rawUnread
+				if postUnreadOK {
+					baseline = postUnread
+					a.rawUnread = postUnread
+					a.notesReadSynced = true
+				}
+				a.markNoticesSeen(a.currentAccountID(), baseline, ns)
+			}
 		})
 	}()
 }
@@ -3229,11 +3260,18 @@ func (a *app) play(p *page, i int) {
 func (a *app) loadAccount() {
 	gen := a.accountGen
 	acctGen := a.acctGen
+	seenSnap := maps.Clone(a.ensureNoticeSeen())
 	go func() {
 		me, err := a.c.Self()
 		var us []dy.User
 		later, _ := a.c.WatchLater()() // the first page, enough to mark most
-		unread, _ := a.c.Unread()
+		rawUnread, unreadErr := a.c.Unread()
+		var topNotices []dy.Notice
+		if unreadErr == nil && me.ID != "" && rawUnread > 0 {
+			if entry, ok := seenSnap[me.ID]; ok && entry.Seen && rawUnread <= entry.UnreadBaseline && (entry.LatestTime > 0 || entry.LatestID != "") {
+				topNotices, _ = a.c.Notices()()
+			}
+		}
 		if err == nil {
 			us, err = allUsers(a.c.Following(me.ID))
 		}
@@ -3241,12 +3279,45 @@ func (a *app) loadAccount() {
 			if a.acctGen != acctGen { // another account's now
 				return
 			}
-			a.applyAccountLoad(gen, me, us, later, unread, err)
+			a.applyAccountLoad(gen, me, us, later, accountUnread{raw: rawUnread, err: unreadErr, top: topNotices}, err)
 		})
 	}()
 }
 
-func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.Video, unread int, err error) {
+// accountUnread is what loadAccount read of the notice count: the raw
+// /notice/count/ total, its error, and the newest notices when the saved
+// watermark may cover them (#461).
+type accountUnread struct {
+	raw int
+	err error
+	top []dy.Notice
+}
+
+// applyUnread folds a loaded notice count into the badge, minus what this
+// account already saw (notice_seen.go).
+func (a *app) applyUnread(me dy.User, u accountUnread) {
+	if u.err == nil && !a.notesReadSynced {
+		a.rawUnread = u.raw
+	}
+	if a.notesOpened {
+		a.unread = 0
+		if me.ID != "" && (a.notesReadSynced || u.err == nil) {
+			baseline := u.raw
+			if a.notesReadSynced {
+				baseline = a.rawUnread
+			}
+			seenNotices := u.top
+			if a.notes != nil && len(a.notes.items) > 0 {
+				seenNotices = a.notes.items
+			}
+			a.markNoticesSeen(me.ID, baseline, seenNotices)
+		}
+	} else if u.err == nil {
+		a.unread = a.applyLoadedUnread(me.ID, u.raw, u.top)
+	}
+}
+
+func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.Video, unread accountUnread, err error) {
 	if !a.signedIn || gen != a.accountGen {
 		return
 	}
@@ -3254,7 +3325,8 @@ func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.
 		a.rememberAccount(me)
 	}
 	a.setFollows(us, err)
-	a.me, a.unread = me, unread
+	a.me = me
+	a.applyUnread(me, unread)
 	if me.ID != "" {
 		a.resumeWatched(me.ID)
 	}
