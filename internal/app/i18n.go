@@ -54,6 +54,13 @@ func tl(s string) string {
 	return english(s)
 }
 
+// rawStr marks a dynamic content string (e.g. video title, chapter name,
+// formatted clock) that is intentionally shown verbatim without translation.
+func rawStr(s string) string { return s }
+
+// rawText renders a dynamic content string verbatim without translation.
+func rawText(c *ui.Context, s string) ui.Element { return ui.Text(c, s) }
+
 // trMissed, set by the tests' audit (DY_I18N_MISSED), hears each string tl
 // is given whose English still has Chinese, in either language.
 var trMissed func(zh, en string)

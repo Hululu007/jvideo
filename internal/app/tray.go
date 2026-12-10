@@ -471,7 +471,7 @@ func (a *app) hibernateForTray() {
 	}
 	a.brandMenuOpen = false
 	a.split.menu = sideMenuNone
-	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false, false, false
+	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false, false, false, false
 	a.cancelLogin()
 	a.dl.open = false
 	a.dlConfirm = nil

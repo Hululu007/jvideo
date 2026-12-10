@@ -268,6 +268,8 @@ func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned, cl
 func (a *app) setClear(on bool) {
 	a.clear = on
 	if on {
+		a.chaptersOpen = false
+		a.scaleOpen = false
 		a.stageHUD.activeAt = time.Time{}
 		if a.hg != nil && a.hg.player != nil {
 			a.hg.player.hud.activeAt = time.Time{}
@@ -470,6 +472,10 @@ type app struct {
 	qualityOpen         bool           // the bar's menus
 	speedOpen           bool
 	volumeOpen          bool
+	chaptersOpen        bool
+	chaptersReveal      bool
+	scaleOpen           bool
+	dyScale             dyScaleMode
 	volumeRect          ui.Rect      // the volume slider's box as laid out last, so the speaker and it hover as one
 	volumeHeld          bool         // the volume slider pressed: it stays open while the drag strays
 	pip                 *mygo.Window // 小窗, which shows the current video over other windows
@@ -2559,6 +2565,18 @@ func (a *app) escape() {
 				a.bili.accountOpen = false
 				return
 			}
+			if a.bili.filterOpen {
+				a.bili.filterOpen = false
+				return
+			}
+			if a.bili.dlPickerOpen {
+				a.bili.dlPickerOpen = false
+				return
+			}
+			if a.bili.cardMenuKey != "" {
+				a.bili.cardMenuKey = ""
+				return
+			}
 		}
 		if a.portrait {
 			if a.bili != nil && a.bili.player != nil {
@@ -2567,8 +2585,8 @@ func (a *app) escape() {
 					bp.favOpen = false
 					return
 				}
-				if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen {
-					bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
+				if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.accel.menuOpen {
+					bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.accel.menuOpen = false, false, false, false, false, false, false
 					return
 				}
 			}
@@ -2585,18 +2603,14 @@ func (a *app) escape() {
 			a.exitPortrait()
 			return
 		}
-		if a.theater || a.fullScreen() {
-			a.setFullScreen(false)
-			return
-		}
 		if a.bili != nil && a.bili.player != nil {
 			bp := a.bili.player
 			if bp.favOpen {
 				bp.favOpen = false
 				return
 			}
-			if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen {
-				bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen = false, false, false, false, false, false
+			if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.accel.menuOpen {
+				bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.accel.menuOpen = false, false, false, false, false, false, false
 				return
 			}
 		}
@@ -2607,6 +2621,10 @@ func (a *app) escape() {
 				return
 			}
 		}
+		if a.theater || a.fullScreen() {
+			a.setFullScreen(false)
+			return
+		}
 		a.biliPopExit()
 		return
 	}
@@ -2616,8 +2634,8 @@ func (a *app) escape() {
 		}
 		return
 	}
-	if a.dmSettingsOpen {
-		a.dmSettingsOpen = false
+	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen {
+		a.dmSettingsOpen, a.subtitleOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen, a.moreOpen, a.shareOpen = false, false, false, false, false, false, false, false, false
 		return
 	}
 	if chat := a.liveChat; chat != nil && chat.gifts.open {
@@ -3057,6 +3075,8 @@ func (a *app) open(p *page) {
 	}
 	a.pages = append(a.pages, p)
 	a.sheet = nil
+	a.chaptersOpen = false
+	a.scaleOpen = false
 	a.paused = false
 	a.fill()
 }
@@ -3259,6 +3279,8 @@ func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.
 // A grid page playing goes back to its covers first.
 func (a *app) back() {
 	a.mentionSeq++
+	a.chaptersOpen = false
+	a.scaleOpen = false
 	if p := a.cur(); p.grid && p.playing {
 		p.paused = a.paused
 		if p.idx < len(p.list) {
@@ -3938,6 +3960,8 @@ func (a *app) stepVideo(p *page, d int, now time.Time) {
 
 func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 	a.lastNav = now
+	a.chaptersOpen = false
+	a.scaleOpen = false
 	prev := a.sheet
 	if prev == nil {
 		prev = p.sheetAway
