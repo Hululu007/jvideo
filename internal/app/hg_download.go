@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -69,6 +70,10 @@ func (a *app) hgEpisodeDst(title string, num, total int) (string, error) {
 // addHG puts episode ep of series at the top of the list, as add does.
 func (d *dyDownloads) addHG(series hg.Series, ep hg.Episode, num int, dst, quality string) *dyDownloadJob {
 	d.jobs = slices.DeleteFunc(d.jobs, func(j *dyDownloadJob) bool { return j.Platform == platformHongguo && j.ID == ep.ID })
+	coverURL := strings.TrimSpace(series.CoverURL)
+	if coverURL == "" {
+		coverURL = strings.TrimSpace(ep.CoverURL)
+	}
 	j := &dyDownloadJob{
 		Platform: platformHongguo,
 		ID:       ep.ID,
@@ -76,6 +81,8 @@ func (d *dyDownloads) addHG(series hg.Series, ep hg.Episode, num int, dst, quali
 		Author:   series.Title,
 		Title:    fmt.Sprintf("%s 第%d集", series.Title, num),
 		Dst:      dst,
+		CoverURL: coverURL,
+		CoverDst: filepath.Join(filepath.Dir(dst), "poster.jpg"),
 		quality:  quality,
 	}
 	d.jobs = append(d.jobs, j)
@@ -244,6 +251,8 @@ func (a *app) hgRunDownload(j *dyDownloadJob) {
 	ctx, cancel := context.WithCancel(context.Background())
 	j.cancel, j.queued, j.status, j.Completed, j.Error = cancel, false, "正在解析播放地址…", false, ""
 	id, dst, quality, toasts, series := j.ID, j.Dst, j.quality, j.toasts, j.Author
+	seriesID, coverURL, coverDst := j.Series, j.CoverURL, j.CoverDst
+	sidecarOpts := a.downloadSidecarOpts()
 	shownPath := a.hgShownPath(dst)
 	var task *downloadTask
 	if !j.batch {
@@ -297,6 +306,9 @@ func (a *app) hgRunDownload(j *dyDownloadJob) {
 	go func() {
 		defer cancel()
 		err := hgSaveEpisode(ctx, svc, expose, id, quality, dst, onProgress)
+		if err == nil && ctx.Err() == nil {
+			hgSaveEpisodeSidecars(ctx, svc, seriesID, id, dst, coverURL, coverDst, sidecarOpts)
+		}
 		cancelled := err != nil && (errors.Is(err, context.Canceled) || ctx.Err() != nil)
 		if err != nil && !cancelled {
 			log.Printf("hongguo: download %s: %v", id, err)
@@ -467,4 +479,113 @@ func saveStream(ctx context.Context, u, dst string, progress func(done, total in
 		return err
 	}
 	return os.Rename(part, dst)
+}
+
+// hgSaveEpisodeSidecars saves an optional series poster.jpg and episode
+// danmaku .xml alongside a completed Hongguo episode download. Best-effort:
+// failures are logged and never fail the video download.
+func hgSaveEpisodeSidecars(ctx context.Context, svc hg.Service, seriesID, epID, dst, coverURL, coverDst string, opts downloadSidecarOpts) {
+	if svc == nil || ctx.Err() != nil {
+		return
+	}
+	if opts.SaveCover {
+		if coverDst == "" {
+			coverDst = filepath.Join(filepath.Dir(dst), "poster.jpg")
+		}
+		if coverURL == "" && seriesID != "" && !onDiskFile(coverDst) {
+			rctx, rcancel := context.WithTimeout(ctx, hgRequestTimeout)
+			det, err := svc.GetSeries(rctx, seriesID)
+			rcancel()
+			if err == nil {
+				coverURL = strings.TrimSpace(det.CoverURL)
+			}
+		}
+		if coverURL != "" {
+			saveCoverSidecar(ctx, coverDst, coverURL, svc.Image)
+		}
+	}
+	if opts.SaveDanmakuSub && ctx.Err() == nil {
+		entries := hgFetchEpisodeDanmaku(ctx, svc, seriesID, epID)
+		writeDanmakuXMLSidecar(dst, 0, entries)
+	}
+}
+
+const (
+	hgDanmakuSidecarMaxPages = 20
+	hgDanmakuSidecarMaxItems = 5000
+)
+
+// hgFetchEpisodeDanmaku paginates Hongguo episode danmaku safely with bounded
+// page/item caps and cycle detection so malformed cursors cannot spin forever.
+func hgFetchEpisodeDanmaku(ctx context.Context, svc hg.Service, seriesID, epID string) []danmakuXMLEntry {
+	if svc == nil || epID == "" {
+		return nil
+	}
+	var (
+		out     []danmakuXMLEntry
+		seen    = map[string]struct{}{}
+		startMs int64
+		cursor  string
+	)
+	for range hgDanmakuSidecarMaxPages {
+		if ctx.Err() != nil || len(out) >= hgDanmakuSidecarMaxItems {
+			break
+		}
+		rctx, rcancel := context.WithTimeout(ctx, hgRequestTimeout)
+		page, err := svc.ListDanmaku(rctx, seriesID, epID, startMs, cursor)
+		rcancel()
+		if err != nil {
+			log.Printf("hongguo: danmaku sidecar %s: %v", epID, err)
+			break
+		}
+		added := 0
+		var maxAt time.Duration
+		for _, dm := range page.Items {
+			if len(out) >= hgDanmakuSidecarMaxItems {
+				break
+			}
+			text := strings.TrimSpace(dm.Text)
+			if text == "" {
+				continue
+			}
+			key := dm.ID
+			if key == "" {
+				key = fmt.Sprintf("%d:%s", dm.At.Milliseconds(), text)
+			}
+			if _, dup := seen[key]; dup {
+				continue
+			}
+			seen[key] = struct{}{}
+			var ctime int64
+			if !dm.CreatedAt.IsZero() {
+				ctime = dm.CreatedAt.Unix()
+			}
+			out = append(out, danmakuXMLEntry{
+				At:    dm.At,
+				Mode:  1,
+				Color: 0xFFFFFF,
+				CTime: ctime,
+				ID:    dm.ID,
+				Text:  text,
+			})
+			added++
+			if dm.At > maxAt {
+				maxAt = dm.At
+			}
+		}
+		if !page.HasMore || added == 0 {
+			break
+		}
+		nextCursor := strings.TrimSpace(page.Cursor)
+		nextStart := maxAt.Milliseconds() + 1
+		if nextCursor != "" && nextCursor != cursor {
+			cursor = nextCursor
+		} else if nextStart > startMs {
+			startMs = nextStart
+			cursor = ""
+		} else {
+			break
+		}
+	}
+	return out
 }

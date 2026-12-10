@@ -58,6 +58,8 @@ type settings struct {
 	StartPage        string `json:"startPage,omitempty"`        // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
 	DownloadDir      string `json:"downloadDir,omitempty"`      // Douyin download directory; "" for ~/Downloads
 	DownloadConfirm  *bool  `json:"downloadConfirm,omitempty"`  // nil or true: confirm before starting a download
+	DownloadCover    bool   `json:"downloadCover,omitempty"`    // 下载时保存封面 (#473)
+	DownloadDanmakuSub bool `json:"downloadDanmakuSub,omitempty"` // 下载时保存字幕与弹幕 (#473)
 	Mode             string   `json:"mode,omitempty"`
 	EnabledModes     []string `json:"enabledModes,omitempty"`
 	ModeOrder        []string `json:"modeOrder,omitempty"`   // order of the modes in the menu and edge dock (#197)
@@ -188,6 +190,8 @@ func (s settings) equal(other settings) bool {
 		s.StartPage == other.StartPage &&
 		s.DownloadDir == other.DownloadDir &&
 		eqBoolPtr(s.DownloadConfirm, other.DownloadConfirm, true) &&
+		s.DownloadCover == other.DownloadCover &&
+		s.DownloadDanmakuSub == other.DownloadDanmakuSub &&
 		s.Mode == other.Mode &&
 		slices.Equal(normalizeModeStrings(s.EnabledModes), normalizeModeStrings(other.EnabledModes)) &&
 		slices.Equal(s.ModeOrder, other.ModeOrder) &&
@@ -305,6 +309,8 @@ func (a *app) loadSettings(file string) {
 	a.startPage = parseStartPage(s.StartPage)
 	a.downloadDir = strings.TrimSpace(s.DownloadDir)
 	a.downloadConfirmOff = s.DownloadConfirm != nil && !*s.DownloadConfirm
+	a.dl.saveCover = s.DownloadCover
+	a.dl.saveDanmakuSub = s.DownloadDanmakuSub
 	a.enabledModes = parseEnabledModes(s.EnabledModes)
 	a.modes, a.dockOff = parseModeLayout(s.ModeOrder, s.HiddenModes), s.EdgeDockOff
 	a.dyDock = parseDyDockLayout(s.DockOrder, s.HiddenDock)
@@ -449,6 +455,8 @@ func (a *app) current() settings {
 		StartPage:        a.startPage,
 		DownloadDir:      strings.TrimSpace(a.downloadDir),
 		DownloadConfirm:  boolFalse(a.downloadConfirmOff),
+		DownloadCover:    a.dl.saveCover,
+		DownloadDanmakuSub: a.dl.saveDanmakuSub,
 		Mode:             a.mode.String(),
 		EnabledModes:     enabledModeStrings(a.enabledModes),
 		ModeOrder:        modeOrder,
@@ -1747,6 +1755,12 @@ func (a *app) settingsBody(c *ui.Context) {
 					if ui.Switch(c.Key("downloadConfirm"), &confirmBefore).Label(tl("下载前确认开关")).Changed() {
 						a.downloadConfirmOff = !confirmBefore
 					}
+				})
+				row("下载时保存封面", "剧集与合集目录保存 poster.jpg，单视频保存同名 .jpg，适配 Emby / Jellyfin / Plex 媒体库", func() {
+					ui.Switch(c.Key("downloadCover"), &a.dl.saveCover).Label(tl("下载时保存封面开关"))
+				})
+				row("下载时保存字幕与弹幕", "同时保存可用的 .srt 字幕与标准 .xml 弹幕到视频同目录，获取失败不影响视频下载", func() {
+					ui.Switch(c.Key("downloadDanmakuSub"), &a.dl.saveDanmakuSub).Label(tl("下载时保存字幕与弹幕开关"))
 				})
 			}
 
