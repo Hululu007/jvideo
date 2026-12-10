@@ -52,6 +52,7 @@ type biliGridSpec struct {
 	avatarSize  float32
 	wide        bool
 	framed      bool // 动态's cards (#280): each in a bordered box, its stats in pills
+	canDislike  bool // 首页 / 热门 cards (#428): hover ⋯ menu for dislike / mute / block UP
 }
 
 var (
@@ -147,6 +148,7 @@ func (a *app) biliView(c *ui.Context) {
 					a.biliPlayerView(c, b, b.top())
 				}
 			})
+			a.biliDownloadPickerDialog(c)
 			return
 		}
 		hideDock := !a.theater && a.biliPlaying() && a.biliImmersiveWatch()
@@ -192,6 +194,8 @@ func (a *app) biliView(c *ui.Context) {
 				}
 			})
 		})
+		a.biliFilterDialog(c)
+		a.biliDownloadPickerDialog(c)
 	})
 }
 
@@ -442,8 +446,12 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 	inner := max(480, winW-contentLeft-inset*2-barGutter)
 
 	parts := bili.HomePartitions
-	// Reserve room on the right for the density switcher, 换一换 button, and 更多 toggle.
-	availForPills := max(360, inner-310)
+	// Reserve room on the right for the rec-source switcher, filter button, density switcher, 换一换, and 更多 toggle.
+	rightReserve := float32(390)
+	if b.partitionID == 0 {
+		rightReserve = 560
+	}
+	availForPills := max(360, inner-rightReserve)
 	primaryCount := max(6, min(len(parts), int(availForPills/72)))
 	visible := make([]bili.Partition, 0, primaryCount+1)
 	visible = append(visible, parts[:primaryCount]...)
@@ -517,6 +525,10 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 				}
 			})
 
+			if b.partitionID == 0 {
+				a.biliRecSourceToggle(c, b, "home")
+			}
+			a.biliFilterManageButton(c, b, "home")
 			a.biliGridDensityBar(c, "home")
 
 			refreshLabel := onOff(l.loading && len(l.items) == 0, "刷新中", "换一换")
@@ -555,6 +567,7 @@ func (a *app) biliPopularView(c *ui.Context, b *biliApp) {
 	ui.Row(c.Key("bili-popular-bar")).Height(48).Padding(4, inset+barGutter, 4, inset).Gap(10).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, tl("综合热门")).FontSize(17).FontWeight(700).TextColor(pal.strong)
 		ui.Text(c, tl("当前全站热度飙升视频")).FontSize(12.5).TextColor(pal.faint).Grow(1).SingleLine()
+		a.biliFilterManageButton(c, b, "popular")
 		a.biliGridDensityBar(c, "popular")
 		rb := ui.ButtonBase(c.Key("bili-popular-refresh")).Height(32).PaddingX(12).Gap(5).Radius(16).
 			AlignItems(ui.Center).FocusRing(false).Label(tl("刷新热门"))
@@ -915,6 +928,7 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 	inset := biliFeedInset(w)
 	cols, spec := biliGridLayout(w, a.biliGridDensity)
 	spec.framed = l.framed
+	spec.canDislike = l.allowDislike
 	if spec.framed {
 		spec.coverRadius = 6
 	}
@@ -1081,43 +1095,123 @@ func (a *app) biliVideoCardWithOpen(c *ui.Context, b *biliApp, v bili.Video, spe
 			open()
 		}
 
-		// Two-line UP avatar + author/date/tag footer (clicking jumps to UP Space).
-		upRow := ui.ButtonBase(c.Key("up")).Row().Gap(10).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(biliFirstNonEmpty(v.Owner.Name, "UP主")))
-		upNameColor := pal.text
-		if upRow.Hovered() && v.Owner.MID > 0 {
-			upNameColor = pal.accent
-		}
-		when := ago(v.PubDate, time.Now())
-		if when == "" {
-			when = strings.TrimSpace(v.PubText)
-		}
-		upRow.Children(func() {
-			a.biliAvatar(c, b, v.Owner.Avatar, v.Owner.Name, spec.avatarSize)
-			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
-				ui.Text(c, tl(biliFirstNonEmpty(v.Owner.Name, "UP主"))).FontSize(onOff(spec.wide, float32(13.5), 12.5)).FontWeight(500).
-					TextColor(upNameColor).SingleLine()
-				if when != "" || v.RcmdReason != "" || v.TName != "" {
-					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-						if when != "" {
-							ui.Text(c, tl(when)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(0)
+		// Two-line UP avatar + author/date/tag footer (clicking jumps to UP Space),
+		// paired with the card's subtle ⋯ dislike / block menu on homepage feeds (#428).
+		cardKey := biliFirstNonEmpty(v.BVID, v.Title)
+		menuOpen := spec.canDislike && b != nil && b.cardMenuKey != "" && b.cardMenuKey == cardKey
+		ui.Row(c.Key("foot")).Gap(4).AlignItems(ui.Center).Children(func() {
+			upRow := ui.ButtonBase(c.Key("up")).Row().Grow(1).Shrink(1).MinWidth(0).Gap(10).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(biliFirstNonEmpty(v.Owner.Name, "UP主")))
+			upNameColor := pal.text
+			if upRow.Hovered() && v.Owner.MID > 0 {
+				upNameColor = pal.accent
+			}
+			when := ago(v.PubDate, time.Now())
+			if when == "" {
+				when = strings.TrimSpace(v.PubText)
+			}
+			upRow.Children(func() {
+				a.biliAvatar(c, b, v.Owner.Avatar, v.Owner.Name, spec.avatarSize)
+				ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					ui.Text(c, tl(biliFirstNonEmpty(v.Owner.Name, "UP主"))).FontSize(onOff(spec.wide, float32(13.5), 12.5)).FontWeight(500).
+						TextColor(upNameColor).SingleLine()
+					if when != "" || v.RcmdReason != "" || v.TName != "" {
+						ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+							if when != "" {
+								ui.Text(c, tl(when)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(0)
+							}
+							if v.RcmdReason != "" {
+								ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(ui.Hex("#ff6600").Alpha(0.14)).Children(func() {
+									ui.Text(c, tl(v.RcmdReason)).FontSize(10.5).FontWeight(600).TextColor(ui.Hex("#ff7f24")).SingleLine().MaxWidth(140)
+								})
+							} else if v.TName != "" {
+								tagCol := onOff(pal.dark, ui.Hex("#38bdf8"), pal.accent)
+								ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(tagCol.Alpha(0.14)).Children(func() {
+									ui.Text(c, tl(v.TName)).FontSize(10.5).FontWeight(500).TextColor(tagCol).SingleLine().MaxWidth(120)
+								})
+							}
+						})
+					}
+				})
+			})
+			if upRow.Clicked() && v.Owner.MID > 0 {
+				a.biliOpenSpace(v.Owner.MID, v.Owner.Name, v.Owner.Avatar)
+			}
+
+			if spec.canDislike && v.BVID != "" && (cardHov || menuOpen) {
+				moreBtn := ui.ButtonBase(c.Key("card-more")).Size(28, 28).Radius(7).Center().Shrink(0).
+					FocusRing(false).Label(tl("更多操作")).Tooltip(tl("不感兴趣 / 屏蔽"))
+				if menuOpen {
+					moreBtn.Background(pal.accent.Alpha(0.16))
+				} else if moreBtn.Hovered() {
+					moreBtn.Background(pal.hover)
+				}
+				moreBtn.Children(func() {
+					ui.Icon(c, iconMore).Size(15, 15).TextColor(onOff(menuOpen || moreBtn.Hovered(), pal.accent, pal.muted))
+				})
+				if moreBtn.Clicked() && b != nil {
+					if menuOpen {
+						b.cardMenuKey = ""
+					} else {
+						b.cardMenuKey = cardKey
+					}
+				}
+				if menuOpen {
+					openFlag := true
+					ui.PopoverBase(c, moreBtn, &openFlag, func(panel ui.Element) {
+						panel.Width(228).MarginTop(4).Padding(6).Gap(2).Radius(10).
+							Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 28, -6, pal.cardShadow)
+						for i, act := range biliBuildCardMenuActions(v) {
+							action := act
+							item := ui.ButtonBase(c.Key(fmt.Sprintf("bact:%d:%s", i, action.label))).Row().FillWidth().MinHeight(32).
+								Padding(6, 10).Gap(6).Radius(7).AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(action.label))
+							if item.Hovered() {
+								item.Background(pal.hover)
+							}
+							isDanger := action.kind == biliCardMenuBlockAuthor
+							item.Children(func() {
+								tc := pal.text
+								if isDanger {
+									tc = onOff(item.Hovered(), pal.accent, pal.strong)
+								}
+								ui.Text(c, tl(action.label)).FontSize(12.5).FontWeight(onOff(isDanger, 600, 500)).
+									TextColor(tc).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+								if action.badge != "" {
+									ui.Text(c, tl(action.badge)).FontSize(11).TextColor(pal.faint).SingleLine().MaxWidth(84)
+								}
+							})
+							if item.Clicked() {
+								switch action.kind {
+								case biliCardMenuDislike:
+									a.biliDislikeVideo(v)
+								case biliCardMenuMuteTopic:
+									a.biliMuteTopic(action.topic, v.BVID)
+								case biliCardMenuHideAuthor:
+									a.biliBlockAuthor(action.mid, action.name, false)
+								case biliCardMenuBlockAuthor:
+									a.biliBlockAuthor(action.mid, action.name, true)
+								}
+							}
 						}
-						if v.RcmdReason != "" {
-							ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(ui.Hex("#ff6600").Alpha(0.14)).Children(func() {
-								ui.Text(c, tl(v.RcmdReason)).FontSize(10.5).FontWeight(600).TextColor(ui.Hex("#ff7f24")).SingleLine().MaxWidth(140)
-							})
-						} else if v.TName != "" {
-							tagCol := onOff(pal.dark, ui.Hex("#38bdf8"), pal.accent)
-							ui.Row(c).Height(18).PaddingX(6).Radius(4).AlignItems(ui.Center).Background(tagCol.Alpha(0.14)).Children(func() {
-								ui.Text(c, tl(v.TName)).FontSize(10.5).FontWeight(500).TextColor(tagCol).SingleLine().MaxWidth(120)
-							})
+						ui.Box(c).FillWidth().Height(1).Margin(3, 4).Background(pal.hairline)
+						mgr := ui.ButtonBase(c.Key("bact:manage")).Row().FillWidth().Height(30).PaddingX(10).Radius(7).
+							AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl("屏蔽管理…"))
+						if mgr.Hovered() {
+							mgr.Background(pal.hover)
+						}
+						mgr.Children(func() {
+							ui.Text(c, tl("屏蔽管理…")).FontSize(12).TextColor(pal.muted).SingleLine()
+						})
+						if mgr.Clicked() && b != nil {
+							b.cardMenuKey = ""
+							b.filterOpen = true
 						}
 					})
+					if !openFlag && b != nil && b.cardMenuKey == cardKey {
+						b.cardMenuKey = ""
+					}
 				}
-			})
+			}
 		})
-		if upRow.Clicked() && v.Owner.MID > 0 {
-			a.biliOpenSpace(v.Owner.MID, v.Owner.Name, v.Owner.Avatar)
-		}
 	})
 	return wrap
 }

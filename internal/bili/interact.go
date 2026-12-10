@@ -269,6 +269,31 @@ func (c *Client) FollowAuthor(ctx context.Context, mid int64, follow bool) error
 	return err
 }
 
+// SetAuthorBlocked adds (blocked=true, act=5) or removes (blocked=false, act=6)
+// uploader mid on the signed-in Bilibili account blacklist.
+func (c *Client) SetAuthorBlocked(ctx context.Context, mid int64, blocked bool) error {
+	if err := c.requireLogin(); err != nil {
+		return err
+	}
+	if mid <= 0 {
+		return errors.New("bili: missing uploader mid")
+	}
+	act := "6"
+	if blocked {
+		act = "5"
+	}
+	form := url.Values{
+		"fid":    {strconv.FormatInt(mid, 10)},
+		"act":    {act},
+		"re_src": {"11"},
+	}
+	_, code, err := c.postAPI(ctx, "/x/relation/modify", form, defaultReferer)
+	if (code == 22120 && blocked) || (code == 22014 && !blocked) {
+		return nil
+	}
+	return err
+}
+
 // PostComment publishes a top-level video comment (rootRPID==0) or reply.
 func (c *Client) PostComment(ctx context.Context, aid, rootRPID, parentRPID int64, message string) (Comment, error) {
 	if err := c.requireLogin(); err != nil {

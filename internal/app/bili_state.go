@@ -76,9 +76,10 @@ type biliVideoList struct {
 	list    ui.ListState
 	gen     int
 
-	framed bool                        // cards in bordered boxes, stats in pills (动态)
-	side   float32                     // the width a panel beside the grid takes from it
-	onOpen func(idx int, v bili.Video) // optional custom card opener (e.g. fav folder playlist)
+	framed       bool                        // cards in bordered boxes, stats in pills (动态)
+	allowDislike bool                        // show ⋯ dislike / block menu on cards (首页 / 热门)
+	side         float32                     // the width a panel beside the grid takes from it
+	onOpen       func(idx int, v bili.Video) // optional custom card opener (e.g. fav folder playlist)
 }
 
 func newBiliVideoList() *biliVideoList {
@@ -191,6 +192,18 @@ type biliApp struct {
 	homeBatch        int // monotonic fresh_idx across "换一换" clicks for 推荐
 	channelsExpanded bool
 
+	// Personalized feed source & dislike/block filter (#429, #428)
+	prefsLoaded bool
+	recSrc      string
+	filter      *biliDislikeFilter
+	filterOpen  bool
+	cardMenuKey string
+
+	// Multi-P / collection / PGC download picker state (#349)
+	dlPickerOpen     bool
+	dlPickerSource   biliDownloadSourceKind
+	dlPickerSelected map[string]bool
+
 	// Dynamic feed (followed uploaders)
 	dynamic *biliDynamicState
 
@@ -251,19 +264,21 @@ type biliApp struct {
 }
 
 func newBiliApp(cfg bili.Config) *biliApp {
+	pop := newBiliVideoList()
+	pop.allowDislike = true
 	return &biliApp{
-		cfg:          cfg,
-		root:         biliRootHome,
-		homeLists:    map[int]*biliVideoList{},
-		dynamic:      &biliDynamicState{seen: map[string]bool{}, hasMore: true},
-		popular:      newBiliVideoList(),
-		rankLists:    map[int]*biliVideoList{},
+		cfg:           cfg,
+		root:          biliRootHome,
+		homeLists:     map[int]*biliVideoList{},
+		dynamic:       &biliDynamicState{seen: map[string]bool{}, hasMore: true},
+		popular:       pop,
+		rankLists:     map[int]*biliVideoList{},
 		pgcType:       1,
 		pgcLists:      map[int]*biliPGCList{},
 		pgcFollowList: bili.PGCFollowAnime,
-		liveLobby:    newBiliLiveList(),
-		mine:         newBiliMineState(),
-		suggestDelay: biliSuggestDelay,
+		liveLobby:     newBiliLiveList(),
+		mine:          newBiliMineState(),
+		suggestDelay:  biliSuggestDelay,
 	}
 }
 
@@ -307,6 +322,7 @@ func (b *biliApp) homeList(tid int) *biliVideoList {
 	l := b.homeLists[tid]
 	if l == nil {
 		l = newBiliVideoList()
+		l.allowDislike = true
 		b.homeLists[tid] = l
 	}
 	return l
@@ -520,6 +536,7 @@ func (a *app) biliLoadHome(tid int, reset bool) {
 	if b == nil || b.svc == nil {
 		return
 	}
+	a.biliEnsurePrefsLoaded(b)
 	l := b.homeList(tid)
 	if reset {
 		l.reset()
@@ -535,19 +552,72 @@ func (a *app) biliLoadHome(tid int, reset bool) {
 	gen := l.gen
 	reqPage := max(1, l.page)
 	svc := b.svc
+	recSrc := a.biliRecSource(b)
+	filterSnap := b.filter.cloneSnapshot()
+	alreadyHave := len(l.items)
+	existingSeen := make(map[string]bool, len(l.seen))
+	for k, v := range l.seen {
+		existingSeen[k] = v
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
 		var (
-			items   []bili.Video
-			hasMore bool
-			err     error
+			items    []bili.Video
+			hasMore  bool
+			err      error
+			nextPage = reqPage
 		)
-		if tid == 0 {
-			items, err = svc.Recommend(ctx, reqPage)
-			hasMore = len(items) > 0
-		} else {
-			items, hasMore, err = svc.RegionFeed(ctx, tid, reqPage)
+		const maxAutoPages = 3
+		for tries := 0; tries < maxAutoPages; tries++ {
+			var (
+				raw      []bili.Video
+				pageMore bool
+				pageErr  error
+			)
+			if tid == 0 {
+				pull := alreadyHave == 0 && tries == 0
+				if recSrc == biliRecSourceApp {
+					raw, pageErr = svc.AppRecommend(ctx, nextPage, pull)
+					if pageErr != nil || len(raw) == 0 {
+						webRaw, webErr := svc.Recommend(ctx, nextPage)
+						if webErr == nil && len(webRaw) > 0 {
+							raw, pageErr = webRaw, nil
+						} else if pageErr == nil {
+							raw, pageErr = webRaw, webErr
+						}
+					}
+				} else {
+					raw, pageErr = svc.Recommend(ctx, nextPage)
+				}
+				pageMore = len(raw) > 0
+			} else {
+				raw, pageMore, pageErr = svc.RegionFeed(ctx, tid, nextPage)
+			}
+			if pageErr != nil {
+				if len(items) == 0 {
+					err = pageErr
+				}
+				break
+			}
+			nextPage++
+			hasMore = pageMore
+			if len(raw) == 0 {
+				break
+			}
+			kept, removed := filterSnap.filterItems(raw)
+			for _, v := range kept {
+				if v.BVID != "" {
+					if existingSeen[v.BVID] {
+						continue
+					}
+					existingSeen[v.BVID] = true
+				}
+				items = append(items, v)
+			}
+			if !hasMore || removed == 0 || alreadyHave+len(items) >= biliSparseMinCards {
+				break
+			}
 		}
 		cancel()
 		a.post(func() {
@@ -561,12 +631,15 @@ func (a *app) biliLoadHome(tid int, reset bool) {
 			}
 			l.loaded = true
 			l.err = ""
-			added := l.appendUnique(items)
-			l.page = reqPage + 1
-			if tid == 0 && b.homeBatch < reqPage {
-				b.homeBatch = reqPage
+			if b.filter != nil {
+				items, _ = b.filter.filterItems(items)
 			}
-			l.hasMore = hasMore && (added > 0 || len(items) > 0)
+			l.appendUnique(items)
+			l.page = nextPage
+			if tid == 0 && b.homeBatch < nextPage-1 {
+				b.homeBatch = nextPage - 1
+			}
+			l.hasMore = hasMore
 		})
 	}()
 }
@@ -576,6 +649,7 @@ func (a *app) biliLoadPopular(reset bool) {
 	if b == nil || b.svc == nil {
 		return
 	}
+	a.biliEnsurePrefsLoaded(b)
 	l := b.popular
 	if reset {
 		l.reset()
@@ -588,10 +662,49 @@ func (a *app) biliLoadPopular(reset bool) {
 	gen := l.gen
 	reqPage := max(1, l.page)
 	svc := b.svc
+	filterSnap := b.filter.cloneSnapshot()
+	alreadyHave := len(l.items)
+	existingSeen := make(map[string]bool, len(l.seen))
+	for k, v := range l.seen {
+		existingSeen[k] = v
+	}
 
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), biliRequestTimeout)
-		items, hasMore, err := svc.Popular(ctx, reqPage)
+		var (
+			items    []bili.Video
+			hasMore  bool
+			err      error
+			nextPage = reqPage
+		)
+		const maxAutoPages = 3
+		for tries := 0; tries < maxAutoPages; tries++ {
+			raw, pageMore, pageErr := svc.Popular(ctx, nextPage)
+			if pageErr != nil {
+				if len(items) == 0 {
+					err = pageErr
+				}
+				break
+			}
+			nextPage++
+			hasMore = pageMore
+			if len(raw) == 0 {
+				break
+			}
+			kept, removed := filterSnap.filterItems(raw)
+			for _, v := range kept {
+				if v.BVID != "" {
+					if existingSeen[v.BVID] {
+						continue
+					}
+					existingSeen[v.BVID] = true
+				}
+				items = append(items, v)
+			}
+			if !hasMore || removed == 0 || alreadyHave+len(items) >= biliSparseMinCards {
+				break
+			}
+		}
 		cancel()
 		a.post(func() {
 			if a.bili != b || l.gen != gen {
@@ -604,8 +717,11 @@ func (a *app) biliLoadPopular(reset bool) {
 			}
 			l.loaded = true
 			l.err = ""
+			if b.filter != nil {
+				items, _ = b.filter.filterItems(items)
+			}
 			l.appendUnique(items)
-			l.page = reqPage + 1
+			l.page = nextPage
 			l.hasMore = hasMore
 		})
 	}()

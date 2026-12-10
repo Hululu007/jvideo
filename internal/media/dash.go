@@ -955,6 +955,30 @@ func (p *dashPlan) loadSegmentSamples(ctx context.Context, segIdx int, withAudio
 	return vSamples, aSamples, nil
 }
 
+func (p *dashPlan) muxedInit(dur time.Duration) ([]byte, error) {
+	var (
+		aInit []byte
+		aMeta *InitTrackMeta
+	)
+	if p.audio != nil {
+		aInit = p.audio.initBytes
+		aMeta = p.audio.meta
+	}
+	return buildDASHMuxedInit(p.video.initBytes, p.video.meta, aInit, aMeta, p.video.track.Width, p.video.track.Height, dur)
+}
+
+func (p *dashPlan) muxedSegment(ctx context.Context, segIdx int) ([]byte, error) {
+	vSamples, aSamples, err := p.loadSegmentSamples(ctx, segIdx, true)
+	if err != nil {
+		return nil, err
+	}
+	var aMeta *InitTrackMeta
+	if p.audio != nil {
+		aMeta = p.audio.meta
+	}
+	return muxDASHSegmentToFMP4(uint32(segIdx+1), p.video.meta, vSamples, aMeta, aSamples)
+}
+
 func touchLRUOrder[K comparable](order []K, key K) []K {
 	for i, v := range order {
 		if v == key {

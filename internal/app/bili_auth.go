@@ -891,7 +891,7 @@ func (a *app) biliModalOpen() bool {
 	if a.mode != modeBili || a.bili == nil {
 		return false
 	}
-	if a.bili.loginOpen || a.bili.accountOpen {
+	if a.bili.loginOpen || a.bili.accountOpen || a.bili.filterOpen || a.bili.dlPickerOpen {
 		return true
 	}
 	if a.bili.player != nil && a.bili.player.favOpen {

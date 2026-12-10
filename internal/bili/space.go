@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/url"
 	"strconv"
 	"strings"
@@ -840,5 +841,5 @@ func parseCNCount(s string) int64 {
 	if err != nil {
 		return 0
 	}
-	return int64(v * mult)
+	return int64(math.Round(v * mult))
 }
