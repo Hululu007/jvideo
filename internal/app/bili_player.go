@@ -331,6 +331,7 @@ type biliPlayer struct {
 	lastReportSec  int64
 
 	sponsor biliSponsor // 空降助手 (#278)
+	accel   biliAccel   // 加速 (#453)
 
 	// fastRates is whether the stream was opened to play above 2×, which on
 	// macOS waits for each DASH track to be read whole (#303).
@@ -456,6 +457,7 @@ func (bp *biliPlayer) releasePlayer() {
 	bp.loadGen++
 	bp.pl.close()
 	bp.pl = players{}
+	bp.accel.stop()
 	bp.seeking = false
 }
 
@@ -1159,6 +1161,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 	svc := b.svc
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.biliStreamOpener(bvid)
+	accelize := a.biliAccelStart(bp)
 
 	go func() {
 		fetchPlayURL := func(reqQN int) (bili.Playback, error) {
@@ -1201,6 +1204,7 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 						if dashSrc == nil {
 							continue
 						}
+						accelize(dashSrc)
 						if minTriedQN == 0 || (cand.Video.ID > 0 && cand.Video.ID < minTriedQN) {
 							minTriedQN = cand.Video.ID
 						}
@@ -1832,6 +1836,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 	svc := b.svc
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.biliStreamOpener(bp.video.BVID)
+	accelize := a.biliAccelStart(bp)
 
 	go func() {
 		opts := media.StreamOptions{
@@ -1843,6 +1848,7 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 		if !useDurl {
 			if ds := toMediaDASH(cand); ds != nil {
 				ds.Duration = nextPB.Duration
+				accelize(ds)
 				opts.DASH = ds
 			}
 		}
@@ -2307,7 +2313,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		overOverlay := over && !a.clear && bp.hud.overlayHovered
 		pinned := bp.paused || bp.dragging || (bp.loading && !a.clear) || bp.errMsg != "" || a.pipOn ||
 			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay ||
-			bp.sponsor.menuOpen || bp.sponsor.hovered
+			bp.sponsor.menuOpen || bp.sponsor.hovered || bp.accel.menuOpen
 		wantControls, hideIn := bp.hud.want(bp.stageKey(), now, px, py, over, pinned, a.clear) // 清屏: the next part shows no bars (#330)
 		a.clearStage = true
 		if hideIn > 0 {
@@ -2571,6 +2577,7 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 		biliBarDanmaku: 36, biliBarQuality: 82,
 		biliBarSpeed: 49, biliBarSubtitle: 49, biliBarDanmakuSet: 34, biliBarClear: 73,
 		biliBarSponsor: onOff(strings.TrimSpace(a.sponsor.server) != "", float32(49), 0),
+		biliBarAccel:   onOff(bp.pb.DASH != nil, float32(49), 0),
 		biliBarStealth: onOff(portrait, float32(0), 36),
 	})
 	col := ui.Column(c.Key("bili-controls")).Absolute().Left(0).Right(0).Bottom(0).
@@ -2639,6 +2646,9 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			if show[biliBarSubtitle] {
 				a.biliSubtitleMenu(c, bp)
 			}
+			if show[biliBarAccel] && bp.pb.DASH != nil {
+				a.biliAccelMenu(c, bp)
+			}
 			if show[biliBarQuality] {
 				a.biliQualityMenu(c, bp)
 			}
@@ -2689,15 +2699,16 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 // all of them, as hgBarItem: in this order, the first kept longest. Play, the
 // time, the volume, 网页全屏 and 全屏 always show.
 const (
-	biliBarDrawer = iota // the comments and the parts beside, or over, the video
-	biliBarPip           // 小窗
-	biliBarPortrait      // 小竖屏
-	biliBarNav           // 上一集 and 下一集
-	biliBarSplit         // 分屏 (#166)
-	biliBarDownload      // 下载 (#349)
-	biliBarExt           // 外部播放 (#201)
+	biliBarDrawer   = iota // the comments and the parts beside, or over, the video
+	biliBarPip             // 小窗
+	biliBarNav             // 上一集 and 下一集
+	biliBarSplit           // 分屏 (#166)
+	biliBarDownload        // 下载 (#349)
+	biliBarExt             // 外部播放 (#201)
 	biliBarDanmaku
 	biliBarQuality
+	biliBarAccel    // 加速 (#453), for a DASH stream
+	biliBarPortrait // 小竖屏
 	biliBarSpeed
 	biliBarSubtitle
 	biliBarDanmakuSet
