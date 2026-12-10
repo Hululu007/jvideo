@@ -566,6 +566,10 @@ func (a *app) biliHomeView(c *ui.Context, b *biliApp) {
 				}
 			})
 		}
+
+		if a.biliShouldShowAppAuthPrompt(b) {
+			a.biliAppAuthPromptBanner(c, b)
+		}
 	})
 
 	a.biliVideoGrid(c, b, fmt.Sprintf("home:%d", b.partitionID), l, "暂无推荐视频", func() {
