@@ -159,7 +159,9 @@ func (a *app) closePromptDialog(c *ui.Context) {
 			})
 			ui.Column(c).Gap(6).Padding(12, 14).Radius(10).Background(pal.hover).Children(func() {
 				ui.Text(c, tl("是否将 Jvideo 保留在后台托盘运行？")).FontSize(13.5).FontWeight(600).TextColor(pal.text)
-				ui.Text(c, tl("保留到后台时将自动暂停并释放视频播放器、网页内核与图片缓存，仅维持极低内存与零渲染占用；点击托盘图标可随时恢复。")).
+				ui.Text(c, tl(onOff(a.trayKeepsPlaying,
+					"已开启「缩到托盘时继续播放」，保留到后台将继续播放当前内容；点击托盘图标可随时恢复。",
+					"保留到后台时将自动暂停并释放视频播放器、网页内核与图片缓存，仅维持极低内存与零渲染占用；点击托盘图标可随时恢复。"))).
 					FontSize(12).TextColor(pal.muted)
 			})
 			ui.Checkbox(c.Key("close-prompt-remember"), &a.closePromptRemember, tl("记住我的选择（可在「设置 → 外观与窗口」中修改）")).
@@ -495,6 +497,7 @@ func (a *app) hibernateForTray() {
 
 	// Destroy hidden WebView immediately instead of waiting for webIdle.
 	a.web.destroy()
+	a.destroyGuestLiveSigner()
 
 	// Stop pending watched-history timer and persist safely without launching WebView.
 	if a.watchTimer != nil {
@@ -506,7 +509,9 @@ func (a *app) hibernateForTray() {
 		_ = a.hub.Flush()
 	}
 
-	// Stop the 1 Hz main-thread watchdog while idle in the tray.
+	// Stop background timers/watchdogs while hibernated in the tray.
+	a.followAway(false)
+	a.disableStealthForTray()
 	a.stopMainWatch()
 
 	// Release any power/display sleep assertion.
@@ -591,31 +596,65 @@ func (a *app) ensureTray() error {
 	return nil
 }
 
-// hideToTray hibernates all heavy resources and hides the window (and macOS
-// Dock icon) behind a tray icon whose click restores the app and whose menu quits.
+// minimizedToTray runs as the main window is minimized: with 最小化窗口时缩
+// 到托盘 on (#362) the window goes on to the tray, as a close does with
+// 保留到后台. 小窗 minimizes the window itself, and a quit hides it its own
+// way. Without a tray the window stays minimized.
+func (a *app) minimizedToTray() {
+	if !a.minimizeToTray || a.pipOn || a.quitting || a.inTray {
+		return
+	}
+	a.hideToTrayWithMode(a.trayKeepsPlaying, true)
+}
+
+// hideToTray hides the window (and macOS Dock icon) behind a tray icon whose
+// click restores the app and whose menu quits. Unless 缩到托盘时继续播放 is on,
+// it hibernates all heavy resources to keep idle footprint minimal.
 func (a *app) hideToTray() {
+	a.hideToTrayWithMode(a.trayKeepsPlaying, false)
+}
+
+func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
 	if a.win != nil {
 		if err := a.ensureTray(); err != nil {
 			log.Printf("jvideo: tray: %v", err)
+			if requireTray {
+				return false
+			}
 			if a.bossKeyReg == "" { // without a tray or boss key nothing could bring the window back
 				a.toast = "无法创建系统托盘图标：" + err.Error()
 				a.showFromTray()
-				return
+				return false
 			}
 		}
 	}
 	a.setInTray(true)
+	a.trayHibernated = !keepPlaying
+	if keepPlaying {
+		a.blurResume, a.blurPip = nil, false
+		a.closePromptOpen = false
+		a.closePromptRemember = false
+		a.setPip(false)
+		if a.win != nil {
+			a.win.Hide()
+			mygo.App.Dock.Hide()
+			a.followAway(true)
+		}
+		return true
+	}
 	a.hibernateForTray()
 	if a.win != nil {
 		a.win.Hide()
 		mygo.App.Dock.Hide()
 	}
 	a.scheduleTrayMemoryTrim()
+	return true
 }
 
 func (a *app) showFromTray() {
-	wasInTray := a.inTray
+	wasHibernated := a.inTray && a.trayHibernated
 	a.setInTray(false)
+	a.trayHibernated = false
 	a.cancelTrayMemoryTrim()
 	if a.win != nil {
 		mygo.App.Dock.Show()
@@ -623,9 +662,14 @@ func (a *app) showFromTray() {
 		a.win.Restore()
 		a.win.Focus()
 		mygo.App.Focus()
+		a.followAway(a.win.IsMinimized())
+	} else {
+		a.followAway(false)
 	}
-	if wasInTray {
+	if wasHibernated {
 		a.resumeFromTray()
+	} else {
+		a.redraw()
 	}
 }
 
@@ -668,5 +712,5 @@ func (a *app) toggleBossHide() {
 		return
 	}
 	a.pausePlayback()
-	a.hideToTray()
+	a.hideToTrayWithMode(false, false)
 }

@@ -3,6 +3,7 @@ package media
 import (
 	"errors"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 	"unsafe"
@@ -229,6 +230,83 @@ func TestLayerMasksOnlyWhenCropped(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestNeedsOrderAbovePagesMultiLayerZeroChurn(t *testing.T) {
+	t.Parallel()
+	const (
+		web1    objc.ID = 10
+		web2    objc.ID = 11
+		layer1  objc.ID = 21
+		layer2  objc.ID = 22
+		layer3  objc.ID = 23
+		layer4  objc.ID = 24
+		surface objc.ID = 99
+		overlay objc.ID = 100
+	)
+	active := map[objc.ID]struct{}{
+		layer1: {},
+		layer2: {},
+		layer3: {},
+		layer4: {},
+	}
+
+	// 4 simultaneous layers already above web views and below surface: zero restacking across frames.
+	steady := []objc.ID{web1, layer1, layer2, layer3, layer4, surface, overlay}
+	for frame := range 10 {
+		for _, v := range []objc.ID{layer1, layer2, layer3, layer4} {
+			if needsOrderAbovePages(steady, surface, v, active) {
+				t.Fatalf("frame %d: layer %d unexpectedly asked to restack in steady state %v", frame, v, steady)
+			}
+		}
+	}
+
+	// Also zero churn when there are no web page views at all.
+	noPages := []objc.ID{layer1, layer2, layer3, layer4, surface}
+	for _, v := range []objc.ID{layer1, layer2, layer3, layer4} {
+		if needsOrderAbovePages(noPages, surface, v, active) {
+			t.Fatalf("layer %d unexpectedly asked to restack with no web pages", v)
+		}
+	}
+
+	// A lazy WebKit page inserted below surface triggers a single migration pass, then zero churn.
+	subviews := []objc.ID{web1, layer1, layer2, layer3, layer4, web2, surface}
+	restacks := 0
+	for range 4 {
+		for _, v := range []objc.ID{layer1, layer2, layer3, layer4} {
+			if needsOrderAbovePages(subviews, surface, v, active) {
+				restacks++
+				// Simulate parent.addSubview:positioned:-1 relativeTo:surface.
+				subviews = slices.DeleteFunc(subviews, func(id objc.ID) bool { return id == v })
+				surfIdx := slices.Index(subviews, surface)
+				subviews = slices.Insert(subviews, surfIdx, v)
+			}
+		}
+	}
+	if restacks != 4 {
+		t.Fatalf("expected exactly 4 restacks to clear lazy web view, got %d (subviews=%v)", restacks, subviews)
+	}
+	want := []objc.ID{web1, web2, layer1, layer2, layer3, layer4, surface}
+	if !slices.Equal(subviews, want) {
+		t.Fatalf("subviews = %v, want %v", subviews, want)
+	}
+
+	// Detached or misplaced above surface must reorder.
+	if !needsOrderAbovePages([]objc.ID{web1, layer2, surface}, surface, layer1, active) {
+		t.Fatal("detached layer view did not request ordering")
+	}
+	if !needsOrderAbovePages([]objc.ID{web1, surface, layer1}, surface, layer1, active) {
+		t.Fatal("layer view above surface did not request ordering")
+	}
+
+	// Closing layer2 removes it from active set; remaining 3 layers stay churn-free.
+	afterClose := map[objc.ID]struct{}{layer1: {}, layer3: {}, layer4: {}}
+	closedSubviews := []objc.ID{web1, web2, layer1, layer3, layer4, surface}
+	for _, v := range []objc.ID{layer1, layer3, layer4} {
+		if needsOrderAbovePages(closedSubviews, surface, v, afterClose) {
+			t.Fatalf("remaining layer %d churned after peer close", v)
+		}
 	}
 }
 

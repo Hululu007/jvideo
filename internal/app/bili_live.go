@@ -14,7 +14,6 @@ import (
 
 	"douyin/internal/aisub"
 	"douyin/internal/bili"
-	"douyin/internal/dy"
 	"douyin/internal/media"
 )
 
@@ -63,17 +62,6 @@ func (l *biliLiveList) appendUnique(items []bili.LiveRoom) {
 	}
 }
 
-type biliLiveMsg struct {
-	seq      int64
-	kind     bili.LiveEventKind
-	user     string
-	text     string
-	giftName string
-	giftNum  int
-	price    float64
-	at       time.Duration // elapsed time since room opened for on-screen danmaku
-}
-
 type biliLivePlayer struct {
 	room         bili.LiveRoom
 	pb           bili.LivePlayback
@@ -107,8 +95,9 @@ type biliLivePlayer struct {
 	wsFailed     bool
 	wsStateSeen  bool
 	msgSeq       int64
-	messages     []biliLiveMsg
-	screenDMs    []bili.Danmaku // live bullets fed to GPU danmakuLayer
+	messages     []liveChatItem
+	bullets      []dmBullet     // live bullets with monotonic Seq, Color, and Mode fed to GPU danmakuLayer
+	screenDMs    []bili.Danmaku // retained alongside bullets for legacy callers/tests
 	dm           dmField
 	chatList     ui.ListState
 	chatDraft    string
@@ -531,6 +520,54 @@ func (a *app) biliConnectLiveWS(lp *biliLivePlayer) {
 	}()
 }
 
+func biliLiveBullet(d bili.Danmaku) dmBullet {
+	mode := uint8(1)
+	if d.Mode > 0 && d.Mode <= math.MaxUint8 {
+		mode = uint8(d.Mode)
+	}
+	var seq uint64
+	if d.ID > 0 {
+		seq = uint64(d.ID)
+	}
+	return dmBullet{
+		At:    d.At,
+		Text:  d.Text,
+		Color: d.Color,
+		Mode:  mode,
+		Seq:   seq,
+	}
+}
+
+func (a *app) biliLiveApply(lp *biliLivePlayer, d bili.Danmaku) {
+	if lp == nil || d.Text == "" {
+		return
+	}
+	if d.ID <= 0 {
+		lp.msgSeq++
+		d.ID = lp.msgSeq
+	}
+	if d.Mode <= 0 {
+		d.Mode = 1
+	}
+	b := biliLiveBullet(d)
+	lp.bullets = append(lp.bullets, b)
+	lp.screenDMs = append(lp.screenDMs, d)
+	if drop := len(lp.bullets) - biliLiveMaxMessages; drop > 0 {
+		for _, old := range lp.bullets[:drop] {
+			lp.dm.drop(old)
+		}
+		lp.bullets = slices.Delete(lp.bullets, 0, drop)
+		if dropSD := len(lp.screenDMs) - biliLiveMaxMessages; dropSD > 0 {
+			lp.screenDMs = slices.Delete(lp.screenDMs, 0, dropSD)
+		}
+		flightDur := lp.dm.flight
+		if flightDur <= 0 {
+			flightDur = a.dmVideoFlight()
+		}
+		lp.dm.prune(d.At, flightDur)
+	}
+}
+
 func (a *app) biliHandleLiveEvent(lp *biliLivePlayer, ev bili.LiveEvent) {
 	if lp == nil {
 		return
@@ -549,44 +586,36 @@ func (a *app) biliHandleLiveEvent(lp *biliLivePlayer, ev bili.LiveEvent) {
 	}
 	lp.msgSeq++
 	at := time.Since(lp.startedAt)
-	msg := biliLiveMsg{
-		seq:      lp.msgSeq,
-		kind:     ev.Kind,
-		user:     ev.User,
-		text:     ev.Text,
-		giftName: ev.GiftName,
-		giftNum:  ev.GiftNum,
-		price:    ev.PriceCNY,
-		at:       at,
+	chatKind := liveChatMessage
+	switch ev.Kind {
+	case bili.LiveEventSuperChat:
+		chatKind = liveChatSuperChat
+	case bili.LiveEventGift:
+		chatKind = liveChatGift
+	case bili.LiveEventStatus, bili.LiveEventInteract:
+		chatKind = liveChatNotice
 	}
-	lp.messages = append(lp.messages, msg)
+	lp.messages = append(lp.messages, liveChatItem{
+		Key:      lp.msgSeq,
+		Kind:     chatKind,
+		User:     ev.User,
+		Text:     ev.Text,
+		Color:    ev.Color,
+		GiftName: ev.GiftName,
+		GiftNum:  ev.GiftNum,
+		Price:    ev.PriceCNY,
+	})
 	if len(lp.messages) > biliLiveMaxMessages {
 		lp.messages = lp.messages[len(lp.messages)-biliLiveMaxMessages:]
 	}
 	if ev.Kind == bili.LiveEventDanmaku && ev.Text != "" {
-		lp.screenDMs = append(lp.screenDMs, bili.Danmaku{
+		a.biliLiveApply(lp, bili.Danmaku{
 			ID:    lp.msgSeq,
 			At:    at,
 			Mode:  1,
 			Color: ev.Color,
 			Text:  ev.Text,
 		})
-		if drop := len(lp.screenDMs) - biliLiveMaxMessages; drop > 0 {
-			for _, old := range lp.screenDMs[:drop] {
-				d := dy.Danmaku{At: old.At, Text: old.Text}
-				if lp.dm.held[d] != nil {
-					continue
-				}
-				delete(lp.dm.lane, d)
-				delete(lp.dm.group, d)
-			}
-			lp.screenDMs = slices.Delete(lp.screenDMs, 0, drop)
-			flightDur := lp.dm.flight
-			if flightDur <= 0 {
-				flightDur = a.dmVideoFlight()
-			}
-			lp.dm.prune(at, flightDur)
-		}
 	}
 }
 
@@ -661,9 +690,10 @@ func (a *app) biliLiveSetQuality(lp *biliLivePlayer, opt bili.LiveQuality) {
 // for a frame late as danmakuLayer gives it.
 func (a *app) biliLiveFly(lp *biliLivePlayer, w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 	t := time.Since(lp.startedAt) - late
-	return flyDanmakuArea(a, &lp.dm, lp.screenDMs, func(d bili.Danmaku) dy.Danmaku {
-		return dy.Danmaku{At: d.At, Text: d.Text}
-	}, t, w, h, pt)
+	if len(lp.bullets) == 0 && len(lp.screenDMs) > 0 {
+		return flyDanmakuBulletsBy(a, &lp.dm, lp.screenDMs, biliLiveBullet, t, w, h, a.dmVideoFlight(), pt)
+	}
+	return flyDanmakuBullets(a, &lp.dm, lp.bullets, t, w, h, pt)
 }
 
 // --- Live Lobby View ---
@@ -980,6 +1010,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		overBar := over && bounds.H > 0 && (py >= bounds.H-64 || a.overVideoRotation(px, py, bounds, rotationLiveBottom))
 		pinned := lp.paused || lp.loading || lp.errMsg != "" || a.pipOn || lp.qualityOpen || lp.volumeOpen || lp.subtitleOpen || lp.dmSettingsOpen || overBar
 		wantControls, hideIn := lp.hud.want(fmt.Sprintf("live:%d", lp.room.RoomID), now, px, py, over, pinned, a.clear)
+		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -1307,9 +1338,9 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 	if a.theater {
 		drawerW = clampedDrawerW(winW, 332)
 	}
-	a.panelWidth(ui.Column(c.Key("bili-live-drawer")), drawerW).Radius(8).Clip().Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
-		// Panel header: 直播互动 (or anchor summary in theater mode)
-		if showAnchor {
+	var customHeader func()
+	if showAnchor {
+		customHeader = func() {
 			ui.Row(c.Key("bili-live-head")).Padding(12, 14).Gap(10).AlignItems(ui.Center).Children(func() {
 				upBtn := ui.ButtonBase(c.Key("blive-open-space")).Row().Grow(1).Shrink(1).MinWidth(0).Gap(10).
 					AlignItems(ui.Center).Justify(ui.Start).FocusRing(false).Label(tl(biliFirstNonEmpty(lp.room.UName, "主播")))
@@ -1329,88 +1360,20 @@ func (a *app) biliLiveDrawer(c *ui.Context, b *biliApp, lp *biliLivePlayer, show
 				}
 				a.biliLiveFollowButton(c, b, lp)
 			})
-		} else {
-			ui.Row(c.Key("bili-live-chat-head")).Height(44).PaddingX(14).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, tl("直播互动")).FontSize(14).FontWeight(700).TextColor(pal.strong).SingleLine()
-				dotColor := pal.faint
-				statusText := "连接中…"
-				if lp.wsOnline {
-					dotColor = ui.Hex("#59ca73")
-					statusText = "弹幕已连接"
-				}
-				ui.Box(c).Size(6, 6).Radius(3).Background(dotColor)
-				ui.Text(c, tl(statusText)).FontSize(11.5).TextColor(pal.faint).SingleLine()
-				ui.Spacer(c)
-				if iconButton(c.Key("blive-drawer-close"), iconClose, 14, pal.muted, "收起互动栏").Clicked() {
-					lp.drawerOpen = false
-				}
-			})
 		}
-		ui.Box(c).Height(1).Background(pal.hairline)
-
-		// Live chat list
-		if len(lp.messages) == 0 {
-			ui.Column(c).Grow(1).Center().Padding(20).Children(func() {
-				ui.Text(c, tl(onOff(lp.wsOnline, "等待直播间实时弹幕…", "正在连接直播弹幕服务器…"))).FontSize(12.5).TextColor(pal.faint)
-			})
-		} else {
-			lp.chatList.FollowEnd = true
-			lp.chatList.KeepOffset = false
-			lp.chatList.Key = func(row int) any { return lp.messages[row].seq }
-			ui.List(c.Key("bili-live-chat-list"), &lp.chatList, len(lp.messages), func(row int) {
-				m := lp.messages[row]
-				ui.Box(c).Padding(4, 14).Children(func() {
-					switch m.kind {
-					case bili.LiveEventSuperChat:
-						ui.Column(c).Padding(8, 10).Gap(3).Radius(8).Background(ui.Hex("#ffb020").Alpha(0.18)).Border(1, ui.Hex("#ffb020").Alpha(0.5)).Children(func() {
-							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-								ui.Text(c, tl(m.user)).FontSize(12).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1)
-								ui.Text(c, fmt.Sprintf("SC ¥%.0f", m.price)).FontSize(11).FontWeight(700).TextColor(ui.Hex("#ffb020")).SingleLine()
-							})
-							ui.Text(c, tl(m.text)).FontSize(12.5).TextColor(pal.text).MaxLines(4)
-						})
-					case bili.LiveEventGift:
-						ui.Row(c).Padding(5, 8).Radius(6).Background(pal.accent.Alpha(0.12)).Children(func() {
-							ui.Text(c, tl(fmt.Sprintf("%s 投喂了 %s ×%d", m.user, m.giftName, m.giftNum))).FontSize(12).FontWeight(600).TextColor(pal.accent).MaxLines(2)
-						})
-					case bili.LiveEventStatus, bili.LiveEventInteract:
-						ui.Text(c, tl(strings.TrimSpace(m.user+" "+m.text))).FontSize(11.5).TextColor(pal.faint).MaxLines(2)
-					default:
-						line := m.text
-						if m.user != "" {
-							line = m.user + "：" + m.text
-						}
-						ui.Text(c, tl(line)).FontSize(12.5).TextColor(pal.text).MaxLines(4)
-					}
-				})
-			}).Grow(1)
-		}
-
-		ui.Box(c).Height(1).Background(pal.hairline)
-
-		// Live chat composer (Bilibili pink send button)
-		ui.Row(c.Key("bili-live-composer")).Padding(10, 12).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Grow(1).MinWidth(0).Height(34).Radius(6).Clip().Background(pal.searchTint).Border(1, pal.searchBorder).AlignItems(ui.Center).Children(func() {
-				in := ui.TextInputBase(c.Key("bili-live-input"), &lp.chatDraft).Bind(&lp.chatBox).Grow(1).MinWidth(0).
-					Padding(0, 8, 0, 10).Placeholder(tl("发一条直播弹幕…")).FontSize(12.5).Label(tl("直播弹幕输入框"))
-				if in.Submitted() {
-					a.biliSendLiveChat(lp)
-				}
-			})
-			disabled := lp.chatSending || strings.TrimSpace(lp.chatDraft) == ""
-			sendBtn := ui.ButtonBase(c.Key("bili-live-send")).Height(34).PaddingX(14).Radius(6).Center().
-				FocusRing(false).Disabled(disabled).Label(tl("发送"))
-			if disabled {
-				sendBtn.Background(pal.accent.Alpha(0.45))
-			} else {
-				sendBtn.Background(onOff(sendBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
-			}
-			sendBtn.Children(func() {
-				ui.Text(c, tl(onOff(lp.chatSending, "…", "发送"))).FontSize(12.5).FontWeight(600).TextColor(white).SingleLine()
-			})
-			if sendBtn.Clicked() {
-				a.biliSendLiveChat(lp)
-			}
-		})
+	}
+	a.liveChatDrawer(c, liveChatDrawerSpec{
+		Key:       "bili-live-drawer",
+		Width:     drawerW,
+		Header:    customHeader,
+		Connected: lp.wsOnline,
+		OnClose:   func() { lp.drawerOpen = false },
+		List:      &lp.chatList,
+		Items:     lp.messages,
+		CanSend:   func() bool { return lp != nil },
+		OnSend:    func() { a.biliSendLiveChat(lp) },
+		Draft:     &lp.chatDraft,
+		Input:     &lp.chatBox,
+		Sending:   lp.chatSending,
 	})
 }

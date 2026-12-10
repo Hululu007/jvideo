@@ -96,9 +96,12 @@ type settings struct {
 	AISub         *aisub.Config `json:"aiSub,omitempty"`        // AI 实时字幕用户自填接口配置
 	AISubAuto     bool          `json:"aiSubAuto,omitempty"`    // 无自带字幕时自动启用 AI 字幕
 	Lang          string        `json:"lang,omitempty"`         // 界面语言: "" for Chinese, "en" for English (#228)
-	SeeThrough    float64 `json:"seeThrough,omitempty"`   // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
-	CloseAction   string  `json:"closeAction,omitempty"`  // "", "ask", "tray", or "quit"
-	CloseToTray   bool    `json:"closeToTray,omitempty"`  // legacy alias for closeAction == "tray"
+	SeeThrough       float64 `json:"seeThrough,omitempty"`     // the pinned window's and 小窗's 透明度, 0 to maxSeeThrough
+	PipShape         string  `json:"pipShape,omitempty"`       // 小窗方向: "" follows the picture, "portrait" or "landscape" (#371)
+	CloseAction      string  `json:"closeAction,omitempty"`    // "", "ask", "tray", or "quit"
+	CloseToTray      bool    `json:"closeToTray,omitempty"`    // legacy alias for closeAction == "tray"
+	MinimizeToTray   bool    `json:"minimizeToTray,omitempty"` // 最小化窗口时缩到托盘 (#362)
+	TrayKeepsPlaying bool    `json:"trayPlaying,omitempty"`    // 缩到托盘时继续播放 rather than pause/hibernate (#362)
 	CommentsWidth  float32 `json:"commentsWidth,omitempty"`  // 抖音右侧评论区宽度，拖动左边缘后记住；0 为跟随窗口默认 (#226)
 	CommentsBelow  bool    `json:"commentsBelow,omitempty"`  // 互动面板放在视频下方，适合竖屏与分栏阅读 (#207, #325)
 	CommentsHeight float32 `json:"commentsHeight,omitempty"` // 互动面板在视频下方时的高度，拖动分隔条后记住；0 为默认 (#207)
@@ -219,8 +222,11 @@ func (s settings) equal(other settings) bool {
 		s.AISubAuto == other.AISubAuto &&
 		s.Lang == other.Lang &&
 		s.SeeThrough == other.SeeThrough &&
+		s.PipShape == other.PipShape &&
 		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
+		s.MinimizeToTray == other.MinimizeToTray &&
+		s.TrayKeepsPlaying == other.TrayKeepsPlaying &&
 		s.CommentsWidth == other.CommentsWidth &&
 		s.CommentsBelow == other.CommentsBelow &&
 		s.CommentsHeight == other.CommentsHeight &&
@@ -346,6 +352,9 @@ func (a *app) loadSettings(file string) {
 	}
 	a.aiSub.autoEnable = s.AISubAuto
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
+	if slices.ContainsFunc(pipShapes, func(p struct{ value, label string }) bool { return p.value == s.PipShape }) {
+		a.pipShape = s.PipShape
+	}
 	switch {
 	case strings.TrimSpace(s.CloseAction) != "":
 		a.setCloseAction(parseCloseAction(s.CloseAction))
@@ -354,6 +363,7 @@ func (a *app) loadSettings(file string) {
 	default:
 		a.setCloseAction(closeActionAsk)
 	}
+	a.minimizeToTray, a.trayKeepsPlaying = s.MinimizeToTray, s.TrayKeepsPlaying
 	a.commentsW = max(0, s.CommentsWidth)
 	a.commentsBelow = s.CommentsBelow
 	a.commentsH = max(0, s.CommentsHeight)
@@ -467,8 +477,11 @@ func (a *app) current() settings {
 		AISubAuto:        a.aiSub.autoEnable,
 		Lang:             uiLang(),
 		SeeThrough:       a.seeThrough,
+		PipShape:         a.pipShape,
 		CloseAction:      onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
 		CloseToTray:      a.closeAction == closeActionTray,
+		MinimizeToTray:   a.minimizeToTray,
+		TrayKeepsPlaying: a.trayKeepsPlaying,
 		CommentsWidth:    a.commentsW,
 		CommentsBelow:    a.commentsBelow,
 		CommentsHeight:   a.commentsH,
@@ -1434,6 +1447,24 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.setCloseAction(closeActionForLabel(v))
 				})
 			})
+			row("最小化窗口时缩到托盘", "最小化时也收进托盘；在托盘里不再按「切走窗口时」处理", func() {
+				ui.Switch(c.Key("minimizeToTray"), &a.minimizeToTray).Label(tl("最小化窗口时缩到托盘"))
+			})
+			row("缩到托盘时继续播放", "关闭或最小化到托盘后不暂停，适合听音乐", func() {
+				ui.Switch(c.Key("trayKeepsPlaying"), &a.trayKeepsPlaying).Label(tl("缩到托盘时继续播放"))
+			})
+			row("小窗方向", "自动跟随视频横竖；固定后换视频不再翻转窗口，画面加黑边完整显示，小窗底栏也能切换", func() {
+				labels, cur := make([]string, len(pipShapes)), ""
+				for i, p := range pipShapes {
+					labels[i] = p.label
+					if p.value == a.pipShape {
+						cur = p.label
+					}
+				}
+				seg("pipShape", "小窗方向选择", cur, labels, func(v string) {
+					a.setPipShape(pipShapes[slices.Index(labels, v)].value)
+				})
+			})
 			row("透明度", "窗口置顶和小窗时生效，也可按 "+seeThroughKeyName+" 或右键置顶按钮", func() {
 				tenths := math.Round(a.seeThrough * 10) // whole steps: a step of 0.1 snaps 0.7 down to 0.6
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
@@ -1873,7 +1904,11 @@ func (a *app) settingsBody(c *ui.Context) {
 			var acts []keyActionID
 			for _, id := range g.acts {
 				act := keyActions[id]
-				if matches(g.title, act.what, a.bound(id).name) {
+				desc := ""
+				if id == actStealth {
+					desc = onOff(a.stealth.keyErr != "", a.stealth.keyErr, stealthKeyNote)
+				}
+				if matches(g.title, act.what, desc, a.bound(id).name) {
 					acts = append(acts, id)
 				}
 			}
@@ -1892,7 +1927,11 @@ func (a *app) settingsBody(c *ui.Context) {
 					act := keyActions[id]
 					r := a.keyRec
 					if r == nil || r.id != id {
-						row(act.what, "", func() {
+						desc := ""
+						if id == actStealth {
+							desc = onOff(a.stealth.keyErr != "", a.stealth.keyErr, stealthKeyNote)
+						}
+						row(act.what, desc, func() {
 							b := ui.ButtonBase(c.Key("key-" + act.id)).FocusRing(false).Label(tl("修改" + act.what + "的快捷键"))
 							pill(b, a.bound(id).name, onOff(b.Hovered(), pal.accent, pal.hairline))
 							if b.Clicked() {

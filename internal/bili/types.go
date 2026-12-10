@@ -558,6 +558,22 @@ type LiveRoom struct {
 	LiveStatus     int // 0=offline, 1=live, 2=round/replay
 }
 
+// LiveRoomBaseInfo holds batch room status and metadata returned by
+// /xlive/web-room/v1/index/getRoomBaseInfo.
+type LiveRoomBaseInfo struct {
+	RoomID         int64
+	ShortID        int64
+	UID            int64
+	Title          string
+	UName          string
+	Cover          string
+	AreaName       string
+	ParentAreaName string
+	Online         int64
+	LiveStatus     int    // 1=live, 2=round/replay, 0=offline
+	Status         string // "live", "replay", or "offline"
+}
+
 // LiveQuality describes one selectable live stream quality tier.
 type LiveQuality struct {
 	QN    int

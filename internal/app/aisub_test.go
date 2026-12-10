@@ -191,6 +191,7 @@ func TestAISubPlayerMenuRedirectAndBilingualOverlay(t *testing.T) {
 		Bilingual: true,
 	}
 	a.settingsOpen = false
+	tt.Advance(4 * time.Second) // let the unconfigured-hint toast clear before clicking the control bar
 	tt.Frame()
 
 	if err := tt.Click("字幕：字幕"); err != nil {

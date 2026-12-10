@@ -118,9 +118,9 @@ func TestParseLiveStreamsFLV(t *testing.T) {
 	}
 	want := []LiveStream{
 		{Name: "原画", SDKKey: "origin", URL: "https://pull-hls.test/stage/stream-1.m3u8", BackupURL: "https://pull-h5.test/stage/stream-1.m3u8",
-			FLV: "https://pull-flv.test/stage/stream-1.flv?sign=m", BackupFLV: "https://pull-h5.test/stage/stream-1.flv?sign=k", H264: true, Level: 5},
-		{Name: "超清", SDKKey: "hd", URL: "https://pull-hls.test/stage/stream-1_hd5.m3u8", FLV: "https://pull-flv.test/stage/stream-1_hd5.flv?sign=b", Level: 3},
-		{Name: "标清", SDKKey: "ld", URL: "https://pull-h5.test/stage/stream-1_ld5.m3u8", FLV: "https://pull-h5.test/stage/stream-1_ld5.flv", H264: true, Level: 1},
+			FLV: "https://pull-flv.test/stage/stream-1.flv?sign=m", BackupFLV: "https://pull-h5.test/stage/stream-1.flv?sign=k", Codec: "h264", H264: true, Level: 5},
+		{Name: "超清", SDKKey: "hd", URL: "https://pull-hls.test/stage/stream-1_hd5.m3u8", FLV: "https://pull-flv.test/stage/stream-1_hd5.flv?sign=b", Codec: "hevc", Level: 3},
+		{Name: "标清", SDKKey: "ld", URL: "https://pull-h5.test/stage/stream-1_ld5.m3u8", FLV: "https://pull-h5.test/stage/stream-1_ld5.flv", Codec: "h264", H264: true, Level: 1},
 	}
 	if !slices.Equal(v.Live.Streams, want) {
 		t.Fatalf("streams:\n got %+v\nwant %+v", v.Live.Streams, want)
@@ -198,7 +198,7 @@ func TestLiveRoomSignedRequestAndEndedDetection(t *testing.T) {
 		t.Fatalf("unexpected request URL: %v", gotReq)
 	}
 	q := gotReq.URL.Query()
-	if q.Get("web_rid") != "424242" || q.Get("a_bogus") == "" || gotReq.Header.Get("Referer") != "https://live.douyin.com/424242" || gotReq.Header.Get("Cookie") != "ttwid=abc123" {
+	if q.Get("web_rid") != "424242" || q.Get("a_bogus") == "" || gotReq.Header.Get("Referer") != "https://live.douyin.com/424242" || gotReq.Header.Get("Cookie") != "ttwid=abc123; __ac_nonce=0123407cc00a9e438deb4" {
 		t.Fatalf("request metadata mismatch: query=%v referer=%q cookie=%q", q, gotReq.Header.Get("Referer"), gotReq.Header.Get("Cookie"))
 	}
 	if v.Live == nil || v.Live.WebRID != "424242" || len(v.Live.Streams) != 2 || len(v.Qualities) != 2 || !v.Live.Streams[0].H264 {
