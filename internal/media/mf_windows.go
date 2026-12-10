@@ -655,6 +655,7 @@ func (l *Live) Pause() {
 		l.split.parked = false
 		l.split.parkedEnded = false
 		l.split.wakeUntil = time.Time{}
+		l.split.resumed.pause(time.Now())
 		if l.split.p != nil {
 			l.split.p.Pause()
 		}

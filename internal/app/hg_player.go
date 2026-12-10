@@ -1965,6 +1965,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay
 		epKey := hp.epKey(hp.epIdx)
 		wantControls, hideIn := hp.hud.want(epKey, now, px, py, over, pinned, quiet)
+		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
 		}
@@ -2282,6 +2283,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				if show[hgBarPip] && iconButton(c.Key("hg-pip"), iconPip, 16, onOff(a.pipOn, vid.accent, white), onOff(a.pipOn, "关闭小窗", "小窗")).Clicked() {
 					a.setPip(!a.pipOn)
 				}
+				if show[hgBarStealth] && iconButton(c.Key("hg-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+					a.toggleStealth()
+				}
 				if show[hgBarExt] {
 					a.extPlayerButton(c, "hg-ext", a.hgHandoff)
 				}
@@ -2337,13 +2341,14 @@ const (
 	hgBarClear
 	hgBarInput
 	hgBarDownload // 下载这一集 (#315), first to give way: 选集's 下载全部 and the shortcut also save
+	hgBarStealth  // 隐身模式 (#370), gives way on narrow stages before 弹幕 input
 	hgBarItems
 )
 
 // hgBarWidth is how much of the bar each takes with the gap before it, as
 // laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
 // 弹幕 input as Douyin's barInput).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 36, 49, 49, 36, 76, 49, 34, 73, 270, 36}
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 36, 49, 49, 36, 76, 49, 34, 73, 270, 36, 36}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.

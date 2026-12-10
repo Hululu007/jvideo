@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"douyin/internal/hg"
+
+	"github.com/egoist/mygo/ui"
 )
 
 // #330: in 清屏, auto-next to the next episode brings neither the bar nor
@@ -181,5 +183,44 @@ func TestHGClearScreenKeepsDanmakuControlledByToggle(t *testing.T) {
 	}
 	if lanes := a.hg.player.dm.lane; len(lanes) != 2 {
 		t.Fatalf("清屏 ON + 弹 ON after auto-next: expected 2 flying bullets on ep-2, got lanes=%v", lanes)
+	}
+}
+
+// #350: in 清屏, the window's buttons hide until hovered while a player
+// shows, 红果's and 抖音's alike, and nowhere else.
+func TestClearScreenHidesWindowButtonsOverPlayers(t *testing.T) {
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{EpisodeID: epID, Duration: time.Minute, ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams: []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}}}, nil
+		},
+	}
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, time.Minute)
+	a.switchMode(modeHongguo)
+	a.setClear(true)
+	tt.Frame()
+	if a.buttonsHide {
+		t.Fatal("清屏 on 红果's home, no player: the buttons hid")
+	}
+	a.hgOpenPlayer(hg.Series{ID: "ser-buttons", Title: "按钮剧", EpisodeCount: 1}, []hg.Episode{{ID: "ep-1", Index: 1, Duration: time.Minute}}, 0)
+	waitUntil(t, a, tt, "ep-1 ready", func() bool { return a.hg.player != nil && a.hg.player.pl.vp != nil })
+	tt.Frame()
+	if !a.buttonsHide {
+		t.Fatal("清屏 over 红果's player: the buttons still show")
+	}
+	a.setClear(false)
+	tt.Frame()
+	if a.buttonsHide {
+		t.Fatal("清屏 off: the buttons stayed hidden")
+	}
+
+	p := stub("推荐", 1)
+	d := withRoots(&app{pages: []*page{p}})
+	dt := newTester(d)
+	dt.Frame()
+	dt.Key(0, ui.KeyJ)
+	dt.Frame()
+	if !d.clear || !d.buttonsHide {
+		t.Fatalf("清屏 over 抖音's player: clear %v, buttons hidden %v", d.clear, d.buttonsHide)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -47,7 +48,6 @@ type splitAudio struct {
 	lastVAt, lastAAt time.Time
 	speed            float64   // what p plays at
 	seekAt           time.Time // when p was last sent where the picture is
-
 	// parked is true while the video-only MF engine is dormant/paused for
 	// unseen power-saving (#372): s.p drives the clock, looping, and end
 	// detection until the window shows again and vp seeks to s.p's position.
@@ -57,6 +57,8 @@ type splitAudio struct {
 	tailSince   time.Time // when video reached its end while waiting for s.p to finish (#398)
 	wakeUntil   time.Time
 	endOff      func()
+	// resumed watches the sound come back after a long pause (#347).
+	resumed resumeWatch
 }
 
 const (
@@ -254,12 +256,17 @@ func (s *splitAudio) syncVideoLocked(l *Live, v, vDur time.Duration, vEnded, vBu
 			return // the sound finished before the video looped
 		}
 		// Resumed where it paused, it goes on; after a seek, from there.
-		if d > splitResync || d < -splitResync {
+		sought := d > splitResync || d < -splitResync
+		if sought {
 			s.seek(v, now)
 		}
 		s.setSpeed(l.speed)
 		s.p.Play()
+		s.resumed.resume(now, v, s.p.Position(), sought)
 		return
+	}
+	if line := s.resumed.report(now, v, s.p.Position()); line != "" {
+		log.Print(line)
 	}
 	if a := s.p.Position(); a != s.lastA {
 		s.lastA, s.lastAAt = a, now
@@ -285,6 +292,7 @@ func (s *splitAudio) seek(v time.Duration, now time.Time) {
 	VideoDiagf("split sound to %v from %v", v, s.p.Position())
 	s.audioEnded = false
 	s.tailSince = time.Time{}
+	s.resumed.sought()
 	s.p.Seek(v)
 	s.seekAt = now
 	s.lastA, s.lastAAt = s.p.Position(), time.Time{}

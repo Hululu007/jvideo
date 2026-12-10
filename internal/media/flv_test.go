@@ -383,3 +383,337 @@ func TestFLVUnsupportedCodecNeedsExternalPlayer(t *testing.T) {
 		t.Fatalf("VP6 FLV: %v", err)
 	}
 }
+
+// annexBJoin prefixes NALUs with alternating 4-byte and 3-byte Annex-B start codes.
+func annexBJoin(nals ...[]byte) []byte {
+	var out []byte
+	for i, nal := range nals {
+		if i%2 == 0 {
+			out = append(out, 0, 0, 0, 1)
+		} else {
+			out = append(out, 0, 0, 1)
+		}
+		out = append(out, nal...)
+	}
+	return out
+}
+
+// huyaAnnexBHEVC turns an Enhanced RTMP hvc1 FLV fixture into Huya's codec-12
+// Annex-B HEVC FLV format (Annex-B VPS/SPS/PPS in packet 0 and Annex-B coded
+// slices in packet 1).
+func huyaAnnexBHEVC(kind byte, data []byte) []byte {
+	raw := legacyHEVC(kind, data)
+	if kind != flvTagVideo || len(raw) < 5 || raw[0]&0x0f != 12 {
+		return raw
+	}
+	switch raw[1] {
+	case 0:
+		var m InitTrackMeta
+		if err := parseHVCC(raw[5:], &m); err != nil || len(m.VPS) == 0 || len(m.SPS) == 0 || len(m.PPS) == 0 {
+			return raw
+		}
+		return append(append([]byte(nil), raw[:5]...), annexBJoin(m.VPS[0], m.SPS[0], m.PPS[0])...)
+	case 1:
+		var nals [][]byte
+		nalLen := 4
+		for p := 5; p+nalLen <= len(raw); {
+			l := int(binary.BigEndian.Uint32(raw[p : p+4]))
+			p += 4
+			if l <= 0 || p+l > len(raw) {
+				break
+			}
+			nals = append(nals, raw[p:p+l])
+			p += l
+		}
+		return append(append([]byte(nil), raw[:5]...), annexBJoin(nals...)...)
+	}
+	return raw
+}
+
+// fastLiveFLV serves an FLV live with a short pace transition after 9 video
+// tags so startFrags catches the live edge in ~260ms during -short unit tests.
+func fastLiveFLV(t *testing.T, file []byte) *httptest.Server {
+	t.Helper()
+	stop := make(chan struct{})
+	head, tags := flvTags(file)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "video/x-flv")
+		_, _ = w.Write(head)
+		videos := 0
+		paced := false
+		for _, tag := range tags {
+			if !paced && !tag.config && tag.raw[0]&0x1f == flvTagVideo {
+				videos++
+				if videos == 10 {
+					w.(http.Flusher).Flush()
+					time.Sleep(270 * time.Millisecond)
+					paced = true
+				}
+			}
+			if _, err := w.Write(tag.raw); err != nil {
+				return
+			}
+		}
+		w.(http.Flusher).Flush()
+		select {
+		case <-stop:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(stop) })
+	return srv
+}
+
+func makeFLVTag(kind byte, ts int64, body []byte) []byte {
+	out := make([]byte, 11+len(body)+4)
+	out[0] = kind
+	out[1], out[2], out[3] = byte(len(body)>>16), byte(len(body)>>8), byte(len(body))
+	out[4], out[5], out[6], out[7] = byte(ts>>16), byte(ts>>8), byte(ts), byte(ts>>24)
+	copy(out[11:], body)
+	binary.BigEndian.PutUint32(out[11+len(body):], uint32(11+len(body)))
+	return out
+}
+
+func TestFLVHuyaAnnexBHEVC(t *testing.T) {
+	withHEVCToFMP4(t, true)
+	rawFixture := readFLVFixture(t, "hevc_aac.flv")
+	stdHEVC := rewriteFLV(rawFixture, legacyHEVC)
+	huyaHEVC := rewriteFLV(rawFixture, huyaAnnexBHEVC)
+
+	// 1. Frame-for-frame parity with standard length-prefixed codec-12 HEVC.
+	readAllFrames := func(b []byte) []flvFrame {
+		t.Helper()
+		d, err := openFLVReader(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []flvFrame
+		for {
+			f, err := d.next()
+			if errors.Is(err, io.EOF) {
+				return out
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, f)
+		}
+	}
+	wantFrames := readAllFrames(stdHEVC)
+	gotFrames := readAllFrames(huyaHEVC)
+	if len(gotFrames) != len(wantFrames) {
+		t.Fatalf("Annex-B frame count %d, want %d", len(gotFrames), len(wantFrames))
+	}
+	for i := range wantFrames {
+		w, g := wantFrames[i], gotFrames[i]
+		if g.video != w.video || g.key != w.key || g.dts != w.dts || g.pts != w.pts || !bytes.Equal(g.data, w.data) {
+			t.Fatalf("frame %d mismatch: got (video=%v key=%v dts=%d pts=%d len=%d), want (video=%v key=%v dts=%d pts=%d len=%d)",
+				i, g.video, g.key, g.dts, g.pts, len(g.data), w.video, w.key, w.dts, w.pts, len(w.data))
+		}
+	}
+
+	// 2. Live HTTP-FLV -> fMP4 HLS playlist + init0.mp4 + .m4s fragments.
+	srv := fastLiveFLV(t, huyaHEVC)
+	pu, release, err := localProxy.register(context.Background(), srv.URL+"/huya-imgplus.flv", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(release)
+	playlist := string(get(t, pu))
+	if !strings.Contains(playlist, `#EXT-X-MAP:URI="flv/init0.mp4"`) {
+		t.Fatalf("live Annex-B HEVC playlist missing init0.mp4:\n%s", playlist)
+	}
+	frags := regexp.MustCompile(`flv/\d+\.m4s`).FindAllString(playlist, -1)
+	if len(frags) == 0 {
+		t.Fatalf("live Annex-B HEVC playlist has no .m4s segments:\n%s", playlist)
+	}
+	base := strings.TrimSuffix(pu, "stream.m3u8")
+	initMP4 := get(t, base+"flv/init0.mp4")
+	for _, box := range []string{"ftyp", "hvc1", "hvcC", "mp4a", "esds"} {
+		if !bytes.Contains(initMP4, []byte(box)) {
+			t.Fatalf("init0.mp4 missing %s box", box)
+		}
+	}
+	hvc1At := bytes.Index(initMP4, []byte("hvc1")) + 4 + 24
+	if w, h := binary.BigEndian.Uint16(initMP4[hvc1At:]), binary.BigEndian.Uint16(initMP4[hvc1At+2:]); w != 128 || h != 72 {
+		t.Fatalf("init0.mp4 dimensions %dx%d, want 128x72", w, h)
+	}
+	fragBytes := get(t, base+frags[0])
+	if !bytes.Contains(fragBytes[:64], []byte("moof")) {
+		t.Fatalf("fragment missing moof header: %x", fragBytes[:min(32, len(fragBytes))])
+	}
+	runs := readFragment(t, fragBytes)
+	if len(runs[1].samples) == 0 || len(runs[2].samples) == 0 {
+		t.Fatalf("expected video (%d) and audio (%d) samples in Annex-B live fragment", len(runs[1].samples), len(runs[2].samples))
+	}
+
+	// 3. VOD ranged HTTP-FLV -> fMP4 init.mp4 + .m4s segments.
+	vodSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeContent(w, r, "huya.flv", time.Time{}, bytes.NewReader(huyaHEVC))
+	}))
+	defer vodSrv.Close()
+	vpu, vrelease, err := localProxy.register(context.Background(), vodSrv.URL+"/huya.flv", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vrelease()
+	var vodPlaylist string
+	for deadline := time.Now().Add(10 * time.Second); !ended(vodPlaylist); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("VOD Annex-B HEVC playlist never ended:\n%s", vodPlaylist)
+		}
+		vodPlaylist = string(get(t, vpu))
+	}
+	vodBase := strings.TrimSuffix(vpu, "stream.m3u8")
+	vodSegs := regexp.MustCompile(`flv/\d+\.m4s`).FindAllString(vodPlaylist, -1)
+	if !strings.Contains(vodPlaylist, `#EXT-X-MAP:URI="flv/init.mp4"`) || len(vodSegs) == 0 {
+		t.Fatalf("VOD Annex-B HEVC missing fMP4 segments:\n%s", vodPlaylist)
+	}
+	if vodInit := get(t, vodBase+"flv/init.mp4"); !bytes.Contains(vodInit, []byte("hvcC")) {
+		t.Fatal("VOD init.mp4 missing hvcC")
+	}
+	vodRuns := readFragment(t, get(t, vodBase+vodSegs[0]))
+	if len(vodRuns[1].samples) == 0 {
+		t.Fatal("VOD Annex-B HEVC segment has no video samples")
+	}
+}
+
+func TestFLVHuyaAnnexBMidStreamSwitchAndMalformed(t *testing.T) {
+	t.Parallel()
+	// Real 64x64 libx265 VPS, SPS, PPS and IDR slice from upstream huya-hevc.test.cjs.
+	vps := mustHex(t, "40010c01ffff01600000030090000003000003001e959809")
+	sps := mustHex(t, "42010101600000030090000003000003001ea020810596566924caf0168080000003008000000f04")
+	pps := mustHex(t, "4401c172b42240")
+	idr := mustHex(t, "2801af0860f929e3ffecb5958ba0")
+	flvHeader := mustHex(t, "464c5601050000000900000000")
+
+	// Build an SPS/VPS variant advertising Level 6.2 (186) to verify lowerHEVCLevel lowers to 5.1 (153).
+	highVPS := bytes.Clone(vps)
+	highSPS := bytes.Clone(sps)
+	highVPS[rbspByte(highVPS, 2+4+11)] = 186
+	highSPS[rbspByte(highSPS, 2+1+11)] = 186
+
+	spsInfo, err := parseHEVCSPS(sps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	isoHVCC := buildHVCCRecord(vps, sps, pps, spsInfo)
+	lenPrefixedIDR := append(binary.BigEndian.AppendUint32(nil, uint32(len(idr))), idr...)
+
+	var stream bytes.Buffer
+	stream.Write(flvHeader)
+	// Phase 1: Annex-B sequence header (Level 6.2 -> lowered to 5.1) + Annex-B frame + malformed empty frames.
+	stream.Write(makeFLVTag(flvTagVideo, 0, append([]byte{0x1c, 0, 0, 0, 0}, annexBJoin(highVPS, highSPS, pps)...)))
+	stream.Write(makeFLVTag(flvTagVideo, 40, append([]byte{0x1c, 1, 0, 0, 20}, annexBJoin(idr)...)))
+	stream.Write(makeFLVTag(flvTagVideo, 60, []byte{0x2c, 1, 0, 0, 0, 0, 0, 0, 1}))       // empty start code only -> skipped cleanly
+	stream.Write(makeFLVTag(flvTagVideo, 70, []byte{0x2c, 1, 0, 0, 0, 0xde, 0xad, 0xbe})) // non-Annex-B garbage -> skipped cleanly
+	// Phase 2: Mid-stream switch to ISO hvcC + length-prefixed frame.
+	stream.Write(makeFLVTag(flvTagVideo, 80, append([]byte{0x1c, 0, 0, 0, 0}, isoHVCC...)))
+	stream.Write(makeFLVTag(flvTagVideo, 120, append([]byte{0x1c, 1, 0, 0, 0}, lenPrefixedIDR...)))
+	// Phase 3: Mid-stream switch back to Annex-B + Annex-B frame.
+	stream.Write(makeFLVTag(flvTagVideo, 160, append([]byte{0x1c, 0, 0, 0, 0}, annexBJoin(vps, sps, pps)...)))
+	stream.Write(makeFLVTag(flvTagVideo, 200, append([]byte{0x1c, 1, 0, 0, 0}, annexBJoin(idr)...)))
+
+	d, err := openFLVReader(&stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f1, err := d.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vMeta, _ := d.tracks()
+	if gotLvl := vMeta.SPS[0][rbspByte(vMeta.SPS[0], 2+1+11)]; gotLvl != hevcLevel51 {
+		t.Fatalf("SPS general_level_idc = %d, want lowered %d", gotLvl, hevcLevel51)
+	}
+	f2, err := d.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f3, err := d.next()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.next(); !errors.Is(err, io.EOF) {
+		t.Fatalf("expected EOF, got %v", err)
+	}
+	for i, f := range []flvFrame{f1, f2, f3} {
+		if !f.video || !f.key || !bytes.Equal(f.data, lenPrefixedIDR) {
+			t.Fatalf("phase %d frame mismatch: key=%v data=%x want=%x", i+1, f.key, f.data, lenPrefixedIDR)
+		}
+	}
+	if f1.dts != 40 || f1.pts != 60 || f2.dts != 120 || f3.dts != 200 {
+		t.Fatalf("unexpected timestamps: (%d,%d), %d, %d", f1.dts, f1.pts, f2.dts, f3.dts)
+	}
+
+	// Missing SPS/PPS in Annex-B packet 0 must return an error rather than panicking or silently succeeding.
+	var missing bytes.Buffer
+	missing.Write(flvHeader)
+	missing.Write(makeFLVTag(flvTagVideo, 0, append([]byte{0x1c, 0, 0, 0, 0}, annexBJoin(vps)...)))
+	md, err := openFLVReader(&missing)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := md.next(); err == nil || !strings.Contains(err.Error(), "missing HEVC parameter sets") {
+		t.Fatalf("missing parameter sets error = %v", err)
+	}
+}
+
+func mustHex(t testing.TB, s string) []byte {
+	t.Helper()
+	out := make([]byte, len(s)/2)
+	for i := range out {
+		v, err := strconv.ParseUint(s[i*2:i*2+2], 16, 8)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[i] = byte(v)
+	}
+	return out
+}
+
+func benchmarkFLVRemuxHEVC(b *testing.B, transform func(kind byte, data []byte) []byte) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "flv", "hevc_aac.flv"))
+	if err != nil {
+		b.Fatal(err)
+	}
+	fixture := rewriteFLV(raw, transform)
+	b.SetBytes(int64(len(fixture)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		d, err := openFLVReader(bytes.NewReader(fixture))
+		if err != nil {
+			b.Fatal(err)
+		}
+		p := &flvPlan{frag: true, keySeq: -1, startSeq: -1, grew: make(chan struct{})}
+		cut := newFragCutter(p)
+		frames := 0
+		for {
+			f, err := d.next()
+			if errors.Is(err, io.EOF) {
+				break
+			}
+			if err != nil {
+				b.Fatal(err)
+			}
+			if _, err := cut.add(f, d); err != nil {
+				b.Fatal(err)
+			}
+			frames++
+		}
+		cut.broke()
+		if frames == 0 || len(p.inits) == 0 || len(p.segs) == 0 {
+			b.Fatalf("remux produced frames=%d inits=%d segs=%d", frames, len(p.inits), len(p.segs))
+		}
+	}
+}
+
+func BenchmarkFLVRemuxHEVCAnnexB(b *testing.B) {
+	benchmarkFLVRemuxHEVC(b, huyaAnnexBHEVC)
+}
+
+func BenchmarkFLVRemuxHEVCHVCC(b *testing.B) {
+	benchmarkFLVRemuxHEVC(b, legacyHEVC)
+}

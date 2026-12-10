@@ -33,10 +33,12 @@ const (
 	scopeHG                         // 红果短剧's episodes
 	scopeWindow                     // the window, whatever it shows: 分屏 / 循环切换模式
 	scopeBili                       // Bilibili's videos and live rooms
+	scopeGlobal                     // system-wide hotkey: 隐身模式 (#370)
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
 	return s == o || s == scopePlayer || o == scopePlayer || s == scopeWindow || o == scopeWindow ||
+		s == scopeGlobal || o == scopeGlobal ||
 		s == scopeDouyin && o == scopeDouyinOnly || s == scopeDouyinOnly && o == scopeDouyin
 }
 
@@ -92,6 +94,7 @@ const (
 	actHGEpisodes
 	actHGSeason
 	actCycleMode
+	actStealth
 	actCount
 	actNone keyActionID = -1
 )
@@ -123,7 +126,7 @@ var keyActions = [actCount]keyAction{
 	actClear:       {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) { a.setClear(!a.clear) }},
 	actFullscreen:  {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
 	actTheater:     {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
-	actPortrait:    {"portrait", scopePlayer, "小竖屏", key1(ui.KeyV), func(a *app, _ *slot) { a.togglePortrait() }},
+	actPortrait:    {"portrait", scopePlayer, "小竖屏", key1(ui.KeyV), nil}, // wired in init() to avoid package var cycle through pipView -> playerKeys
 	actVolumeUp:    {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(0.1) }},
 	actVolumeDown:  {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-0.1) }},
 	actSpeedUp:     {"speedUp", scopePlayer, "加速", key1(ui.KeyBracketRight), func(a *app, _ *slot) { a.nudgeSpeed(1) }},
@@ -209,11 +212,12 @@ var keyActions = [actCount]keyAction{
 	actBiliMute:       {"biliMute", scopeBili, "静音 / 取消静音（B 站）", []keyCombo{{ui.Shift, ui.KeyM}}, func(a *app, _ *slot) { a.biliShortcutMute() }},
 	actBiliLater:      {"biliLater", scopeBili, "添加到稍后再看", key1(ui.KeyL), func(a *app, _ *slot) { a.biliShortcutLater() }},
 	actBiliFollow:     {"biliFollow", scopeBili, "关注 / 取消关注 UP 主", key1(ui.KeyG), func(a *app, _ *slot) { a.biliShortcutFollow() }},
-	actBiliPrev:       {"biliPrev", scopeBili, "上一集 / 播放列表上一条", []keyCombo{{0, ui.KeyP}, {0, ui.KeyPageUp}}, func(a *app, _ *slot) { a.biliStepPart(-1) }},
-	actBiliNext:       {"biliNext", scopeBili, "下一集 / 播放列表下一条", []keyCombo{{0, ui.KeyN}, {0, ui.KeyPageDown}}, func(a *app, _ *slot) { a.biliStepPart(1) }},
+	actBiliPrev:       {"biliPrev", scopeBili, "上一集 / 播放列表上一条", []keyCombo{{0, ui.KeyP}, {0, ui.KeyPageUp}}, nil},   // wired in init() to avoid package var cycle through biliOpenVideo -> setPip -> pipView -> playerKeys
+	actBiliNext:       {"biliNext", scopeBili, "下一集 / 播放列表下一条", []keyCombo{{0, ui.KeyN}, {0, ui.KeyPageDown}}, nil}, // wired in init() to avoid package var cycle through biliOpenVideo -> setPip -> pipView -> playerKeys
 	actBiliBack:       {"biliBack", scopeBili, "返回上一页", biliDefaultBackKeys(), nil},
 	actSplit:          {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
 	actCycleMode:  {"cycleMode", scopeWindow, "循环切换模式", key1(ui.KeyM), nil},
+	actStealth:    {"stealth", scopeGlobal, "隐身模式", nil, nil}, // #370
 }
 
 // fixedKey is a key 快捷键 lists that cannot be bound elsewhere: one view
@@ -281,7 +285,16 @@ var keyGroups = []struct {
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, []keyActionID{actSplit, actCycleMode}},
+	}, []keyActionID{actSplit, actCycleMode, actStealth}},
+}
+
+// globalKeyOK reports whether k can be taken system wide: with Ctrl, Alt
+// or Super/⌘, or an F1–F12 key, and representable as an accelerator.
+func globalKeyOK(k keyCombo) bool {
+	if _, ok := k.accelerator(); !ok {
+		return false
+	}
+	return isFunctionKey(k.key) || k.mods&(ui.Ctrl|ui.Alt|ui.Super) != 0
 }
 
 // keyName is a key a shortcut can be bound to: id as settings save it,
@@ -416,6 +429,16 @@ func bind(combos []keyCombo) boundKeys {
 	return boundKeys{combos: combos, name: onOff(len(combos) == 0, "未设置", strings.Join(names, "  或  "))}
 }
 
+// validGlobalKey reports whether k is safe to register system-wide: it must
+// carry a modifier or F1–F12 key and not collide with reserved window keys.
+func validGlobalKey(k keyCombo) bool {
+	if !globalKeyOK(k) {
+		return false
+	}
+	_, ok := validateBossKey(k)
+	return ok
+}
+
 // resolveKeys binds each action to its keys in overrides, or to its default
 // ones where overrides has none or none that parse.
 func resolveKeys(overrides map[string]string) (b keyBindings) {
@@ -425,6 +448,16 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 			if cs, ok := parseCombos(s); ok {
 				combos = cs
 			}
+		}
+		if act.scope == scopeGlobal {
+			var valid []keyCombo
+			for _, k := range combos {
+				if validGlobalKey(k) {
+					valid = append(valid, k)
+					break
+				}
+			}
+			combos = valid
 		}
 		b[id] = bind(combos)
 	}
@@ -453,6 +486,9 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 var defaultBindings keyBindings
 
 func init() {
+	keyActions[actPortrait].run = func(a *app, _ *slot) { a.togglePortrait() }
+	keyActions[actBiliPrev].run = func(a *app, _ *slot) { a.biliStepPart(-1) }
+	keyActions[actBiliNext].run = func(a *app, _ *slot) { a.biliStepPart(1) }
 	defaultBindings = resolveKeys(nil)
 }
 
@@ -477,6 +513,7 @@ func (a *app) setKeyBindings(b keyBindings) {
 		overrides = nil
 	}
 	a.keys, a.keyOverrides = b, overrides
+	a.applyStealthKey()
 }
 
 // keyOwners returns every action other than id (and skip) that k triggers
@@ -507,6 +544,9 @@ func (a *app) bindKey(id keyActionID, k keyCombo) {
 	for _, other := range keyOwners(&b, id, actNone, k) {
 		rest := slices.DeleteFunc(slices.Clone(b[other].combos), func(c keyCombo) bool { return c == k })
 		for _, old := range oldKeys {
+			if keyActions[other].scope == scopeGlobal && !globalKeyOK(old) {
+				continue
+			}
 			if len(keyOwners(&b, other, id, old)) == 0 && !slices.Contains(rest, old) {
 				rest = append(rest, old)
 			}
@@ -539,7 +579,16 @@ func (a *app) recordKey(ev ui.InputEvent) {
 	if _, ok := lookupKey(k.key); !ok {
 		return
 	}
-	if what, ok := reservedKey(k); ok {
+	if keyActions[r.id].scope == scopeGlobal {
+		if !globalKeyOK(k) {
+			r.note = "隐身模式在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F12"
+			return
+		}
+		if msg, ok := validateBossKey(k); !ok {
+			r.note = msg
+			return
+		}
+	} else if what, ok := reservedKey(k); ok {
 		r.note = k.label() + " 留给了「" + what + "」，换一个键"
 		return
 	}
@@ -874,7 +923,7 @@ func (a *app) seekBy() func(d time.Duration) {
 			return func(d time.Duration) { a.hgSeek(hp, hp.at()+d) }
 		}
 	case modeBili:
-		if a.biliPlaying() {
+		if a.biliPlaying() || (a.pipOn && a.biliHasVideoInPip()) {
 			return a.biliSeekRelative
 		}
 	case modeNetease:
@@ -885,9 +934,18 @@ func (a *app) seekBy() func(d time.Duration) {
 	return nil
 }
 
+// pipActs are the player's keys 小窗 takes as well as the seek keys (#371):
+// those for what it plays and shows, not those opening a panel or going
+// full screen in the main window, minimized behind it.
+var pipActs = map[keyActionID]bool{
+	actVolumeUp: true, actVolumeDown: true, actSpeedUp: true, actSpeedDown: true, actSpeedReset: true,
+	actClear: true, actDanmaku: true, actAutoNext: true, actHGNextDrama: true,
+}
+
 // playerKeys registers the keys of the player showing unless blocked, as by
-// a dialog or a text field, and ends a held → once it is let go of.
-func (a *app) playerKeys(c *ui.Context, blocked bool) {
+// a dialog or a text field, and ends a held → once it is let go of. In 小窗
+// (pip) it registers pipActs alone.
+func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 	seek := a.seekBy()
 	if a.fwd.held && !anyKeyDown(c, a.bound(actSeekForward).combos) {
 		switch {
@@ -916,7 +974,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	switch {
 	case a.hgPlaying() && a.hg.player != nil:
 		scope = scopeHG
-	case a.biliPlaying() || a.biliLivePlaying():
+	case a.biliPlaying() || a.biliLivePlaying() || (pip && (a.biliHasVideoInPip() || a.biliHasLiveInPip())):
 		scope = scopeBili
 	case a.mode == modeNetease && a.neteaseHasTrack():
 	case s != nil:
@@ -924,7 +982,9 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 	default:
 		return
 	}
-	c.OnShortcut(ui.Shift, ui.KeySlash, func() { a.openSettings(settingsKeys) })
+	if !pip {
+		c.OnShortcut(ui.Shift, ui.KeySlash, func() { a.openSettings(settingsKeys) })
+	}
 	if s != nil && len(s.photos()) > 1 { // the seek keys go through a 图文 post's pictures
 		for id, d := range map[keyActionID]int{actSeekBack: -1, actSeekForward: 1} {
 			for _, k := range a.bound(id).combos {
@@ -948,7 +1008,7 @@ func (a *app) playerKeys(c *ui.Context, blocked bool) {
 		if s != nil && isLocalVideo(s.v) && (in == scopeDouyin || in == scopeDouyinOnly) {
 			active = localKeys[id]
 		}
-		if run == nil || !active {
+		if run == nil || !active || pip && !pipActs[id] {
 			continue
 		}
 		for _, k := range a.bound(id).combos {
@@ -1035,7 +1095,7 @@ func (a *app) liveShowing() bool {
 	if s := a.shownVideo(); s != nil && s.v.Live != nil {
 		return true
 	}
-	return a.biliLivePlaying()
+	return a.biliLivePlaying() || (a.pipOn && a.biliHasLiveInPip())
 }
 
 // albumShowing reports whether the player showing shows a 图文 post,
