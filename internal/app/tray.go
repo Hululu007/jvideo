@@ -257,7 +257,7 @@ func (a *app) pausePlayback() func() {
 func (a *app) playToggle() func() {
 	switch {
 	case a.isShortVideo():
-		if !a.paused && len(a.pages) > 0 {
+		if !a.paused && len(a.pages) > 0 && a.cur().plays() {
 			return a.toggle
 		}
 	case a.hgPlaying():
@@ -272,9 +272,11 @@ func (a *app) playToggle() func() {
 		if lp := a.bili.live; lp.pl.vp != nil && !lp.paused {
 			return a.biliToggleLivePlay
 		}
-	case a.neteasePlaying():
+	}
+	if a.neteasePlaying() {
 		return a.neteaseTogglePlay
-	case a.fqTTSPlaying():
+	}
+	if a.fqTTSPlaying() {
 		return a.fq.tts.engine.Toggle
 	}
 	return nil
@@ -548,7 +550,7 @@ func (a *app) leftApp() {
 	a.blurClick.reset()
 	switch a.blurAction {
 	case blurPause:
-		if a.blurResume == nil && (!a.isShortVideo() || (len(a.pages) > 0 && a.cur().plays())) {
+		if a.blurResume == nil {
 			a.blurResume = a.pausePlayback()
 		}
 	case blurPip:

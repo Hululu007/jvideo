@@ -4060,9 +4060,8 @@ func (a *app) syncAwake() {
 	case (a.biliLivePlaying() || a.biliHasLiveInPip()) && a.bili.live != nil:
 		vp := a.bili.live.pl.vp
 		on, display = vp != nil && vp.Playing(), true
-	case a.neteasePlaying():
-		on, display = true, false
-	case a.fqTTSPlaying():
+	}
+	if !on && (a.neteasePlaying() || a.fqTTSPlaying()) {
 		on, display = true, false
 	}
 	if sp, ok := a.sidePlayback(); !on && ok && sp.vp != nil && sp.vp.Playing() { // 分屏's side plays on
