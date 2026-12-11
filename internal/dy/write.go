@@ -650,6 +650,7 @@ func (c *Client) SendDanmaku(id, uid string, at time.Duration, text string) erro
 // user is in.
 type Sharee struct {
 	ID           string // the account's sec_uid, or the group's conversation short ID
+	UID          string // the account's numeric user_id, empty for groups
 	Name, Avatar string
 	Group        bool
 }
@@ -703,8 +704,12 @@ func (c *Client) ShareFriends() ([]Sharee, error) {
 		short := cmp.Or(e.ShortID, e.ConvID)
 		take(cmp.Or(e.SecUID, short), entry{SecUID: e.SecUID, ShortID: short})
 	}
+	followingUID := make(map[string]string, len(r.Followings))
 	var byStatus [3][]Sharee
 	for _, u := range r.Followings {
+		if u.SecUID != "" && u.UID != "" {
+			followingUID[u.SecUID] = string(u.UID)
+		}
 		if u.SecUID == "" || seen[u.SecUID] || u.Blocked || u.FollowStatus < 0 || u.FollowStatus > 2 {
 			continue
 		}
@@ -722,7 +727,11 @@ func (c *Client) ShareFriends() ([]Sharee, error) {
 	var out []Sharee
 	for _, e := range chatted {
 		if u, ok := users[e.SecUID]; ok && !u.Blocked {
-			out = append(out, u.sharee())
+			sh := u.sharee()
+			if sh.UID == "" {
+				sh.UID = followingUID[e.SecUID]
+			}
+			out = append(out, sh)
 		} else if g, ok := groups[e.ShortID]; ok && e.SecUID == "" {
 			out = append(out, g)
 		}
