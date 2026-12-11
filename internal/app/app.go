@@ -63,6 +63,7 @@ type slot struct {
 
 	danmaku   []dy.Danmaku  // the bullet comments loaded, in time order
 	dm        dmField       // where they fly
+	dmFrom    time.Duration // earliest unpruned timestamp covered by danmaku
 	dmTo      time.Duration // how far into the video they are loaded
 	dmLoading bool
 	lastAt    time.Duration // where the view last saw it, which a loop goes back from
@@ -1509,9 +1510,18 @@ func (a *app) seek(s *slot, t time.Duration) {
 	s.seekTarget, s.seeking = t, true
 	s.seekAt, s.seekWait = a.clockNow(), true
 	s.seekLanded, s.seekLandedAt = false, 0
-	s.clearDanmaku()
-	s.dmTo, s.dmLoading = max(0, t-a.dmVideoFlight())/(32*time.Second)*(32*time.Second), false
+	s.dm.seek(t)
+	s.dmLoading = false
 	s.dmGen++
+	wantFrom := max(0, t-a.dmVideoFlight()) / (32 * time.Second) * (32 * time.Second)
+	switch {
+	case s.dmTo <= t:
+		if s.dmTo == 0 || wantFrom > s.dmTo {
+			s.dmFrom, s.dmTo = wantFrom, wantFrom
+		}
+	case t < s.dmFrom:
+		s.dmFrom, s.dmTo = wantFrom, wantFrom
+	}
 }
 
 // setQuality reopens in q at the saved position, canceling obsolete loads.
@@ -1991,6 +2001,9 @@ func (s *slot) pruneDanmaku(at, flightDur time.Duration) {
 			delete(s.dm.group, d)
 		}
 		s.danmaku = slices.Delete(s.danmaku, 0, i)
+		if gone > s.dmFrom {
+			s.dmFrom = gone
+		}
 		for k, g := range s.dm.repeat {
 			if g.until < at {
 				delete(s.dm.repeat, k)
@@ -1999,13 +2012,31 @@ func (s *slot) pruneDanmaku(at, flightDur time.Duration) {
 	}
 }
 
+// mergeDanmakuSegment replaces the [from, to) span of sorted existing comments
+// with incoming so re-fetching a segment after a backward seek stays sorted
+// without creating duplicate entries (#512).
+func mergeDanmakuSegment(existing []dy.Danmaku, from, to time.Duration, incoming []dy.Danmaku) []dy.Danmaku {
+	lo := sort.Search(len(existing), func(i int) bool { return existing[i].At >= from })
+	hi := sort.Search(len(existing), func(i int) bool { return existing[i].At >= to })
+	if lo == len(existing) {
+		return append(existing, incoming...)
+	}
+	out := make([]dy.Danmaku, 0, lo+len(incoming)+len(existing)-hi)
+	out = append(out, existing[:lo]...)
+	out = append(out, incoming...)
+	out = append(out, existing[hi:]...)
+	return out
+}
+
 // loadDanmaku loads s's bullet comments for the next 32 seconds, as Douyin's
 // page does, once the video nears where they end.
 func (a *app) loadDanmaku(s *slot, at time.Duration) {
 	flightDur := a.dmVideoFlight()
 	s.pruneDanmaku(at, flightDur)
 	if !s.dmLoading { // Skip windows missed while hidden, keeping comments still in flight.
-		s.dmTo = max(s.dmTo, max(0, at-flightDur)/(32*time.Second)*(32*time.Second))
+		if next := max(0, at-flightDur) / (32 * time.Second) * (32 * time.Second); next > s.dmTo {
+			s.dmFrom, s.dmTo = next, next
+		}
 	}
 	if a.dmOff || a.c == nil || s.dmLoading || isLocalVideo(s.v) || s.dmTo >= s.v.Duration || at+5*time.Second < s.dmTo {
 		return
@@ -2024,7 +2055,11 @@ func (a *app) loadDanmaku(s *slot, at time.Duration) {
 				s.dmTo = s.v.Duration // not again for this video
 				return
 			}
-			s.danmaku, s.dmTo = append(s.danmaku, ds...), from+32*time.Second
+			s.danmaku = mergeDanmakuSegment(s.danmaku, from, from+32*time.Second, ds)
+			if from < s.dmFrom {
+				s.dmFrom = from
+			}
+			s.dmTo = max(s.dmTo, from+32*time.Second)
 		})
 	}()
 }
@@ -3946,6 +3981,7 @@ func (a *app) release(s *slot) {
 	s.dmLoading, s.seeking = false, false
 	s.seekAt, s.seekWait, s.seekLanded, s.seekLandedAt = time.Time{}, false, false, 0
 	s.dmTo = max(0, s.resume-a.dmVideoFlight()) / (32 * time.Second) * (32 * time.Second)
+	s.dmFrom = s.dmTo
 	s.dmGen++
 }
 
@@ -4419,7 +4455,7 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 	looped := at+time.Second < s.lastAt
 	if looped {
 		s.clearDanmaku()
-		s.dmTo, s.dmLoading = 0, false
+		s.dmFrom, s.dmTo, s.dmLoading = 0, 0, false
 		s.dmGen++
 	}
 	if local {

@@ -292,6 +292,7 @@ func dmValueFor[T comparable](choices []dmChoice[T], label string, fallback T) T
 type laneTail struct {
 	at   time.Duration
 	w    float32
+	minW float32 // optional minimum occupied width (e.g. carried merged bullet with badge)
 	g    *dmGroup
 	used bool
 }
@@ -300,6 +301,9 @@ type laneTail struct {
 func (t laneTail) room() float32 {
 	if t.g != nil {
 		return t.g.w
+	}
+	if t.minW > t.w {
+		return t.minW
 	}
 	return t.w
 }
@@ -344,11 +348,24 @@ type dmGroup struct {
 	behind laneTail
 }
 
+// dmCarried is an in-flight bullet carried across a playback seek so it keeps
+// crossing in its existing lane instead of vanishing on seek (#512).
+type dmCarried struct {
+	bullet  dmBullet
+	lane    int
+	startAt time.Duration
+	tw      float32
+	room    float32
+	n       int
+}
+
 // dmField is where the bullet comments over a video fly: the lane each took
 // as it set off, kept as it flies.
 type dmField struct {
 	lane          map[any]int           // -1: blocked, folded into a repeat, or no room: not shown
 	start         map[any]time.Duration // effective launch time when rescaled across a flight-duration change
+	carried       []dmCarried           // in-flight bullets carried across seeks until they exit
+	lastActive    []dmCarried           // visible bullets from the previous layout pass, snapshotted for seek carry-over
 	tail          [dmLanesMax]laneTail
 	topPin        [dmLanesMax]pinTail
 	botPin        [dmLanesMax]pinTail
@@ -378,6 +395,7 @@ type dmField struct {
 // and clock watermarks while preserving the user's own sent bullet markers.
 func (f *dmField) resetLayout() {
 	f.lane, f.start, f.group, f.repeat, f.held = nil, nil, nil, nil, nil
+	f.carried, f.lastActive = nil, nil
 	f.tail = [dmLanesMax]laneTail{}
 	f.topPin = [dmLanesMax]pinTail{}
 	f.botPin = [dmLanesMax]pinTail{}
@@ -387,18 +405,69 @@ func (f *dmField) resetLayout() {
 	f.wallAt, f.wallMove = time.Time{}, false
 }
 
+// carryOverTo transitions f across a playback seek to target: bullets visibly
+// on screen right before the seek keep their exact lanes and pixel positions
+// and finish crossing naturally, lane tails are rebuilt around them so new
+// bullets spawning from target onward never collide, and spawnFloor prevents
+// historical [target - flightDur, target) comments from plastering mid-screen (#512).
+func (f *dmField) carryOverTo(target time.Duration) {
+	shift := target - f.lastAt
+	carried := make([]dmCarried, 0, len(f.lastActive))
+	for _, c := range f.lastActive {
+		c.startAt += shift
+		carried = append(carried, c)
+	}
+	f.lane, f.start, f.group, f.repeat, f.held = nil, nil, nil, nil, nil
+	f.tail = [dmLanesMax]laneTail{}
+	f.topPin = [dmLanesMax]pinTail{}
+	f.botPin = [dmLanesMax]pinTail{}
+	f.linger = 0
+
+	pinDur := dmPinMaxDwell
+	if f.flight > 0 && f.flight < pinDur {
+		pinDur = f.flight
+	}
+	for _, c := range carried {
+		if c.lane < 0 || c.lane >= dmLanesMax {
+			continue
+		}
+		switch dmEffectiveMode(c.bullet.Mode) {
+		case dmModeTop:
+			until := c.startAt + pinDur
+			if !f.topPin[c.lane].used || until > f.topPin[c.lane].until {
+				f.topPin[c.lane] = pinTail{until: until, used: true}
+			}
+		case dmModeBottom:
+			until := c.startAt + pinDur
+			if !f.botPin[c.lane].used || until > f.botPin[c.lane].until {
+				f.botPin[c.lane] = pinTail{until: until, used: true}
+			}
+		default:
+			t := f.tail[c.lane]
+			if !t.used || c.startAt > t.at || (c.startAt == t.at && c.room > t.room()) {
+				f.tail[c.lane] = laneTail{at: c.startAt, w: c.tw, minW: c.room, used: true}
+			}
+		}
+	}
+
+	f.carried = carried
+	f.lastActive = append(f.lastActive[:0], carried...)
+	f.hasAt, f.lastAt, f.highWater = true, target, target
+	f.hasSpawnFloor, f.spawnFloor = true, target
+	f.wallAt, f.wallMove = time.Time{}, false
+}
+
 // seek updates f for a playback seek to target and reports whether it triggered
-// a full layout rebuild. Jumps of at least dmSeekJump clear stale lanes, fold
-// groups, and held items so the next pass rebuilds the active window in place
-// at each comment's already-elapsed flight offset; smaller micro-adjustments
-// keep existing lanes intact.
+// a seek transition. Jumps of at least dmSeekJump carry currently visible
+// bullets smoothly across the seek while starting fresh spawns from target
+// onward; smaller micro-adjustments keep existing lanes intact.
 func (f *dmField) seek(target time.Duration) bool {
 	if !f.hasAt {
 		return false
 	}
 	delta := target - f.lastAt
 	if delta >= dmSeekJump || delta <= -dmSeekJump || f.highWater-target >= dmSeekJump {
-		f.resetLayout()
+		f.carryOverTo(target)
 		return true
 	}
 	return false
@@ -972,6 +1041,30 @@ func (a *app) dmRescaleFlight(f *dmField, pivot, oldFlight, newFlight time.Durat
 		f.setStart(mk, dmRescaleTime(oldStart, pivot, ratio))
 	}
 
+	if len(f.carried) > 0 {
+		kept := f.carried[:0]
+		for _, c := range f.carried {
+			age := pivot - c.startAt
+			if age < 0 {
+				continue
+			}
+			if dmEffectiveMode(c.bullet.Mode) != 0 {
+				if age >= oldPin {
+					continue
+				}
+				c.startAt = dmRescaleTime(c.startAt, pivot, pinRatio)
+			} else {
+				x := w - float32(age)/float32(oldFlight)*(w+c.tw)
+				if x+c.room <= 0 {
+					continue
+				}
+				c.startAt = dmRescaleTime(c.startAt, pivot, scrollRatio)
+			}
+			kept = append(kept, c)
+		}
+		f.carried = kept
+	}
+
 	for _, g := range f.group {
 		ratio := scrollRatio
 		if dmEffectiveMode(g.d.Mode) != 0 {
@@ -1050,11 +1143,8 @@ func flyDanmakuBulletsBy[D any](a *app, f *dmField, list []D, key func(D) dmBull
 	} else {
 		if f.hasAt {
 			delta := at - f.lastAt
-			switch {
-			case delta <= -dmSeekJump || f.highWater-at >= dmSeekJump:
-				f.resetLayout()
-				f.flight = flightDur
-			case !wallNow.IsZero() && !f.wallAt.IsZero() && delta >= dmSeekJump:
+			implicitSeek := delta <= -dmSeekJump || f.highWater-at >= dmSeekJump
+			if !implicitSeek && !wallNow.IsZero() && !f.wallAt.IsZero() && delta >= dmSeekJump {
 				wallDt := max(0, wallNow.Sub(f.wallAt))
 				var expected time.Duration
 				if wallMoving || f.wallMove {
@@ -1064,7 +1154,12 @@ func flyDanmakuBulletsBy[D any](a *app, f *dmField, list []D, key func(D) dmBull
 					}
 					expected = time.Duration(float64(wallDt) * rate)
 				}
-				if delta-expected >= dmSeekJump {
+				implicitSeek = delta-expected >= dmSeekJump
+			}
+			if implicitSeek {
+				if len(f.lastActive) > 0 || len(f.held) > 0 {
+					f.carryOverTo(at)
+				} else {
 					f.resetLayout()
 					f.flight = flightDur
 				}
@@ -1104,6 +1199,43 @@ func flyDanmakuBulletsBy[D any](a *app, f *dmField, list []D, key func(D) dmBull
 			out = append(out, dmFlying{d: d, bullet: b, x: x, y: float32(dmTop + l*laneH), n: 1})
 		}
 	}
+	if len(f.carried) > 0 {
+		kept := f.carried[:0]
+		for _, c := range f.carried {
+			age := at - c.startAt
+			if age < 0 {
+				kept = append(kept, c)
+				continue
+			}
+			mode := dmEffectiveMode(c.bullet.Mode)
+			if mode != 0 {
+				if age < pinDur {
+					out = append(out, dmFlying{
+						d:      dy.Danmaku{At: c.bullet.At, Text: c.bullet.Text},
+						bullet: c.bullet,
+						x:      (w - a.danmakuWidth(c.bullet.Text, c.n)) / 2,
+						y:      dmPinnedLaneY(mode, c.lane, lanes, laneH, h),
+						n:      c.n,
+					})
+					kept = append(kept, c)
+				}
+				continue
+			}
+			x := w - float32(age)/float32(flightDur)*(w+c.tw)
+			if x+c.room > 0 {
+				out = append(out, dmFlying{
+					d:      dy.Danmaku{At: c.bullet.At, Text: c.bullet.Text},
+					bullet: c.bullet,
+					x:      x,
+					y:      float32(dmTop + c.lane*laneH),
+					n:      c.n,
+				})
+				kept = append(kept, c)
+			}
+		}
+		f.carried = kept
+	}
+	carriedCount := len(out)
 	// list is time-ordered: jump straight to the first comment still in flight.
 	from := at - flightDur - f.linger
 	start := sort.Search(len(list), func(i int) bool { return key(list[i]).At > from })
@@ -1189,7 +1321,7 @@ func flyDanmakuBulletsBy[D any](a *app, f *dmField, list []D, key func(D) dmBull
 			}
 		}
 	}
-	for i := range out { // counted now, with the repeats that set off after it this frame
+	for i := carriedCount; i < len(out); i++ { // counted now, with the repeats that set off after it this frame
 		mk := out[i].bullet.mapKey()
 		if g := f.group[mk]; g != nil {
 			out[i].n = g.n
@@ -1201,7 +1333,43 @@ func flyDanmakuBulletsBy[D any](a *app, f *dmField, list []D, key func(D) dmBull
 	if !a.dmHoverHold {
 		pt = dmPointer{}
 	}
-	out = f.holdUnder(a, out, pt, at, w, flightDur, pinDur, lanes, laneH)
+	out = f.holdUnder(a, out, carriedCount, pt, at, w, flightDur, pinDur, lanes, laneH)
+	f.lastActive = f.lastActive[:0]
+	for _, c := range f.carried {
+		if at-c.startAt >= 0 {
+			f.lastActive = append(f.lastActive, c)
+		}
+	}
+	for i := carriedCount; i < len(out); i++ {
+		fl := out[i]
+		b := fl.bullet
+		mk := b.mapKey()
+		l, ok := f.lane[mk]
+		if !ok || l < 0 {
+			continue
+		}
+		startAt := f.bulletStart(b, mk)
+		if h := f.held[mk]; h != nil {
+			if h.still {
+				startAt = at - h.age(startAt, at)
+			} else {
+				startAt += h.by
+			}
+		}
+		tw := a.danmakuText(b.Text).w
+		room := tw
+		if g := f.group[mk]; g != nil {
+			room = g.w
+		}
+		f.lastActive = append(f.lastActive, dmCarried{
+			bullet:  b,
+			lane:    l,
+			startAt: startAt,
+			tw:      tw,
+			room:    room,
+			n:       fl.n,
+		})
+	}
 	if !f.hasAt || at > f.highWater {
 		f.highWater = at
 	}
@@ -1223,11 +1391,12 @@ func flyDanmakuBulletsBy[D any](a *app, f *dmField, list []D, key func(D) dmBull
 // all the way across. Where one in its lane came up on it as it stood, it
 // moves to the nearest lane it flies clear in (fliesClear), and when none is
 // clear it flies on in its own, over the rest; it never just goes.
-func (f *dmField) holdUnder(a *app, out []dmFlying, pt dmPointer, at time.Duration, w float32, flightDur, pinDur time.Duration, lanes, laneH int) []dmFlying {
+func (f *dmField) holdUnder(a *app, out []dmFlying, carriedCount int, pt dmPointer, at time.Duration, w float32, flightDur, pinDur time.Duration, lanes, laneH int) []dmFlying {
 	still := func(b dmBullet) bool { h := f.held[b.mapKey()]; return h != nil && h.still }
 	hit := -1
 	if pt.over {
-		for i, fl := range out {
+		for i := carriedCount; i < len(out); i++ {
+			fl := out[i]
 			if pt.x >= fl.x && pt.x < fl.x+a.danmakuWidth(fl.bullet.Text, fl.n) && pt.y >= fl.y && pt.y < fl.y+float32(laneH) && (hit < 0 || !still(out[hit].bullet)) {
 				hit = i
 			}
@@ -1255,7 +1424,14 @@ func (f *dmField) holdUnder(a *app, out []dmFlying, pt dmPointer, at time.Durati
 			}
 			continue
 		}
-		if i := slices.IndexFunc(out, func(fl dmFlying) bool { return fl.bullet.mapKey() == mk }); i >= 0 && l >= 0 && !f.fliesClear(a, out, i, h, at, w, flightDur) {
+		idx := -1
+		for i := carriedCount; i < len(out); i++ {
+			if out[i].bullet.mapKey() == mk {
+				idx = i
+				break
+			}
+		}
+		if idx >= 0 && l >= 0 && !f.fliesClear(a, out, carriedCount, idx, h, at, w, flightDur) {
 			for k := 1; k <= 2*lanes; k++ { // the nearest clear lane: one below, one above, two below…
 				to := l - k/2
 				if k%2 == 1 {
@@ -1264,15 +1440,15 @@ func (f *dmField) holdUnder(a *app, out []dmFlying, pt dmPointer, at time.Durati
 				if to < 0 || to >= lanes {
 					continue
 				}
-				out[i].y = float32(dmTop + to*laneH)
-				if f.fliesClear(a, out, i, h, at, w, flightDur) {
+				out[idx].y = float32(dmTop + to*laneH)
+				if f.fliesClear(a, out, carriedCount, idx, h, at, w, flightDur) {
 					f.lane[mk] = to
 					if t := f.tail[to]; !t.used || t.at < baseStart+h.by { // the next to set off there keeps clear of it
 						f.tail[to] = laneTail{at: baseStart + h.by, w: a.danmakuText(b.Text).w, g: f.group[mk], used: true}
 					}
 					break
 				}
-				out[i].y = float32(dmTop + l*laneH)
+				out[idx].y = float32(dmTop + l*laneH)
 			}
 			if f.lane[mk] != l {
 				continue
@@ -1303,7 +1479,7 @@ func (f *dmField) holdUnder(a *app, out []dmFlying, pt dmPointer, at time.Durati
 // fliesClear reports whether out[i], let go at at and flying on behind its
 // time by h.by, stays clear of the others of out in the lane at its y: those
 // behind it, and those ahead of it, as ones that flew past it as it stood.
-func (f *dmField) fliesClear(a *app, out []dmFlying, i int, h *dmHeld, at time.Duration, w float32, flightDur time.Duration) bool {
+func (f *dmField) fliesClear(a *app, out []dmFlying, carriedCount, i int, h *dmHeld, at time.Duration, w float32, flightDur time.Duration) bool {
 	b := out[i].bullet
 	mk := b.mapKey()
 	tw := a.danmakuText(b.Text).w
@@ -1312,18 +1488,30 @@ func (f *dmField) fliesClear(a *app, out []dmFlying, i int, h *dmHeld, at time.D
 		room = g.w
 	}
 	me := laneTail{at: f.bulletStart(b, mk) + h.by, w: tw, used: true}
-	for _, o := range out {
-		omk := o.bullet.mapKey()
-		if dmEffectiveMode(o.bullet.Mode) != 0 || o.y != out[i].y || omk == mk {
+	for j, o := range out {
+		if j == i || dmEffectiveMode(o.bullet.Mode) != 0 || o.y != out[i].y {
 			continue
 		}
-		them := laneTail{at: f.bulletStart(o.bullet, omk), w: a.danmakuText(o.bullet.Text).w, used: true}
-		if hb := f.held[omk]; hb != nil {
-			them.at += hb.by
+		var them laneTail
+		var oRoom float32
+		if j < carriedCount {
+			c := f.carried[j]
+			them = laneTail{at: c.startAt, w: c.tw, used: true}
+			oRoom = c.room
+		} else {
+			omk := o.bullet.mapKey()
+			if omk == mk {
+				continue
+			}
+			them = laneTail{at: f.bulletStart(o.bullet, omk), w: a.danmakuText(o.bullet.Text).w, used: true}
+			if hb := f.held[omk]; hb != nil {
+				them.at += hb.by
+			}
+			oRoom = a.danmakuWidth(o.bullet.Text, o.n)
 		}
 		clear := me.keepsClear(room, at, them.at, them.w, w, flightDur) // one behind keeps clear of it
 		if o.x <= out[i].x {
-			clear = them.keepsClear(a.danmakuWidth(o.bullet.Text, o.n), at, me.at, tw, w, flightDur) // it keeps clear of one ahead
+			clear = them.keepsClear(oRoom, at, me.at, tw, w, flightDur) // it keeps clear of one ahead
 		}
 		if !clear {
 			return false
