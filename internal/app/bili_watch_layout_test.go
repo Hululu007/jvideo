@@ -580,7 +580,10 @@ func TestBiliImmersiveMergesDanmakuIntoFloatingBar(t *testing.T) {
 		t.Fatalf("focused 弹幕输入框 failed to pin floating control bar open after idle")
 	}
 
-	// Blur 弹幕输入框 by focusing the top search box while pointer is outside the stage.
+	// Reveal the auto-hidden floating top bar via top hover, then blur 弹幕输入框 by focusing 搜索.
+	tt.Move(720, 20)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
 	if err := tt.Click("搜索"); err != nil {
 		t.Fatalf("blur danmaku input via 搜索: %v", err)
 	}
