@@ -1125,3 +1125,33 @@ func BenchmarkDanmakuFullscreenHighDensity(b *testing.B) {
 		b.Fatalf("steady-state benchmark performed %d redundant sprite bakes over %d frames", extraBakes, b.N)
 	}
 }
+
+func TestDanmakuPaintLateBounds(t *testing.T) {
+	t.Parallel()
+	if got := dmPaintLate(time.Now().Add(-10 * time.Millisecond)); got <= 0 || got > 100*time.Millisecond {
+		t.Fatalf("dmPaintLate(-10ms) = %v, want in (0, 100ms]", got)
+	}
+	if got := dmPaintLate(time.Now().Add(-2 * time.Second)); got != 0 {
+		t.Fatalf("dmPaintLate(-2s) = %v, want 0", got)
+	}
+	if got := dmPaintLate(time.Now().Add(2 * time.Second)); got != 0 {
+		t.Fatalf("dmPaintLate(+2s) = %v, want 0", got)
+	}
+
+	// Inside ui.Tester with a virtual clock far from wall time, danmakuLayer
+	// must pass late=0 instead of rewinding comments by wall-clock drift.
+	a := &app{}
+	gotLate := -time.Second
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Children(func() {
+			a.danmakuLayer(c, "dm-late-bounds", true, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+				gotLate = late
+				return nil, -1
+			})
+		})
+	}, 400, 200, ui.TesterOptions{Now: time.Unix(1700000000, 0)})
+	tt.Frame()
+	if gotLate != 0 {
+		t.Fatalf("danmakuLayer with virtual clock passed late = %v, want 0", gotLate)
+	}
+}

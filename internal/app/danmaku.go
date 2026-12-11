@@ -1935,6 +1935,18 @@ func (a *app) danmakuTextSized(text string, size float32) *dmShaped {
 // frame's own time and they move evenly, not by how late their layer painted.
 // During a pending seek, fly skips layout because the player clock can still
 // report the old position and fill the lanes that the seek just reset.
+// dmPaintLate reports how far behind frame start the danmaku paint callback
+// ran, ignoring out-of-range deltas so virtual/frozen test clocks (ui.Tester)
+// or OS stalls cannot rewind or fast-forward bullet comments.
+func dmPaintLate(frameNow time.Time) time.Duration {
+	const maxPaintLate = 100 * time.Millisecond
+	late := time.Since(frameNow)
+	if late < 0 || late > maxPaintLate {
+		return 0
+	}
+	return late
+}
+
 func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration)) {
 	if a.dmOff {
 		a.clearDanmakuCanvases()
@@ -1951,7 +1963,7 @@ func (a *app) danmakuLayer(c *ui.Context, key string, moving bool, fly func(w, h
 		var late time.Duration
 		var pt dmPointer
 		if moving {
-			late = time.Since(p.Now())
+			late = dmPaintLate(p.Now())
 			if a.dmHoverHold {
 				pt.x, pt.y, pt.over = canvas.PointerPosition()
 			}
