@@ -412,11 +412,11 @@ func TestResolvePlaybackNegotiatesFallbackAPIOnByteVC2Only(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	const epID = "7703172116828408856"
 	var (
-		mu         sync.Mutex
-		fbQuery    string
-		fbCookie   string
-		fbToken    string
-		srvURL     string
+		mu       sync.Mutex
+		fbQuery  string
+		fbCookie string
+		fbToken  string
+		srvURL   string
 	)
 	apiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -529,7 +529,6 @@ func TestClassifyUnsupportedCodecErrorNeverBlamesHEVC(t *testing.T) {
 		t.Fatalf("ClassifyError(bytevc2) message = %q, want ByteVC2 and no HEVC", info.Message)
 	}
 }
-
 
 func TestPlaybackRouteHealthPrefersHealthyAndCoolsDownFailed(t *testing.T) {
 	var h playbackRouteHealth

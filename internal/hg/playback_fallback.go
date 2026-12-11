@@ -243,7 +243,6 @@ func (h *playbackRouteHealth) order(configured []PlaybackRoute, now time.Time) [
 	return out
 }
 
-
 func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episodeID, ctKey string, idType int, cfg PlaybackConfig, isPUGC bool) playbackPassResult {
 	routes := c.routeHealth.order(cfg.resolvedRoutes(), time.Now())
 	prof := cfg.SignProfile()

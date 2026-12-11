@@ -55,10 +55,10 @@ type StreamOptions struct {
 	Headers         map[string]string
 	FallbackSources []string // backup upstream URLs tried in order during preflight on failure/403/410/5xx
 	DecryptKey      []byte   // optional 16-byte AES-128-CTR (cenc) key
-	Client     *http.Client
-	DASH       *DASHSource // optional split-track DASH stream bridged to HLS
-	SABR       *SABRSource // optional YouTube SABR stream bridged to HLS
-	FilterAds  bool        // strip short inserted HLS ad bursts on VOD playlists
+	Client          *http.Client
+	DASH            *DASHSource // optional split-track DASH stream bridged to HLS
+	SABR            *SABRSource // optional YouTube SABR stream bridged to HLS
+	FilterAds       bool        // strip short inserted HLS ad bursts on VOD playlists
 	// SplitAudio plays a VOD HLS or DASH stream's sound apart from its
 	// picture, where splitAudioSupported, so that a change of speed does not
 	// stall the picture (#26) and keeps the sound's pitch (#223).

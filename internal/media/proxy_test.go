@@ -1523,7 +1523,6 @@ func TestStreamProxyTracksUpstreamByteProgressOnSlowStream(t *testing.T) {
 	}
 }
 
-
 // Weak-network redirector: each redirect hop and response header arrives within
 // vodPreflightIdle even though total wall-clock time exceeds vodPreflightIdle.
 func TestStreamProxySlowRedirectorExtendsPreflightIdle(t *testing.T) {

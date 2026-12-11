@@ -102,10 +102,10 @@ func (a *app) hgRemoveCloudHistoryCache() {
 }
 
 const (
-	hgCloudHistoryPage    = 100
-	hgCloudHistoryCap     = 2000
-	hgWebLoginURL         = "https://hongguoduanju.com/"
-	hgWebCookieDomain     = "hongguoduanju.com"
+	hgCloudHistoryPage = 100
+	hgCloudHistoryCap  = 2000
+	hgWebLoginURL      = "https://hongguoduanju.com/"
+	hgWebCookieDomain  = "hongguoduanju.com"
 
 	hgWebLoginScrollableDialog = `document.addEventListener("DOMContentLoaded", () => {
 	const style = document.createElement("style");

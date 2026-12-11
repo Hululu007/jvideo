@@ -45,7 +45,7 @@ func TestDanmakuSpeedChangeContinuityDouyinAndBili(t *testing.T) {
 				{At: 6 * time.Second, Text: "老弹幕一"},   // 50% across at 10s
 				{At: 6500 * time.Millisecond, Text: "重复刷屏"},
 				{At: 6700 * time.Millisecond, Text: "重复刷屏"},
-				{At: 8 * time.Second, Text: "老弹幕二"},   // 25% across at 10s
+				{At: 8 * time.Second, Text: "老弹幕二"}, // 25% across at 10s
 				{At: 10500 * time.Millisecond, Text: "二倍速新弹幕"},
 				{At: 13500 * time.Millisecond, Text: "切回一倍速新弹幕"},
 			},
