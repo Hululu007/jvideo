@@ -246,11 +246,96 @@ func TestCloudFavoritesFallbackHydratesTitles(t *testing.T) {
 		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"video_shelf_info": []any{map[string]any{"series_id": "7300000000000000003", "collect_time": 1}}}})
 	})
 	s.hydrate = func(_ context.Context, ids []string) (map[string]Series, error) {
-		return map[string]Series{ids[0]: {ID: ids[0], Title: "丙", CoverURL: "https://p.example/3.jpg", EpisodeCount: 60}}, nil
+		return map[string]Series{ids[0]: {ID: ids[0], Title: "丙", CoverURL: "https://p.example/3.jpg", EpisodeCount: 60, ContentType: ContentTypeMotionComic}}, nil
 	}
 	favs, err := s.CloudFavorites(context.Background())
-	if err != nil || len(favs) != 1 || favs[0].Series.Title != "丙" || favs[0].Series.EpisodeCount != 60 {
+	if err != nil || len(favs) != 1 || favs[0].Series.Title != "丙" || favs[0].Series.EpisodeCount != 60 || favs[0].Series.ContentType != ContentTypeMotionComic {
 		t.Fatalf("favorites = %+v, %v", favs, err)
+	}
+}
+
+func TestCloudFavoritesContentTypeAndPagination(t *testing.T) {
+	s, f := signedIn(t)
+	var asked []string
+	f.handle("/reading/bookapi/bookshelf/video/info/v1/", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		asked = append(asked, q.Get("offset")+"/"+q.Get("count"))
+		switch q.Get("offset") {
+		case "":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{
+				"has_more":    true,
+				"next_offset": 2,
+				"video_shelf_info": []any{
+					map[string]any{
+						"series_id":        "7300000000000000101",
+						"series_title":     "漫剧甲",
+						"series_cover_url": "https://p.example/101.jpg",
+						"content_type":     ContentTypeMotionComic,
+						"collect_time":     1764000100,
+					},
+					map[string]any{
+						"video_data": map[string]any{
+							"series_id":    "7300000000000000102",
+							"title":        "短剧乙",
+							"cover":        "https://p.example/102.jpg",
+							"content_type": ContentTypeShortPlay,
+						},
+						"collect_time": 1764000050,
+					},
+				},
+			}})
+		case "2":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{
+				"has_more":    false,
+				"next_offset": 3,
+				"video_shelf_info": []any{
+					// Duplicate from page 1 should be collapsed.
+					map[string]any{"series_id": "7300000000000000101", "series_title": "漫剧甲", "collect_time": 1764000100},
+					// Newer favorite missing title/cover/content_type is hydrated via fillSeries.
+					map[string]any{"series_id": "7300000000000000103", "collect_time": 1764000200},
+				},
+			}})
+		default:
+			t.Errorf("unexpected offset %q", q.Get("offset"))
+		}
+	})
+	s.hydrate = func(_ context.Context, ids []string) (map[string]Series, error) {
+		return map[string]Series{
+			"7300000000000000103": {ID: "7300000000000000103", Title: "漫剧丙", CoverURL: "https://p.example/103.jpg", EpisodeCount: 48, ContentType: ContentTypeMotionComic},
+		}, nil
+	}
+
+	favs, err := s.CloudFavorites(context.Background())
+	if err != nil {
+		t.Fatalf("CloudFavorites: %v", err)
+	}
+	if !slices.Equal(asked, []string{"/", "2/100"}) {
+		t.Fatalf("pages asked = %v, want [\"/\" \"2/100\"]", asked)
+	}
+	if len(favs) != 3 {
+		t.Fatalf("len(favs) = %d, want 3: %+v", len(favs), favs)
+	}
+	// Re-sorted by CollectedAt desc across pages: 103 (200) -> 101 (100) -> 102 (50).
+	if favs[0].Series.ID != "7300000000000000103" || favs[0].Series.Title != "漫剧丙" || favs[0].Series.ContentType != ContentTypeMotionComic {
+		t.Fatalf("favs[0] = %+v", favs[0])
+	}
+	if favs[1].Series.ID != "7300000000000000101" || favs[1].Series.ContentType != ContentTypeMotionComic {
+		t.Fatalf("favs[1] = %+v", favs[1])
+	}
+	if favs[2].Series.ID != "7300000000000000102" || favs[2].Series.ContentType != ContentTypeShortPlay {
+		t.Fatalf("favs[2] = %+v", favs[2])
+	}
+
+	// Fallback video/list/v returning code: 0, data: null is treated cleanly as empty.
+	f.handle("/reading/bookapi/bookshelf/video/info/v1/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"code": 0, "data": nil})
+	})
+	f.handle("/reading/bookapi/bookshelf/video/list/v", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"code": 0, "data": nil})
+	})
+	empty, err := s.CloudFavorites(context.Background())
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("empty fallback = %+v, err=%v", empty, err)
 	}
 }
 

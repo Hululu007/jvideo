@@ -486,6 +486,10 @@ func (s *AccountService) ReportCooldownRemaining() time.Duration {
 	return 0
 }
 
+// cloudFavoritePages bounds how many pages CloudFavorites fetches from
+// /reading/bookapi/bookshelf/video/info/v1/.
+const cloudFavoritePages = 20
+
 // CloudFavorites reads the account's video shelf.
 func (s *AccountService) CloudFavorites(ctx context.Context) ([]CloudFavorite, error) {
 	obj, err := s.call(ctx, http.MethodGet, "/reading/bookapi/bookshelf/video/info/v1/", nil, nil)
@@ -500,9 +504,52 @@ func (s *AccountService) CloudFavorites(ctx context.Context) ([]CloudFavorite, e
 		if obj, err = s.call(ctx, http.MethodGet, "/reading/bookapi/bookshelf/video/list/v", nil, nil); err != nil {
 			return nil, err
 		}
+		if raw, present := obj["data"]; !present || raw == nil {
+			return nil, nil
+		}
 		if favs, err = parseCloudFavorites(obj); err != nil {
 			return nil, err
 		}
+	} else {
+		seen := make(map[string]bool, len(favs))
+		for _, f := range favs {
+			seen[f.Series.ID] = true
+		}
+		offset := 0
+		for page := 1; page < cloudFavoritePages; page++ {
+			data := mapField(obj, "data")
+			more, _ := data["has_more"].(bool)
+			next := int(jsonInt(data, "next_offset"))
+			if !more || next <= offset || len(jsonArr(data, "video_shelf_info")) == 0 {
+				break
+			}
+			offset = next
+			nextObj, nextErr := s.call(ctx, http.MethodGet, "/reading/bookapi/bookshelf/video/info/v1/", [][2]string{
+				{"offset", strconv.Itoa(offset)},
+				{"count", "100"},
+			}, nil)
+			if nextErr != nil {
+				if ctx.Err() != nil {
+					return nil, ctx.Err()
+				}
+				break
+			}
+			obj = nextObj
+			if raw, present := obj["data"]; !present || raw == nil {
+				break
+			}
+			pageFavs, parseErr := parseCloudFavorites(obj)
+			if parseErr != nil || len(pageFavs) == 0 {
+				break
+			}
+			for _, f := range pageFavs {
+				if !seen[f.Series.ID] {
+					seen[f.Series.ID] = true
+					favs = append(favs, f)
+				}
+			}
+		}
+		slices.SortStableFunc(favs, func(a, b CloudFavorite) int { return b.CollectedAt.Compare(a.CollectedAt) })
 	}
 	var missing []string
 	for _, f := range favs {
@@ -555,6 +602,7 @@ func parseCloudFavorites(obj map[string]any) ([]CloudFavorite, error) {
 				CoverURL:     firstNonEmpty(stringField(row, "series_cover_url"), stringField(video, "cover"), stringField(video, "cover_url"), stringField(video, "thumb_url"), stringField(row, "thumb_url")),
 				Abstract:     firstNonEmpty(stringField(row, "series_intro"), stringField(video, "video_desc"), stringField(row, "abstract")),
 				EpisodeCount: count,
+				ContentType:  int(firstPositive(jsonInt(row, "content_type"), jsonInt(video, "content_type"))),
 			},
 			CollectedAt: parseTimestamp(firstPositive(jsonInt(row, "collect_time"), jsonInt(row, "modify_time"))),
 		})
@@ -953,6 +1001,9 @@ func fillSeries(base, meta Series) Series {
 	}
 	if base.EpisodeCount == 0 {
 		base.EpisodeCount = meta.EpisodeCount
+	}
+	if base.ContentType == 0 {
+		base.ContentType = meta.ContentType
 	}
 	return base
 }
