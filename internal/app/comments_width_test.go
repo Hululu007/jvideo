@@ -196,4 +196,3 @@ func TestCommentsEdgeFollowsThePointerBack(t *testing.T) {
 		t.Fatalf("back where the press began, the edge is at %v, want %v", got, x0)
 	}
 }
-

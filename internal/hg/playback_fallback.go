@@ -353,6 +353,7 @@ func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episod
 				if pb, fbURL, perr := parseFallbackPlaybackWithAPI(raw, ctKey, episodeID); perr == nil {
 					if HasDecodableStream(pb) {
 						log.Printf("hg: playback ep=%s route=%s os-player retry negotiated decodable stream", episodeID, v5UndecodableRoute)
+						c.routeHealth.recordSuccess(v5UndecodableRoute, time.Now())
 						return playbackPassResult{pb: pb}
 					}
 					recordFallbackAPI(fbURL)
