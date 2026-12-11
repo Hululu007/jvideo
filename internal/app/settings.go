@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"math"
 	"os"
@@ -304,16 +306,168 @@ func settingsFile() string {
 	return filepath.Join(dir, "Jvideo", "settings.json")
 }
 
+// settingsIODelay is the retry backoff for transient file read/rename locks
+// (e.g. antivirus or installer scanners right after an upgrade, #504). Tests
+// may lower it to keep retry tests instantaneous.
+var settingsIODelay = 25 * time.Millisecond
+
+func settingsBackupPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	return path + ".bak"
+}
+
+func isValidSettingsJSONObject(raw []byte) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && trimmed[0] == '{' && json.Valid(trimmed)
+}
+
+// parseSettingsJSON fills dst from raw over the defaults, leaving dst alone
+// when raw is not a settings object.
+func parseSettingsJSON(raw []byte, dst *settings) bool {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		return false
+	}
+	parsed := defaultSettings
+	if err := json.Unmarshal(trimmed, &parsed); err != nil {
+		return false
+	}
+	*dst = parsed
+	return true
+}
+
+func readFileWithRetry(path string) ([]byte, error) {
+	const maxAttempts = 5
+	var (
+		b   []byte
+		err error
+	)
+	for attempt := range maxAttempts {
+		b, err = os.ReadFile(path)
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return b, err
+		}
+		if attempt < maxAttempts-1 && settingsIODelay > 0 {
+			time.Sleep(settingsIODelay * time.Duration(attempt+1))
+		}
+	}
+	return b, err
+}
+
+func renameFileWithRetry(src, dst string) error {
+	const maxAttempts = 6
+	var err error
+	for attempt := range maxAttempts {
+		err = os.Rename(src, dst)
+		if err == nil {
+			return nil
+		}
+		if attempt < maxAttempts-1 && settingsIODelay > 0 {
+			time.Sleep(settingsIODelay * time.Duration(attempt+1))
+		}
+	}
+	return err
+}
+
+// writeFileAtomicSynced writes data to path through a synced temporary file
+// in the same owner-only directory, then renames it into place.
+func writeFileAtomicSynced(path string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.CreateTemp(dir, "."+filepath.Base(path)+".*.tmp")
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmp)
+		}
+	}()
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	_ = os.Chmod(tmp, perm)
+	if err := renameFileWithRetry(tmp, path); err != nil {
+		return err
+	}
+	cleanup = false
+	return nil
+}
+
+func quarantineCorruptSettings(file string, raw []byte) {
+	if file == "" || len(raw) == 0 {
+		return
+	}
+	dst := fmt.Sprintf("%s.corrupt-%s", file, time.Now().Format("20060102-150405"))
+	if err := writeFileAtomicSynced(dst, raw, 0o600); err != nil {
+		log.Printf("settings: quarantine corrupt %s failed: %v", file, err)
+	}
+}
+
 // loadSettings reads the settings, the defaults for what is not there, and
-// puts them in place.
+// puts them in place. When settings.json is transiently locked, truncated, or
+// missing after an upgrade, it retries and recovers from settings.json.bak,
+// and refuses to clobber an unreadable existing file with defaults (#504).
 func (a *app) loadSettings(file string) {
 	s := defaultSettings
 	settingsExisted := false
-	if b, err := os.ReadFile(file); err == nil {
-		settingsExisted = true
-		json.Unmarshal(b, &s) // a damaged file leaves the defaults
-	} else if !errors.Is(err, os.ErrNotExist) {
-		a.toast = "设置没读出来：" + err.Error()
+	a.settingsLoadBlocked = ""
+	if file != "" {
+		bakPath := settingsBackupPath(file)
+		tryLoadBackup := func() ([]byte, bool) {
+			bakBytes, bErr := readFileWithRetry(bakPath)
+			if bErr != nil || !parseSettingsJSON(bakBytes, &s) {
+				return nil, false
+			}
+			return bakBytes, true
+		}
+		b, err := readFileWithRetry(file)
+		switch {
+		case err == nil:
+			settingsExisted = true
+			if parseSettingsJSON(b, &s) {
+				if bakBytes, bErr := os.ReadFile(bakPath); bErr != nil || !isValidSettingsJSONObject(bakBytes) {
+					_ = writeFileAtomicSynced(bakPath, b, 0o600)
+				}
+			} else {
+				quarantineCorruptSettings(file, b)
+				if bakBytes, ok := tryLoadBackup(); ok {
+					log.Printf("settings: %s is corrupt; recovered from backup %s", file, bakPath)
+					_ = writeFileAtomicSynced(file, bakBytes, 0o600)
+				} else {
+					log.Printf("settings: %s is corrupt and no valid backup exists; using defaults", file)
+				}
+			}
+		case errors.Is(err, os.ErrNotExist):
+			if bakBytes, ok := tryLoadBackup(); ok {
+				settingsExisted = true
+				log.Printf("settings: %s missing; recovered from backup %s", file, bakPath)
+				_ = writeFileAtomicSynced(file, bakBytes, 0o600)
+			}
+		default:
+			settingsExisted = true
+			if _, ok := tryLoadBackup(); ok {
+				log.Printf("settings: read %s failed (%v); recovered from backup %s", file, err, bakPath)
+			} else {
+				a.toast = "设置没读出来：" + err.Error()
+				log.Printf("settings: read %s failed (%v); preserving existing file on disk", file, err)
+				a.settingsLoadBlocked = file
+			}
+		}
 	}
 	setUILang(s.Lang)
 	hgDirect := true
@@ -663,9 +817,15 @@ func extractUnknownSettingsFields(raw []byte) map[string]json.RawMessage {
 // writeSettings saves s over file, keeping the keys a newer (or older)
 // version wrote there that this one does not know (#504).
 func writeSettings(file string, s *settings) error {
-	var unknown map[string]json.RawMessage
-	if existing, err := os.ReadFile(file); err == nil {
+	var (
+		unknown   map[string]json.RawMessage
+		prevValid []byte
+	)
+	if existing, err := readFileWithRetry(file); err == nil {
 		unknown = extractUnknownSettingsFields(existing)
+		if isValidSettingsJSONObject(existing) {
+			prevValid = existing
+		}
 	}
 	var (
 		b   []byte
@@ -690,26 +850,26 @@ func writeSettings(file string, s *settings) error {
 	if err != nil {
 		return err
 	}
-	dir := filepath.Dir(file)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	// Keep the last good file as settings.json.bak so a later truncated or
+	// missing settings.json (an interrupted upgrade, a crash mid-write) can be
+	// recovered at the next start (#504).
+	bakPath := settingsBackupPath(file)
+	if len(prevValid) > 0 {
+		if curBak, bErr := os.ReadFile(bakPath); bErr != nil || !bytes.Equal(curBak, prevValid) {
+			if err := writeFileAtomicSynced(bakPath, prevValid, 0o600); err != nil {
+				log.Printf("settings: backup %s failed: %v", bakPath, err)
+			}
+		}
+	}
+	if err := writeFileAtomicSynced(file, b, 0o600); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".settings-*.tmp")
-	if err != nil {
-		return err
-	}
-	tmpPath := f.Name()
-	_, err = f.Write(b)
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
-	}
-	if err == nil {
-		_ = os.Chmod(tmpPath, 0o600)
-		err = os.Rename(tmpPath, file)
-	}
-	if err != nil {
-		_ = os.Remove(tmpPath)
-		return err
+	if len(prevValid) == 0 {
+		if curBak, bErr := os.ReadFile(bakPath); bErr != nil || !isValidSettingsJSONObject(curBak) {
+			if err := writeFileAtomicSynced(bakPath, b, 0o600); err != nil {
+				log.Printf("settings: initial backup %s failed: %v", bakPath, err)
+			}
+		}
 	}
 	return nil
 }
@@ -719,7 +879,7 @@ func (a *app) flushSettings() error {
 	a.settingsRetryAt = time.Time{}
 	a.settingsDirtyAt = time.Time{}
 	a.settingsPendingValid = false
-	if a.settingsFile == "" {
+	if a.settingsFile == "" || a.settingsLoadBlocked == a.settingsFile {
 		return nil
 	}
 	s := a.current()
@@ -742,7 +902,7 @@ func (a *app) saveSettings() {
 func (a *app) saveSettingsAt(now time.Time, force bool) time.Duration {
 	const retryDelay = 5 * time.Second
 	s := a.current()
-	if a.settingsFile == "" || s.equal(a.saved) {
+	if a.settingsFile == "" || a.settingsLoadBlocked == a.settingsFile || s.equal(a.saved) {
 		a.settingsRetryAt = time.Time{}
 		a.settingsDirtyAt = time.Time{}
 		a.settingsPendingValid = false
