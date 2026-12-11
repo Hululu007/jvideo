@@ -28,6 +28,10 @@ func ShouldPreferCloudProgress(local WatchEntry, hasLocal bool, cloud CloudProgr
 	if !hasLocal || !hasWatchHistory(local) {
 		return true
 	}
+	if cloud.UpdatedAt.IsZero() {
+		return cloud.EpisodeIndex > local.EpisodeIndex ||
+			(cloud.EpisodeIndex == local.EpisodeIndex && cloud.Position > local.Position)
+	}
 	if !cloud.UpdatedAt.After(local.UpdatedAt) {
 		return false
 	}
@@ -310,7 +314,9 @@ func (s *HistoryStore) ToggleFavorite(series Series) (bool, error) {
 	entry.SeriesID = series.ID
 	mergeSeriesMeta(&entry, series)
 	entry.Favorited = !entry.Favorited
-	entry.UpdatedAt = s.now()
+	if !hasWatchHistory(entry) || entry.UpdatedAt.IsZero() {
+		entry.UpdatedAt = s.now()
+	}
 
 	if !entry.Favorited && !hasWatchHistory(entry) {
 		delete(s.entries, series.ID)

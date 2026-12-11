@@ -476,3 +476,82 @@ func TestReadCloudHistoryIncludesAlbumAndMapsContentType(t *testing.T) {
 		t.Fatalf("asked book_types = %v, want [2 3 4]", askedTypes)
 	}
 }
+
+func TestReadCloudHistoryDeduplicatesEqualTimestampAndFallsBackFields(t *testing.T) {
+	s, f := signedIn(t)
+	const (
+		seriesID = "7703120312447028248"
+		tsMs     = int64(1764000010000)
+	)
+	f.handle("/reading/bookapi/read_history/list/v", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("book_type") {
+		case "2":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"has_more": false, "data_list": []any{
+				map[string]any{
+					"book_id_str":           seriesID,
+					"book_name":             "天道余途：苍途问道4",
+					"thumb_url":             "https://c.example/s4.jpg",
+					"episode_cnt":           999,
+					"vid":                   "0",
+					"item_id_str":           "ep-281",
+					"vid_index":             281,
+					"current_play_position": 37000,
+					"read_timestamp_ms":     0,
+					"update_timestamp_ms":   tsMs,
+					"book_type":             2,
+				},
+				map[string]any{
+					"book_id_str":         "7703120312447028249",
+					"book_name":           "保留阅读时间",
+					"vid_index":           12,
+					"read_timestamp_ms":   tsMs,
+					"update_timestamp_ms": tsMs + 60_000,
+					"book_type":           2,
+				},
+			}}})
+		case "3":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"has_more": false, "data_list": []any{
+				map[string]any{
+					"book_id_str":           seriesID,
+					"item_id_str":           "ep-319",
+					"vid_index":             319,
+					"current_play_position": 12000,
+					"read_timestamp_ms":     tsMs,
+					"book_type":             3,
+				},
+			}}})
+		default:
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"has_more": false, "data_list": []any{}}})
+		}
+	})
+
+	items, err := ReadCloudHistory(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("len(items) = %d, want 2: %+v", len(items), items)
+	}
+
+	var s4, keep CloudProgress
+	for _, it := range items {
+		switch it.Series.ID {
+		case seriesID:
+			s4 = it
+		case "7703120312447028249":
+			keep = it
+		}
+	}
+	if s4.EpisodeIndex != 319 || s4.EpisodeID != "ep-319" || s4.Position != 12*time.Second {
+		t.Fatalf("merged s4 progress = %+v, want ep 319 (ep-319) @ 12s", s4)
+	}
+	if s4.Series.Title != "天道余途：苍途问道4" || s4.Series.CoverURL != "https://c.example/s4.jpg" || s4.EpisodeCount != 999 {
+		t.Fatalf("merged s4 metadata lost: %+v", s4)
+	}
+	if !s4.UpdatedAt.Equal(time.UnixMilli(tsMs)) {
+		t.Fatalf("merged s4 UpdatedAt = %v, want %v", s4.UpdatedAt, time.UnixMilli(tsMs))
+	}
+	if !keep.UpdatedAt.Equal(time.UnixMilli(tsMs)) {
+		t.Fatalf("read_timestamp_ms was overridden by update_timestamp_ms: got %v, want %v", keep.UpdatedAt, time.UnixMilli(tsMs))
+	}
+}

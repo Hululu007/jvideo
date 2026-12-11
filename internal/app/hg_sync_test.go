@@ -560,3 +560,216 @@ func TestHGLocalHistoryManualSyncAndCloseFlush(t *testing.T) {
 		t.Fatalf("hgClose did not flush deferred upload for 9302: %+v", ups)
 	}
 }
+
+// #562: a multi-season series watched locally to ep 281 (and reopened without
+// advancing or toggled in favorites) must update to cloud ep 319 in 我的追剧,
+// 最近观看, and 轨道首页 when clicking 刷新 / 刷新云端数据, without uploading
+// stale ep 281 back to the account.
+func TestHGMultiSeasonTrackRefreshFrom281To319(t *testing.T) {
+	t.Parallel()
+	const s4ID = "7703120312447028248"
+	s3 := hg.Series{ID: "7695990851964521534", Title: "天道余途：苍途问道3", EpisodeCount: 1000}
+	s4 := hg.Series{ID: s4ID, Title: "天道余途：苍途问道4", EpisodeCount: 999}
+	ep281 := hg.Episode{ID: "ep-281", Index: 281, Duration: 90 * time.Second}
+
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{
+				EpisodeID: epID,
+				Duration:  90 * time.Second,
+				ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+
+	acct := &fakeHGAccount{
+		loggedIn: true,
+		account:  hg.Account{BizUserID: "1", Name: "追剧账号"},
+		favs: []hg.CloudFavorite{
+			{Series: s4, CollectedAt: time.Now().Add(-3 * time.Hour)},
+			{Series: s3, CollectedAt: time.Now().Add(-4 * time.Hour)},
+		},
+		hist: []hg.CloudProgress{
+			{
+				Series:       s4,
+				EpisodeID:    ep281.ID,
+				EpisodeIndex: 281,
+				Position:     37 * time.Second,
+				Duration:     90 * time.Second,
+				UpdatedAt:    time.Now().Add(-2 * time.Hour),
+				EpisodeCount: 999,
+			},
+			{
+				Series:       s3,
+				EpisodeID:    "s3-ep-1000",
+				EpisodeIndex: 1000,
+				Position:     90 * time.Second,
+				Duration:     90 * time.Second,
+				UpdatedAt:    time.Now().Add(-3 * time.Hour),
+				EpisodeCount: 1000,
+			},
+		},
+	}
+
+	a, tt, _, _ := newHGPlayerTestEnv(t, svc, 90*time.Second)
+	a.newHGAccount = func(hg.Service) hgAccountAPI { return acct }
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	waitUntil(t, a, tt, "initial cloud load", func() bool {
+		return a.hg.auth.histLoaded && a.hg.auth.favLoaded && !a.hg.auth.histLoading && !a.hg.auth.favLoading
+	})
+
+	// Seed local history matching an earlier desktop session at ep 281 @ 37s
+	// two hours ago (strictly older than the phone's ep 319 watch one hour ago).
+	localAt := time.Now().Add(-2 * time.Hour)
+	phoneAt := localAt.Add(time.Hour)
+	if err := a.hg.hist.RecordProgress(s3, hg.Episode{ID: "s3-ep-1000", Index: 1000, Duration: 90 * time.Second}, 90*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	a.hg.hist.FinishSeriesAsync(s3.ID, "s3-ep-1000")
+	if n := a.hg.hist.MergeCloudHistory([]hg.CloudProgress{{
+		Series:       s4,
+		EpisodeID:    ep281.ID,
+		EpisodeIndex: 281,
+		Position:     37 * time.Second,
+		Duration:     90 * time.Second,
+		UpdatedAt:    localAt,
+		EpisodeCount: 999,
+	}}); n != 1 {
+		t.Fatalf("seed s4 local progress changed = %d, want 1", n)
+	}
+	if _, err := a.hg.hist.ToggleFavorite(s4); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.hg.hist.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	beforeOpen, _ := a.hg.hist.Get(s4ID)
+	if !beforeOpen.UpdatedAt.Equal(localAt) {
+		t.Fatalf("ToggleFavorite overwrote seeded localAt: got %v, want %v", beforeOpen.UpdatedAt, localAt)
+	}
+
+	// Reopen s4 at unchanged ep 281 @ 37s and close immediately (at time.Now()
+	// > phoneAt): must neither bump local UpdatedAt nor upload stale ep 281.
+	a.hgOpenPlayer(s4, []hg.Episode{ep281}, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "ep 281 opened", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	a.hgStopPlayer()
+	tt.Frame()
+	afterClose, _ := a.hg.hist.Get(s4ID)
+	if !afterClose.UpdatedAt.Equal(localAt) {
+		t.Fatalf("unchanged reopen/close bumped local UpdatedAt: before=%v after=%v", localAt, afterClose.UpdatedAt)
+	}
+	if ups, _, _ := acct.snapshot(); len(ups) != 0 {
+		t.Fatalf("unchanged reopen/close uploaded stale progress: %+v", ups)
+	}
+
+	// Phone advanced s4 to ep 319 at phoneAt (1h ago, strictly before desktop's
+	// reopen/favorite toggles), and cloud returns both ep 319 and an older ep 281
+	// duplicate row.
+	acct.mu.Lock()
+	acct.hist = []hg.CloudProgress{
+		{
+			Series:       s4,
+			EpisodeID:    "ep-319",
+			EpisodeIndex: 319,
+			Position:     15 * time.Second,
+			Duration:     90 * time.Second,
+			UpdatedAt:    phoneAt,
+			EpisodeCount: 999,
+		},
+		{
+			Series:       s4,
+			EpisodeID:    ep281.ID,
+			EpisodeIndex: 281,
+			Position:     37 * time.Second,
+			Duration:     90 * time.Second,
+			UpdatedAt:    localAt,
+			EpisodeCount: 999,
+		},
+		{
+			Series:       s3,
+			EpisodeID:    "s3-ep-1000",
+			EpisodeIndex: 1000,
+			Position:     90 * time.Second,
+			Duration:     90 * time.Second,
+			UpdatedAt:    localAt.Add(-time.Hour),
+			EpisodeCount: 1000,
+		},
+	}
+	acct.mu.Unlock()
+
+	// Toggle favorite off and back on locally at time.Now() (> phoneAt): must
+	// not mask ep 319.
+	if _, err := a.hg.hist.ToggleFavorite(s4); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := a.hg.hist.ToggleFavorite(s4); err != nil {
+		t.Fatal(err)
+	}
+
+	a.hgSelectRoot(hgRootTrack)
+	tt.Frame()
+	if err := tt.Click("刷新"); err != nil {
+		t.Fatalf("click 刷新: %v (texts=%q)", err, tt.Texts())
+	}
+	waitUntil(t, a, tt, "我的追剧 updated to ep 319", func() bool {
+		return !a.hg.auth.histLoading && tt.HasText("看到第 319 集")
+	})
+	if tt.HasText("看到第 281 集") {
+		t.Fatalf("我的追剧 still stuck at ep 281: %q", tt.Texts())
+	}
+
+	if err := tt.Click("最近观看 (2)"); err != nil {
+		t.Fatalf("click 最近观看: %v (texts=%q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("看到第 319 集") || tt.HasText("看到第 281 集") {
+		t.Fatalf("最近观看 did not update to ep 319: %q", tt.Texts())
+	}
+
+	// Advance cloud to ep 325 with missing timestamp and trigger 刷新云端数据
+	// from the account modal: both views advance while keeping UpdatedAt.
+	acct.mu.Lock()
+	acct.hist = []hg.CloudProgress{
+		{
+			Series:       s4,
+			EpisodeID:    "ep-325",
+			EpisodeIndex: 325,
+			Position:     20 * time.Second,
+			Duration:     90 * time.Second,
+			EpisodeCount: 999,
+		},
+	}
+	acct.mu.Unlock()
+	a.hg.auth.accountOpen = true
+	tt.Frame()
+	waitUntil(t, a, tt, "refresh button ready", func() bool {
+		au := &a.hg.auth
+		return !au.histLoading && !au.favLoading && !au.resvLoading && !au.profileLoading && tt.HasText("刷新云端数据")
+	})
+	if err := tt.Click("刷新云端数据"); err != nil {
+		t.Fatalf("click 刷新云端数据: %v (texts=%q)", err, tt.Texts())
+	}
+	waitUntil(t, a, tt, "刷新云端数据 updated to ep 325", func() bool {
+		return !a.hg.auth.histLoading && a.hg.auth.histBy[s4ID].EpisodeIndex == 325
+	})
+	a.hg.auth.accountOpen = false
+	tt.Frame()
+	if !tt.HasText("看到第 325 集") {
+		t.Fatalf("最近观看 did not update to ep 325 after 刷新云端数据: %q", tt.Texts())
+	}
+	if err := tt.Click("我的追剧 (2)"); err != nil {
+		t.Fatalf("click 我的追剧 after 刷新云端数据: %v (texts=%q)", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("看到第 325 集") {
+		t.Fatalf("我的追剧 did not update to ep 325 after 刷新云端数据: %q", tt.Texts())
+	}
+	if merged, ok := hgMergedProgress(a.hg, s4ID); !ok || merged.EpisodeIndex != 325 || merged.UpdatedAt.IsZero() {
+		t.Fatalf("hgMergedProgress after zero-timestamp ep 325 = %+v, ok=%v", merged, ok)
+	}
+}
