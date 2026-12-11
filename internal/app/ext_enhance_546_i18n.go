@@ -6,6 +6,7 @@ package app
 func init() {
 	entries := map[string]string{
 		"抖音、红果短剧与 B 站播放栏的「外部播放」共用，从内置播放器停下的地方接着播": "Shared by Douyin, Hongguo, and Bilibili player bars; resumes from where the built-in player stopped",
+		"自定义启动参数与 mpv 超分 / 画面增强 / 60·90·120 补帧":   "Custom launch args, mpv super resolution / picture enhancement / 60/90/120fps interpolation",
 		"超分（mpv）": "Super resolution (mpv)",
 		"自动为外部 mpv 附加超分参数，支持内置画质超分、Windows RTX 超分与 Anime4K": "Automatically passes super-resolution flags to mpv (built-in high-quality scaling, Windows RTX VSR, or Anime4K)",
 		"mpv 超分模式选择": "mpv super resolution choice",
