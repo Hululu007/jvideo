@@ -432,7 +432,7 @@ var blurActions = []struct{ value, label string }{{blurKeep, "不处理"}, {blur
 const blurSettle = 150 * time.Millisecond
 
 func (a *app) blurPipBlocked() bool {
-	if a.portrait || a.pickingDownloadDir || a.settingsOpen || a.closePromptOpen ||
+	if a.portrait || a.pickingDownloadDir || a.settingsOpen || a.closePromptOpen || a.quitConfirmOpen ||
 		a.upd.modalOpen() || a.picViewer.open || a.hubUI.open || a.dl.open ||
 		a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.fqModalOpen() {
 		return true
