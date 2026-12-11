@@ -177,6 +177,13 @@ func (p *LoudnessProcessor) Reset(sampleRate float64, channels int, meta Loudnes
 // CurrentGain is the linear gain applied at the end of the last block.
 func (p *LoudnessProcessor) CurrentGain() float64 { return dbToLinear(p.gainDB) }
 
+func finitePCM(v float32) float64 {
+	if v >= -1e6 && v <= 1e6 {
+		return float64(v)
+	}
+	return 0
+}
+
 // ProcessNonInterleaved levels frames samples of each channel slice in place.
 func (p *LoudnessProcessor) ProcessNonInterleaved(chans [][]float32, frames int) {
 	for _, ch := range chans {
@@ -189,7 +196,7 @@ func (p *LoudnessProcessor) ProcessNonInterleaved(chans [][]float32, frames int)
 	for c, ch := range chans[:min(len(chans), loudnessMaxChannels)] {
 		var sum float64
 		for _, v := range ch[:frames] {
-			y := p.filter.process(c, float64(v))
+			y := p.filter.process(c, finitePCM(v))
 			sum += y * y
 		}
 		ms += sum / float64(frames)
@@ -198,7 +205,7 @@ func (p *LoudnessProcessor) ProcessNonInterleaved(chans [][]float32, frames int)
 	step := (to - from) / float64(frames)
 	for _, ch := range chans {
 		for i, v := range ch[:frames] {
-			ch[i] = float32(softLimit(float64(v) * (from + step*float64(i+1))))
+			ch[i] = float32(softLimit(finitePCM(v) * (from + step*float64(i+1))))
 		}
 	}
 }
@@ -216,7 +223,7 @@ func (p *LoudnessProcessor) ProcessInterleaved(pcm []float32, frames, channels i
 	var sum float64
 	for i := range frames {
 		for c := range measured {
-			y := p.filter.process(c, float64(pcm[i*channels+c]))
+			y := p.filter.process(c, finitePCM(pcm[i*channels+c]))
 			sum += y * y
 		}
 	}
@@ -226,7 +233,7 @@ func (p *LoudnessProcessor) ProcessInterleaved(pcm []float32, frames, channels i
 		g := from + step*float64(i+1)
 		for c := range channels {
 			k := i*channels + c
-			pcm[k] = float32(softLimit(float64(pcm[k]) * g))
+			pcm[k] = float32(softLimit(finitePCM(pcm[k]) * g))
 		}
 	}
 }

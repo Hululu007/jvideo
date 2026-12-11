@@ -161,9 +161,10 @@ type proxyRoute struct {
 	vodCache *vodRouteCache
 
 	// Upstream byte progress for low-bandwidth stall detection (#408).
-	bytesRead    atomic.Int64
-	lastReadAt   atomic.Int64 // UnixNano of the last upstream chunk received
-	hasByteRange atomic.Bool  // true when rewritten m3u8 declares #EXT-X-BYTERANGE
+	bytesRead     atomic.Int64
+	lastReadAt    atomic.Int64 // UnixNano of the last upstream chunk received
+	hasByteRange  atomic.Bool  // true when rewritten m3u8 declares #EXT-X-BYTERANGE
+	hasEncryption atomic.Bool
 }
 
 func (r *proxyRoute) noteBytes(n int) {
@@ -1974,7 +1975,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	ct := resp.Header.Get("Content-Type")
 	body := io.Reader(resp.Body)
-	if method == http.MethodGet && leaf == "seg.ts" && wholeResponse(resp) && !route.hasByteRange.Load() {
+	if method == http.MethodGet && leaf == "seg.ts" && wholeResponse(resp) && !route.hasByteRange.Load() && !route.hasEncryption.Load() {
 		br := bufio.NewReaderSize(resp.Body, tsDisguisePeek)
 		head, _ := br.Peek(tsDisguisePeek)
 		// Cloudflare in front of such a CDN at times gzips the segment
@@ -2006,7 +2007,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		body = br
 	}
-	if kind := segmentAudioKind(leaf); kind != "" && method == http.MethodGet && wholeResponse(resp) && route.claimSegmentAudio() {
+	if kind := segmentAudioKind(leaf); kind != "" && method == http.MethodGet && wholeResponse(resp) && !route.hasEncryption.Load() && route.claimSegmentAudio() {
 		body = &segmentTee{r: body, buf: make([]byte, 0, segmentAudioMax), kind: kind, done: route.segmentAudio}
 	}
 	if method == http.MethodGet && resp.StatusCode >= 200 && resp.StatusCode < 300 && isPlaylistResponse(resp.Request.URL.String(), ct) {
@@ -2040,7 +2041,7 @@ func (p *streamProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if isRoot && route.headType == "video/mp4" && strings.HasPrefix(strings.ToLower(ct), "image/") {
 		ct = "video/mp4"
 		w.Header().Set("Content-Type", ct)
-	} else if leaf == "seg.ts" && route.hasByteRange.Load() && strings.HasPrefix(strings.ToLower(ct), "image/") {
+	} else if leaf == "seg.ts" && (route.hasByteRange.Load() || route.hasEncryption.Load()) && strings.HasPrefix(strings.ToLower(ct), "image/") {
 		ct = "video/mp2t"
 		w.Header().Set("Content-Type", ct)
 	}
@@ -2758,6 +2759,9 @@ func (r *proxyRoute) rewriteM3U8(body string, base *url.URL, proxyAddr, token st
 		case strings.HasPrefix(trimmed, "#"):
 			if strings.HasPrefix(trimmed, "#EXT-X-BYTERANGE:") {
 				r.hasByteRange.Store(true)
+			}
+			if strings.HasPrefix(trimmed, "#EXT-X-KEY:") && !strings.Contains(strings.ToUpper(trimmed), "METHOD=NONE") {
+				r.hasEncryption.Store(true)
 			}
 			if strings.Contains(line, `URI="`) {
 				line = m3u8URIAttr.ReplaceAllStringFunc(line, func(m string) string {

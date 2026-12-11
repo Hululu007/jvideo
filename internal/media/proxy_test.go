@@ -1645,3 +1645,87 @@ func TestStreamProxyPreflightFallbackSources(t *testing.T) {
 		})
 	}
 }
+
+func TestEncryptedHLSSegmentWithRandomSyncBytesNotTruncated(t *testing.T) {
+	t.Parallel()
+
+	ciphertext := make([]byte, 800)
+	for i := range ciphertext {
+		b := byte((i*73 + 19) & 0xFF)
+		if b == 0x47 {
+			b = 0x48
+		}
+		ciphertext[i] = b
+	}
+	ciphertext[40] = 0x47
+	ciphertext[40+tsPacketSize] = 0x47
+	ciphertext[40+2*tsPacketSize] = 0x47
+
+	keyBytes := []byte("0123456789abcdef")
+	playlist := "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n#EXT-X-KEY:METHOD=AES-128,URI=\"enc.key\"\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n"
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/index.m3u8":
+			w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+			_, _ = io.WriteString(w, playlist)
+		case "/enc.key":
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(keyBytes)
+		case "/seg0.ts":
+			w.Header().Set("Content-Type", "video/mp2t")
+			_, _ = w.Write(ciphertext)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	var teed atomic.Int32
+	pu, rel, err := localProxy.registerOptions(t.Context(), srv.URL+"/index.m3u8", StreamOptions{
+		Client: srv.Client(),
+		onSegmentAudio: func([]byte, string) {
+			teed.Add(1)
+		},
+	}, true)
+	if err != nil {
+		t.Fatalf("registerOptions: %v", err)
+	}
+	defer rel()
+
+	presp, err := http.Get(pu)
+	if err != nil {
+		t.Fatalf("GET rewritten playlist: %v", err)
+	}
+	pbody, _ := io.ReadAll(presp.Body)
+	presp.Body.Close()
+
+	var segURL string
+	for _, line := range strings.Split(string(pbody), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "http://") && strings.Contains(line, "/seg.ts") {
+			segURL = line
+			break
+		}
+	}
+	if segURL == "" {
+		t.Fatalf("rewritten playlist missing seg.ts URL:\n%s", string(pbody))
+	}
+
+	sresp, err := http.Get(segURL)
+	if err != nil {
+		t.Fatalf("GET seg.ts: %v", err)
+	}
+	got, _ := io.ReadAll(sresp.Body)
+	sresp.Body.Close()
+
+	if sresp.StatusCode != http.StatusOK {
+		t.Fatalf("GET seg.ts status = %d", sresp.StatusCode)
+	}
+	if len(got) != len(ciphertext) || !bytes.Equal(got, ciphertext) {
+		t.Fatalf("seg.ts length = %d (want %d), exact match = %v", len(got), len(ciphertext), bytes.Equal(got, ciphertext))
+	}
+	if teed.Load() != 0 {
+		t.Fatalf("encrypted seg.ts unexpectedly teed into onSegmentAudio %d times", teed.Load())
+	}
+}
