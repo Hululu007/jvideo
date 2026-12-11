@@ -2338,7 +2338,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	fit := a.fitFor(c, s.vp, w, base, a.commentsPanel(c))
 	ordered := len(a.pages) > 0 && a.cur().ordered()
 	hasChapters := !live && !s.v.IsAlbum() && len(s.v.Chapters) > 0
-	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait, ordered, hasChapters, !a.dyScale.isDefault() || a.hasCustomZoom(), a.canShowRotateButton())
+	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait, ordered, hasChapters, !a.dyScale.isDefault() || a.hasCustomZoom(), a.canShowRotateButton(), !s.v.IsAlbum())
 	of := slotDuration(s)
 	shown := at
 	if !live && a.dragging {
@@ -2465,6 +2465,9 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 			if !portrait && show[barStealth] && iconButton(c.Key("stealth"), iconEyeOff, 17, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
 				a.toggleStealth()
 			}
+			if !portrait && !s.v.IsAlbum() && show[barExt] {
+				a.extPlayerButton(c, "dy-ext", a.dyHandoff)
+			}
 			a.volumeButton(c)
 			if portrait || show[barPortrait] {
 				if a.portraitButton(c, "portrait", vid.accent).Clicked() {
@@ -2511,6 +2514,7 @@ const (
 	barInput
 	barDanmakuSet
 	barStealth // 隐身模式 (#370)
+	barExt     // 外部播放 (#546)
 	barItems
 )
 
@@ -2534,6 +2538,7 @@ var barWidth = [barItems]float32{
 	barInput:      270,
 	barDanmakuSet: 36,
 	barStealth:    39,
+	barExt:        39,
 }
 
 // barFit is which items a bar w wide shows: as many as fit, in barItem's
@@ -2541,11 +2546,11 @@ var barWidth = [barItems]float32{
 // drops the least needed first rather than pushing 全屏 out of sight. A
 // live stream's bar has its own few, and none of the rest; before the bar
 // is laid out (w 0) all show. 倒序 shows in an ordered page alone.
-func barFit(w float32, live, canSkipLive, ordered, hasChapters, scaleExpanded, canRotate bool) (show [barItems]bool) {
-	return barFitWithBase(w, barBase(live), live, canSkipLive, false, ordered, hasChapters, scaleExpanded, canRotate)
+func barFit(w float32, live, canSkipLive, ordered, hasChapters, scaleExpanded, canRotate, canExt bool) (show [barItems]bool) {
+	return barFitWithBase(w, barBase(live), live, canSkipLive, false, ordered, hasChapters, scaleExpanded, canRotate, canExt)
 }
 
-func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasChapters, scaleExpanded, canRotate bool) (show [barItems]bool) {
+func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasChapters, scaleExpanded, canRotate, canExt bool) (show [barItems]bool) {
 	room := w - base
 	for it := range barItems {
 		if it == barReverse && (live || !ordered) {
@@ -2557,11 +2562,14 @@ func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasCh
 		if it == barRotate && !canRotate {
 			continue
 		}
-		if portrait && (it == barPip || it == barPortrait || it == barStealth || it == barInput || it == barRotate) {
+		if it == barExt && !canExt {
+			continue
+		}
+		if portrait && (it == barPip || it == barPortrait || it == barStealth || it == barExt || it == barInput || it == barRotate) {
 			continue
 		}
 		if live {
-			okLive := it == barQuality || it == barScale || it == barClear || it == barPip || it == barPortrait || it == barRotate || it == barStealth || it == barDanmakuSet ||
+			okLive := it == barQuality || it == barScale || it == barClear || it == barPip || it == barPortrait || it == barRotate || it == barStealth || it == barExt || it == barDanmakuSet ||
 				(portrait && it == barDanmaku) || (canSkipLive && it == barSkipLive)
 			if !okLive {
 				continue

@@ -31,65 +31,66 @@ import (
 // (连播, the bullet comments, the definition, the volume). They live beside
 // the login's cookies, and are saved as soon as one changes.
 type settings struct {
-	AutoNext           bool     `json:"autoNext"`
-	ReverseNext        bool     `json:"reverseNext,omitempty"`  // 倒序连播 in an author's works or a 合集 (#229)
-	FollowLatest       bool     `json:"followLatest,omitempty"` // 关注 sorted 最新, the newest videos first (#227)
-	SearchVideos       bool     `json:"searchVideos,omitempty"` // 抖音 searches 视频 only, not 综合 (#358)
-	SkipLive           bool     `json:"skipLive,omitempty"`
-	SkipAds            bool     `json:"skipAds,omitempty"`      // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
-	AutoHideHUD        bool     `json:"autoHideHUD,omitempty"`  // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
-	LoudnessNorm       bool     `json:"loudnessNorm,omitempty"` // 音量均衡
-	Danmaku            bool     `json:"danmaku"`
-	DanmakuSpeed       float64  `json:"danmakuSpeed,omitempty"`
-	DanmakuSize        float32  `json:"danmakuSize,omitempty"`
-	DanmakuWeight      int      `json:"danmakuWeight,omitempty"`
-	DanmakuStroke      string   `json:"danmakuStroke,omitempty"`
-	DanmakuOpacity     float32  `json:"danmakuOpacity,omitempty"`
-	DanmakuArea        float32  `json:"danmakuArea,omitempty"`
-	DanmakuMerge       *bool    `json:"danmakuMerge,omitempty"`     // nil or true folds repeats into one, as 来了×12
-	DanmakuMergeText   bool     `json:"danmakuMergeText,omitempty"` // the count as 来了(12) in the comment's white (#349)
-	DanmakuOverBars    bool     `json:"danmakuOverBars,omitempty"`  // comments take the black bar above the picture (#349)
-	DanmakuHoverHold   bool     `json:"danmakuHoverHold,omitempty"` // hovering a bullet comment holds it still with a highlight pill
-	DanmakuBlock       []string `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
-	Quality            string   `json:"quality"`                    // "" or 智能 for Douyin's pick
-	LiveQuality        string   `json:"liveQuality,omitempty"`      // "" or 智能 for live default
-	Volume             float64  `json:"volume"`
-	PlaybackSpeed      float64  `json:"playbackSpeed"`
-	SpeedStep          float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
-	BoostRate          float64  `json:"boostRate,omitempty"` // 长按前进倍速 while → is held (#518)
-	Muted              bool     `json:"muted"`
-	StartMute          *bool    `json:"startMute,omitempty"`          // 启动时静音: nil or true starts Douyin silent
-	AutoCheckUpdate    *bool    `json:"autoCheckUpdate,omitempty"`    // nil or true enables automatic update checks
-	LastSeenVersion    string   `json:"lastSeenVersion,omitempty"`    // last app version whose release notes were seen
-	Theme              string   `json:"theme,omitempty"`              // "", "light", or "dark"
-	StartPage          string   `json:"startPage,omitempty"`          // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
-	DownloadDir        string   `json:"downloadDir,omitempty"`        // Douyin download directory; "" for ~/Downloads
-	DownloadConfirm    *bool    `json:"downloadConfirm,omitempty"`    // nil or true: confirm before starting a download
-	DownloadCover      bool     `json:"downloadCover,omitempty"`      // 下载时保存封面 (#473)
-	DownloadDanmakuSub bool     `json:"downloadDanmakuSub,omitempty"` // 下载时保存字幕与弹幕 (#473)
-	Mode               string   `json:"mode,omitempty"`
-	EnabledModes       []string `json:"enabledModes,omitempty"`
-	ModeOrder          []string `json:"modeOrder,omitempty"`   // order of the modes in the menu and edge dock (#197)
-	HiddenModes        []string `json:"hiddenModes,omitempty"` // modes left out of the menu, edge dock and cycling (#197)
-	DockOrder          []string `json:"dockOrder,omitempty"`   // Douyin's sidebar order by dyDockID; nil for default (#449)
-	HiddenDock         []string `json:"hiddenDock,omitempty"`  // Douyin's hidden sidebar entries (#449)
-	EdgeDockOff        bool     `json:"edgeDockOff,omitempty"` // do not bring the mode dock out at the window's left edge (#197)
-	ExtPlayer          string   `json:"extPlayer,omitempty"`   // mpv, potplayer, iina, vlc or custom; "" picks first found (#185)
-	ExtPlayerPath      string   `json:"extPlayerPath,omitempty"`
-	ExtPlayerArgs      string   `json:"extPlayerArgs,omitempty"`   // extra args for the external player, e.g. mpv 4K upscale / interpolation (#185)
-	HGStartPage        string   `json:"hgStartPage,omitempty"`     // Hongguo: "" (发现), "rank", "filter", "new", "track"
-	HGAutoNext         *bool    `json:"hgAutoNext,omitempty"`      // nil or true: auto-advance Hongguo episodes
-	HGNextSeason       *bool    `json:"hgNextSeason,omitempty"`    // nil or true: a season's last episode goes on to the next season's first (#189)
-	HGQuality          string   `json:"hgQuality,omitempty"`       // "" or 智能 for Hongguo's pick
-	BiliStartPage      string   `json:"biliStartPage,omitempty"`   // Bilibili: "" (首页), "dynamic", "popular", "rank", "pgc", "live", "mine"
-	BiliAutoPip        *bool    `json:"biliAutoPip,omitempty"`     // nil or true: auto-open 小窗 when leaving a playing Bilibili video/live
-	BiliAutoNext       *bool    `json:"biliAutoNext,omitempty"`    // nil or true: auto-advance Bilibili parts / PGC episodes
-	BiliQuality        int      `json:"biliQuality,omitempty"`     // 0 for auto, or Bilibili QN
-	BiliGridDensity    string   `json:"biliGridDensity,omitempty"` // Bilibili feed card density: "", "medium", or "compact"
-	BiliWatchLayout    string   `json:"biliWatchLayout,omitempty"` // Bilibili watch page layout: "" (classic wide) or "immersive"
-	BiliRightClick     string   `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
-	BiliRightDouble    string   `json:"biliRightDouble,omitempty"` // a right double click on it
-	BiliDrawerWidth    float32  `json:"biliDrawerWidth,omitempty"` // Bilibili video side panel width; 0 for default (#349)
+	AutoNext           bool       `json:"autoNext"`
+	ReverseNext        bool       `json:"reverseNext,omitempty"`  // 倒序连播 in an author's works or a 合集 (#229)
+	FollowLatest       bool       `json:"followLatest,omitempty"` // 关注 sorted 最新, the newest videos first (#227)
+	SearchVideos       bool       `json:"searchVideos,omitempty"` // 抖音 searches 视频 only, not 综合 (#358)
+	SkipLive           bool       `json:"skipLive,omitempty"`
+	SkipAds            bool       `json:"skipAds,omitempty"`      // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
+	AutoHideHUD        bool       `json:"autoHideHUD,omitempty"`  // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
+	LoudnessNorm       bool       `json:"loudnessNorm,omitempty"` // 音量均衡
+	Danmaku            bool       `json:"danmaku"`
+	DanmakuSpeed       float64    `json:"danmakuSpeed,omitempty"`
+	DanmakuSize        float32    `json:"danmakuSize,omitempty"`
+	DanmakuWeight      int        `json:"danmakuWeight,omitempty"`
+	DanmakuStroke      string     `json:"danmakuStroke,omitempty"`
+	DanmakuOpacity     float32    `json:"danmakuOpacity,omitempty"`
+	DanmakuArea        float32    `json:"danmakuArea,omitempty"`
+	DanmakuMerge       *bool      `json:"danmakuMerge,omitempty"`     // nil or true folds repeats into one, as 来了×12
+	DanmakuMergeText   bool       `json:"danmakuMergeText,omitempty"` // the count as 来了(12) in the comment's white (#349)
+	DanmakuOverBars    bool       `json:"danmakuOverBars,omitempty"`  // comments take the black bar above the picture (#349)
+	DanmakuHoverHold   bool       `json:"danmakuHoverHold,omitempty"` // hovering a bullet comment holds it still with a highlight pill
+	DanmakuBlock       []string   `json:"danmakuBlock,omitempty"`     // words whose bullet comments are not shown
+	Quality            string     `json:"quality"`                    // "" or 智能 for Douyin's pick
+	LiveQuality        string     `json:"liveQuality,omitempty"`      // "" or 智能 for live default
+	Volume             float64    `json:"volume"`
+	PlaybackSpeed      float64    `json:"playbackSpeed"`
+	SpeedStep          float64    `json:"speedStep,omitempty"` // 调速步进 of the speed keys
+	BoostRate          float64    `json:"boostRate,omitempty"` // 长按前进倍速 while → is held (#518)
+	Muted              bool       `json:"muted"`
+	StartMute          *bool      `json:"startMute,omitempty"`          // 启动时静音: nil or true starts Douyin silent
+	AutoCheckUpdate    *bool      `json:"autoCheckUpdate,omitempty"`    // nil or true enables automatic update checks
+	LastSeenVersion    string     `json:"lastSeenVersion,omitempty"`    // last app version whose release notes were seen
+	Theme              string     `json:"theme,omitempty"`              // "", "light", or "dark"
+	StartPage          string     `json:"startPage,omitempty"`          // Douyin: "" (推荐), "picks", "follow", "friends", "live", "drama"
+	DownloadDir        string     `json:"downloadDir,omitempty"`        // Douyin download directory; "" for ~/Downloads
+	DownloadConfirm    *bool      `json:"downloadConfirm,omitempty"`    // nil or true: confirm before starting a download
+	DownloadCover      bool       `json:"downloadCover,omitempty"`      // 下载时保存封面 (#473)
+	DownloadDanmakuSub bool       `json:"downloadDanmakuSub,omitempty"` // 下载时保存字幕与弹幕 (#473)
+	Mode               string     `json:"mode,omitempty"`
+	EnabledModes       []string   `json:"enabledModes,omitempty"`
+	ModeOrder          []string   `json:"modeOrder,omitempty"`   // order of the modes in the menu and edge dock (#197)
+	HiddenModes        []string   `json:"hiddenModes,omitempty"` // modes left out of the menu, edge dock and cycling (#197)
+	DockOrder          []string   `json:"dockOrder,omitempty"`   // Douyin's sidebar order by dyDockID; nil for default (#449)
+	HiddenDock         []string   `json:"hiddenDock,omitempty"`  // Douyin's hidden sidebar entries (#449)
+	EdgeDockOff        bool       `json:"edgeDockOff,omitempty"` // do not bring the mode dock out at the window's left edge (#197)
+	ExtPlayer          string     `json:"extPlayer,omitempty"`   // mpv, potplayer, iina, vlc or custom; "" picks first found (#185)
+	ExtPlayerPath      string     `json:"extPlayerPath,omitempty"`
+	ExtPlayerArgs      string     `json:"extPlayerArgs,omitempty"`   // extra args for the external player, e.g. mpv 4K upscale / interpolation (#185)
+	ExtEnhance         extEnhance `json:"extEnhance,omitempty"`      // composable mpv 超分 / 画面增强 / 60·90·120 补帧 (#546)
+	HGStartPage        string     `json:"hgStartPage,omitempty"`     // Hongguo: "" (发现), "rank", "filter", "new", "track"
+	HGAutoNext         *bool      `json:"hgAutoNext,omitempty"`      // nil or true: auto-advance Hongguo episodes
+	HGNextSeason       *bool      `json:"hgNextSeason,omitempty"`    // nil or true: a season's last episode goes on to the next season's first (#189)
+	HGQuality          string     `json:"hgQuality,omitempty"`       // "" or 智能 for Hongguo's pick
+	BiliStartPage      string     `json:"biliStartPage,omitempty"`   // Bilibili: "" (首页), "dynamic", "popular", "rank", "pgc", "live", "mine"
+	BiliAutoPip        *bool      `json:"biliAutoPip,omitempty"`     // nil or true: auto-open 小窗 when leaving a playing Bilibili video/live
+	BiliAutoNext       *bool      `json:"biliAutoNext,omitempty"`    // nil or true: auto-advance Bilibili parts / PGC episodes
+	BiliQuality        int        `json:"biliQuality,omitempty"`     // 0 for auto, or Bilibili QN
+	BiliGridDensity    string     `json:"biliGridDensity,omitempty"` // Bilibili feed card density: "", "medium", or "compact"
+	BiliWatchLayout    string     `json:"biliWatchLayout,omitempty"` // Bilibili watch page layout: "" (classic wide) or "immersive"
+	BiliRightClick     string     `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
+	BiliRightDouble    string     `json:"biliRightDouble,omitempty"` // a right double click on it
+	BiliDrawerWidth    float32    `json:"biliDrawerWidth,omitempty"` // Bilibili video side panel width; 0 for default (#349)
 	// 空降助手 (#278): off with no server until the user fills one in, and
 	// each category's policy where not its default.
 	BiliSponsor       bool              `json:"biliSponsor,omitempty"`
@@ -236,6 +237,7 @@ func (s settings) equal(other settings) bool {
 		s.ExtPlayer == other.ExtPlayer &&
 		s.ExtPlayerPath == other.ExtPlayerPath &&
 		s.ExtPlayerArgs == other.ExtPlayerArgs &&
+		normalizeExtEnhance(s.ExtEnhance) == normalizeExtEnhance(other.ExtEnhance) &&
 		s.HGStartPage == other.HGStartPage &&
 		eqBoolPtr(s.HGAutoNext, other.HGAutoNext, true) &&
 		eqBoolPtr(s.HGNextSeason, other.HGNextSeason, true) &&
@@ -517,6 +519,7 @@ func (a *app) loadSettings(file string) {
 	a.modes, a.dockOff = parseModeLayout(s.ModeOrder, s.HiddenModes), s.EdgeDockOff
 	a.dyDock = parseDyDockLayout(s.DockOrder, s.HiddenDock)
 	a.ext.id, a.ext.path, a.ext.args = s.ExtPlayer, s.ExtPlayerPath, s.ExtPlayerArgs
+	a.ext.enhance = normalizeExtEnhance(s.ExtEnhance)
 	a.mode = parseAppMode(s.Mode)
 	if !a.isModeEnabled(a.mode) {
 		a.mode = a.firstEnabledMode()
@@ -689,6 +692,7 @@ func (a *app) current() settings {
 		ExtPlayer:          a.ext.id,
 		ExtPlayerPath:      a.ext.path,
 		ExtPlayerArgs:      a.ext.args,
+		ExtEnhance:         normalizeExtEnhance(a.ext.enhance),
 		HGStartPage:        a.hgStartPage,
 		HGAutoNext:         boolFalse(a.hgAutoNextOff),
 		HGNextSeason:       boolFalse(a.hgNextSeasonOff),
@@ -2589,8 +2593,8 @@ func (a *app) settingsBody(c *ui.Context) {
 	case settingsGeneral:
 		group("外部播放器", func() {
 			a.extPlayerRow(c, row)
-			disclosure("ext-adv", "外部播放器高级选项（4K 超分 / 插帧）", "自定义启动参数与 mpv 超分 / 插帧预设", "", false, &a.settingsExtAdvOpen, func() {
-				a.extPlayerAdvRows(c, row)
+			disclosure("ext-adv", "外部播放器高级选项（4K 超分 / 插帧）", "自定义启动参数与 mpv 超分 / 画面增强 / 60·90·120 补帧", "", false, &a.settingsExtAdvOpen, func() {
+				a.extPlayerAdvRows(c, row, seg)
 			})
 		})
 
