@@ -88,6 +88,7 @@ type settings struct {
 	BiliQuality        int        `json:"biliQuality,omitempty"`     // 0 for auto, or Bilibili QN
 	BiliGridDensity    string     `json:"biliGridDensity,omitempty"` // Bilibili feed card density: "", "medium", or "compact"
 	BiliWatchLayout    string     `json:"biliWatchLayout,omitempty"` // Bilibili watch page layout: "" (classic wide) or "immersive"
+	BiliWindowMode     string     `json:"biliWindowMode,omitempty"`  // Bilibili window mode: "" (single window) or "multi" (independent video windows, #541)
 	BiliRightClick     string     `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
 	BiliRightDouble    string     `json:"biliRightDouble,omitempty"` // a right double click on it
 	BiliDrawerWidth    float32    `json:"biliDrawerWidth,omitempty"` // Bilibili video side panel width; 0 for default (#349)
@@ -248,6 +249,7 @@ func (s settings) equal(other settings) bool {
 		s.BiliQuality == other.BiliQuality &&
 		s.BiliGridDensity == other.BiliGridDensity &&
 		s.BiliWatchLayout == other.BiliWatchLayout &&
+		normalizeBiliWindowMode(s.BiliWindowMode) == normalizeBiliWindowMode(other.BiliWindowMode) &&
 		s.BiliRightClick == other.BiliRightClick &&
 		s.BiliRightDouble == other.BiliRightDouble &&
 		s.BiliDrawerWidth == other.BiliDrawerWidth &&
@@ -534,6 +536,7 @@ func (a *app) loadSettings(file string) {
 	a.biliQuality = parseBiliQuality(s.BiliQuality)
 	a.biliGridDensity = normalizeBiliGridDensity(s.BiliGridDensity)
 	a.biliWatchLayout = normalizeBiliWatchLayout(s.BiliWatchLayout)
+	a.settingsSave.biliWindowMode = normalizeBiliWindowMode(s.BiliWindowMode)
 	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
 	a.biliDrawerW = max(0, s.BiliDrawerWidth)
 	a.sponsor.on, a.sponsor.server, a.sponsor.policy = s.BiliSponsor, s.BiliSponsorServer, loadSponsorPolicy(s.BiliSponsorPolicy)
@@ -703,6 +706,7 @@ func (a *app) current() settings {
 		BiliQuality:        a.biliQuality,
 		BiliGridDensity:    normalizeBiliGridDensity(a.biliGridDensity),
 		BiliWatchLayout:    normalizeBiliWatchLayout(a.biliWatchLayout),
+		BiliWindowMode:     a.biliWindowModeValue(),
 		BiliRightClick:     string(a.biliRight[0]),
 		BiliRightDouble:    string(a.biliRight[1]),
 		BiliDrawerWidth:    a.biliDrawerW,
@@ -2355,6 +2359,12 @@ func (a *app) settingsBody(c *ui.Context) {
 
 			if a.isModeEnabled(modeBili) {
 				startPageRow("biliStartPage", "B站启动默认页", "打开哔哩哔哩时默认进入的页面", "B站启动默认页选择", biliStartPages, &a.biliStartPage)
+				row("窗口模式", "多窗口模式下，点击 B 站视频会独立弹出播放窗口，可同时观看多个视频", func() {
+					cur := onOff(a.biliMultiWindow(), "多窗口", "单窗口")
+					seg("biliWindowMode", "窗口模式选择", cur, []string{"单窗口", "多窗口"}, func(v string) {
+						a.setBiliWindowMode(onOff(v == "多窗口", biliWindowModeMulti, biliWindowModeSingle))
+					})
+				})
 				autoPip := !a.biliAutoPipOff
 				row("离开播放页自动小窗", "视频、番剧或直播播放时，返回或切换页面自动弹出小窗继续播放", func() {
 					if ui.Switch(c.Key("biliAutoPip"), &autoPip).Label(tl("B站自动小窗开关")).Changed() {

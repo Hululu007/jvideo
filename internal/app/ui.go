@@ -794,6 +794,7 @@ func (a *app) view(c *ui.Context) {
 	if (a.isShortVideo() || a.mode == modeBili || a.mode == modeHongguo) && a.pip != nil { // 小窗 follows what this window plays
 		a.pip.Invalidate()
 	}
+	a.biliInvalidateWindows()
 }
 
 // The search field's room in the top bar, between what is at its left (back
@@ -2925,6 +2926,7 @@ func (a *app) redraw() {
 	if a.pip != nil {
 		a.pip.Invalidate()
 	}
+	a.biliInvalidateWindows()
 }
 
 // The window's least size: what the dock, bars and rails need, or while a

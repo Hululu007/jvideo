@@ -3326,6 +3326,7 @@ func (a *app) post(fn func()) {
 		if a.pip != nil {
 			a.pip.Invalidate()
 		}
+		a.biliInvalidateWindows()
 	})
 }
 
@@ -4373,6 +4374,9 @@ func (a *app) syncAwake() {
 	if sp, ok := a.sidePlayback(); !on && ok && sp.vp != nil && sp.vp.Playing() { // 分屏's side plays on
 		on, display = true, true
 	}
+	if !on && a.biliAnyWindowPlaying() {
+		on, display = true, true
+	}
 	if on == (a.awake != nil) && (!on || display == a.awakeDisplay) {
 		return
 	}
@@ -4620,6 +4624,9 @@ func (a *app) windowAway() bool {
 	if a.win != nil && a.win.IsMinimized() {
 		return true
 	}
+	if a.biliAnyWindowAway() {
+		return true
+	}
 	return false
 }
 
@@ -4630,6 +4637,9 @@ func (a *app) awayPlaybackActive() bool {
 		return false
 	}
 	if sp, ok := a.sidePlayback(); ok && !sp.paused {
+		return true
+	}
+	if a.biliAnyWindowPlaybackActive() {
 		return true
 	}
 	switch {
@@ -4692,6 +4702,7 @@ func (a *app) followVideo() {
 	if sp, ok := a.sidePlayback(); ok && !sp.paused && sp.tick != nil {
 		sp.tick()
 	}
+	a.biliFollowWindows(follow)
 	switch {
 	case a.hgPlaying():
 		if hp := a.hg.player; hp != nil && !hp.paused {
