@@ -427,6 +427,7 @@ type app struct {
 	biliRight           [2]biliRightAction // a right click and a right double click on Bilibili's picture (#361)
 	biliRightGen        int                // a right click waiting to see whether a second follows
 	blurResume          func()             // plays on what leaving the app paused, as it comes back
+	blurClick           blurResumeClick    // absorbs the window-activating click after cameBack auto-resumes (#510)
 	blurPip             bool               // 小窗 opened as the app was left, closed as it comes back
 	skipLive            bool               // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
 	skipAds             bool               // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
@@ -4389,6 +4390,7 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 }
 
 func (a *app) toggle() {
+	a.blurClick.cancelArmed()
 	a.clearPendingPictureClick()
 	a.spaceTap.slot = nil
 	a.paused = !a.paused

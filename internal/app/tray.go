@@ -305,6 +305,102 @@ func (a *app) blurPipBlocked() bool {
 	return false
 }
 
+// blurResumeClickWindow is how long after cameBack auto-resumes playback that
+// the window-activating pointer click on a video surface or play/pause button
+// is absorbed instead of immediately pausing playback again (#510).
+const blurResumeClickWindow = 200 * time.Millisecond
+
+// blurResumeDoubleWindow bounds how long after an absorbed click 1 on a
+// long-video surface its paired click 2 (ev.Clicks == 2) skips videoInput's
+// undo-toggle so double-clicking an unfocused video enters full screen while
+// staying playing.
+const blurResumeDoubleWindow = time.Second
+
+// blurResumeClick tracks the single window-activating click paired with
+// cameBack's auto-resume across both OS event orderings (focus-before-press and
+// press-before-focus).
+const (
+	blurPressNone uint8 = iota
+	blurPressPending
+	blurPressAbsorbed
+)
+
+type blurResumeClick struct {
+	armedAt  time.Time // non-zero while cameBack's auto-resume can still absorb a click
+	press    uint8     // active primary press state on a video surface
+	doubleAt time.Time // when videoInput absorbed click 1 so click 2 skips its undo-toggle
+}
+
+func (b *blurResumeClick) reset() { *b = blurResumeClick{} }
+
+// cancelArmed clears an unused post-focus window (for example after a keyboard
+// toggle) without disturbing a pointer press already held before cameBack.
+func (b *blurResumeClick) cancelArmed() {
+	b.armedAt = time.Time{}
+	b.doubleAt = time.Time{}
+}
+
+func blurWithin(now, since time.Time, limit time.Duration) bool {
+	if since.IsZero() {
+		return false
+	}
+	d := now.Sub(since)
+	return d >= 0 && d <= limit
+}
+
+func (b *blurResumeClick) arm(now time.Time) {
+	b.doubleAt = time.Time{}
+	if b.press == blurPressPending {
+		b.press = blurPressAbsorbed
+		b.armedAt = time.Time{}
+		return
+	}
+	b.armedAt = now
+}
+
+func (b *blurResumeClick) onPointerDown(now time.Time, clicks int, blurPaused bool) {
+	if clicks <= 1 {
+		b.doubleAt = time.Time{}
+	}
+	b.press = blurPressNone
+	if !b.armedAt.IsZero() {
+		within := blurWithin(now, b.armedAt, blurResumeClickWindow)
+		b.armedAt = time.Time{}
+		if within && clicks <= 1 {
+			b.press = blurPressAbsorbed
+			return
+		}
+	}
+	if blurPaused && clicks <= 1 {
+		b.press = blurPressPending
+	}
+}
+
+func (b *blurResumeClick) onPointerUp(now time.Time, clicks int, canceled, trackDouble bool) bool {
+	absorbed := b.press == blurPressAbsorbed
+	b.press = blurPressNone
+	if absorbed {
+		if !canceled && trackDouble {
+			b.doubleAt = now
+		}
+		return true
+	}
+	if !canceled && trackDouble && clicks == 2 && blurWithin(now, b.doubleAt, blurResumeDoubleWindow) {
+		b.doubleAt = time.Time{}
+		return true
+	}
+	return false
+}
+
+func (b *blurResumeClick) consumeClick(now time.Time) bool {
+	if b.armedAt.IsZero() {
+		return false
+	}
+	within := blurWithin(now, b.armedAt, blurResumeClickWindow)
+	b.armedAt = time.Time{}
+	return within
+}
+
 // leftApp runs as the user goes to another app (#220): with 自动暂停 it
 // pauses what plays, with 自动小窗播放 it plays it on in 小窗, where
 // there is one (抖音、红果和 B 站；网易云音乐为纯音频模式，不弹小窗).
@@ -313,6 +409,7 @@ func (a *app) leftApp() {
 	if a.pipOn || a.inTray || a.quitting || a.screenLocked {
 		return
 	}
+	a.blurClick.reset()
 	switch a.blurAction {
 	case blurPause:
 		if a.blurResume == nil && (!a.isShortVideo() || (len(a.pages) > 0 && a.cur().plays())) {
@@ -345,6 +442,7 @@ func (a *app) cameBack() {
 		a.blurResume = nil
 		if a.playToggle() == nil {
 			resume()
+			a.blurClick.arm(a.clockNow())
 		}
 	}
 	if a.blurPip {
