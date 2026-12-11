@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -49,29 +50,73 @@ var pal, vid = darkPal, palette{
 	accent:   ui.Hex("#fe2c55"),
 }
 
+var systemUIFont = func() string {
+	switch runtime.GOOS {
+	case "darwin":
+		return "system-ui"
+	case "windows":
+		return "system-ui, Microsoft YaHei UI"
+	default:
+		return "system-ui, Noto Sans CJK SC, Noto Sans SC"
+	}
+}()
+
 var appFont = func() string {
 	if runtime.GOOS == "darwin" {
 		return "system-ui"
 	}
-	return "MiSans, HarmonyOS Sans SC, PingFang SC, Noto Sans SC, Source Han Sans SC, system-ui, Microsoft YaHei UI"
+	return "MiSans, HarmonyOS Sans SC, PingFang SC, Noto Sans SC, Source Han Sans SC, " + systemUIFont
 }()
 
 type uiFontPreset struct {
-	value  string // persisted in settings.UIFont ("" = default)
-	label  string // shown in Settings -> Appearance dropdown
-	family string // primary comma-separated family list
+	value    string   // persisted in settings.UIFont ("" = default)
+	label    string   // shown in Settings -> Appearance dropdown
+	family   string   // primary comma-separated family list
+	prefixes []string // family prefixes for variant matching on Windows single-weight packs
 }
 
 const uiFontCustomLabel = "自定义字体"
 
 var uiFontPresets = []uiFontPreset{
 	{value: "", label: "默认"},
-	{value: "HarmonyOS Sans SC", label: "HarmonyOS Sans SC", family: "HarmonyOS Sans SC"},
-	{value: "MiSans", label: "MiSans", family: "MiSans"},
-	{value: "LXGW WenKai", label: "霞鹜文楷", family: "LXGW WenKai, 霞鹜文楷, LXGW WenKai Screen"},
-	{value: "Noto Sans SC", label: "思源黑体 / Noto Sans SC", family: "Noto Sans SC, Source Han Sans SC, 思源黑体"},
-	{value: "PingFang SC", label: "苹方 / PingFang SC", family: "PingFang SC, 苹方-简, Hiragino Sans GB"},
-	{value: "Microsoft YaHei UI", label: "微软雅黑", family: "Microsoft YaHei UI, Microsoft YaHei"},
+	{value: "system-ui", label: "跟随系统", family: systemUIFont},
+	{value: "HarmonyOS Sans SC", label: "HarmonyOS Sans SC", family: "HarmonyOS Sans SC, HarmonyOS Sans", prefixes: []string{"HarmonyOS Sans SC", "HarmonyOS Sans"}},
+	{value: "MiSans", label: "MiSans", family: "MiSans, MiSans VF, MiSans Normal", prefixes: []string{"MiSans"}},
+	{value: "LXGW WenKai", label: "霞鹜文楷", family: "LXGW WenKai, 霞鹜文楷, LXGW WenKai Screen, LXGW WenKai GB, LXGW WenKai GB Screen", prefixes: []string{"LXGW WenKai"}},
+	{value: "Noto Sans SC", label: "思源黑体 / Noto Sans SC", family: "Noto Sans SC, Noto Sans CJK SC, Source Han Sans SC, Source Han Sans CN, 思源黑体", prefixes: []string{"Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "Source Han Sans CN"}},
+	{value: "PingFang SC", label: "苹方 / PingFang SC", family: "PingFang SC, PingFang, PingFangSC, 苹方-简, Hiragino Sans GB", prefixes: []string{"PingFang SC", "PingFangSC", "PingFang"}},
+	{value: "Microsoft YaHei UI", label: "微软雅黑", family: "Microsoft YaHei UI, Microsoft YaHei", prefixes: []string{"Microsoft YaHei UI", "Microsoft YaHei"}},
+}
+
+type uiFontResolution struct {
+	stack   string // comma-separated family stack passed to ui.Theme.Font
+	matched string // first installed family matched in the system font list
+	missing bool   // true when system fonts are known and chosen font matched none
+}
+
+var (
+	sysFontsMu     sync.RWMutex
+	sysFontsLoaded bool
+	sysFontsStart  sync.Once
+	sysFontsNames  []string
+)
+
+func isGenericFontFamily(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "system-ui", "sans-serif", "serif", "monospace", "ui-sans-serif", "ui-serif", "ui-monospace":
+		return true
+	default:
+		return false
+	}
+}
+
+func hasNonASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return true
+		}
+	}
+	return false
 }
 
 func isUIFontPreset(value string) bool {
@@ -106,21 +151,189 @@ func appendFontFallback(primary, fallback string) string {
 	return strings.Join(out, ", ")
 }
 
-func resolveUIFont(choice string) string {
-	choice = strings.TrimSpace(choice)
-	if choice == "" {
-		return appFont
+func uiFontVariantScore(suffix string) int {
+	s := strings.ToLower(strings.TrimSpace(suffix))
+	switch {
+	case s == "" || s == "regular" || s == "normal" || s == "vf":
+		return 0
+	case s == "sc" || s == "sc regular" || s == "sc normal" || s == "cn" || s == "cn regular":
+		return 1
+	case s == "medium" || s == "sc medium" || s == "screen" || s == "gb" || s == "gb screen":
+		return 2
+	case strings.Contains(s, "italic") || strings.Contains(s, "oblique"):
+		return 6
+	case strings.Contains(s, "thin") || strings.Contains(s, "extralight") || strings.Contains(s, "ultralight") ||
+		strings.Contains(s, "heavy") || strings.Contains(s, "black") || strings.Contains(s, "bold"):
+		return 5
+	case strings.Contains(s, "light") || strings.Contains(s, "demibold") || strings.Contains(s, "semibold"):
+		return 4
+	default:
+		return 3
 	}
-	for _, p := range uiFontPresets {
-		if p.value != "" && strings.EqualFold(p.value, choice) {
-			return appendFontFallback(p.family, appFont)
+}
+
+func matchInstalledFontVariant(prefixes, installed []string) string {
+	best := ""
+	bestScore := 999
+	for _, pref := range prefixes {
+		lp := strings.ToLower(strings.TrimSpace(pref))
+		if lp == "" {
+			continue
+		}
+		for _, fam := range installed {
+			lf := strings.ToLower(fam)
+			if !strings.HasPrefix(lf, lp) || len(lf) <= len(lp) {
+				continue
+			}
+			sep := lf[len(lp)]
+			if sep != ' ' && sep != '-' {
+				continue
+			}
+			score := uiFontVariantScore(lf[len(lp)+1:])
+			if best == "" || score < bestScore || (score == bestScore && (len(fam) < len(best) || (len(fam) == len(best) && fam < best))) {
+				best = fam
+				bestScore = score
+			}
+		}
+		if best != "" {
+			return best
 		}
 	}
-	return appendFontFallback(choice, appFont)
+	return ""
+}
+
+func resolveUIFontWithInstalled(choice string, installed []string) uiFontResolution {
+	choice = strings.TrimSpace(choice)
+	var byLower map[string]string
+	if len(installed) > 0 {
+		byLower = make(map[string]string, len(installed))
+		for _, fam := range installed {
+			name := strings.TrimSpace(fam)
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			if _, exists := byLower[key]; !exists {
+				byLower[key] = name
+			}
+		}
+	}
+	findExactBeforeGeneric := func(list string) string {
+		if len(byLower) == 0 {
+			return ""
+		}
+		for _, part := range strings.Split(list, ",") {
+			name := strings.TrimSpace(part)
+			if name == "" {
+				continue
+			}
+			if isGenericFontFamily(name) {
+				return ""
+			}
+			if matched, ok := byLower[strings.ToLower(name)]; ok {
+				return matched
+			}
+		}
+		return ""
+	}
+	if choice == "" {
+		return uiFontResolution{
+			stack:   appFont,
+			matched: findExactBeforeGeneric(appFont),
+		}
+	}
+	for _, p := range uiFontPresets {
+		if p.value == "" || !strings.EqualFold(p.value, choice) {
+			continue
+		}
+		if p.value == "system-ui" {
+			return uiFontResolution{stack: systemUIFont}
+		}
+		matched := findExactBeforeGeneric(p.family)
+		if matched == "" && len(byLower) > 0 {
+			matched = matchInstalledFontVariant(p.prefixes, installed)
+		}
+		primary := p.family
+		if matched != "" {
+			primary = matched + ", " + p.family
+		}
+		return uiFontResolution{
+			stack:   appendFontFallback(primary, systemUIFont),
+			matched: matched,
+			missing: len(byLower) > 0 && matched == "",
+		}
+	}
+	var matched string
+	hasGeneric := false
+	hasLocalized := false
+	for _, part := range strings.Split(choice, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		if isGenericFontFamily(name) {
+			hasGeneric = true
+			continue
+		}
+		if hasNonASCII(name) {
+			hasLocalized = true
+		}
+		if matched == "" && len(byLower) > 0 {
+			if m, ok := byLower[strings.ToLower(name)]; ok {
+				matched = m
+			}
+		}
+	}
+	return uiFontResolution{
+		stack:   appendFontFallback(choice, systemUIFont),
+		matched: matched,
+		missing: len(byLower) > 0 && matched == "" && !hasGeneric && !hasLocalized,
+	}
+}
+
+func resolveUIFont(choice string) string {
+	return resolveUIFontWithInstalled(choice, nil).stack
+}
+
+func (a *app) installedUIFonts() []string {
+	if a.uiFontListFn != nil {
+		return a.uiFontListFn()
+	}
+	if a.win == nil {
+		return nil
+	}
+	sysFontsMu.RLock()
+	if sysFontsLoaded {
+		out := sysFontsNames
+		sysFontsMu.RUnlock()
+		return out
+	}
+	sysFontsMu.RUnlock()
+	sysFontsStart.Do(func() {
+		go func() {
+			fams := ui.FontFamilies()
+			names := make([]string, 0, len(fams))
+			for _, f := range fams {
+				if name := strings.TrimSpace(f.Name); name != "" {
+					names = append(names, name)
+				}
+			}
+			sysFontsMu.Lock()
+			sysFontsNames = names
+			sysFontsLoaded = true
+			sysFontsMu.Unlock()
+			a.post(func() { a.redraw() })
+		}()
+	})
+	return nil
+}
+
+func (a *app) resolveCurrentUIFont() uiFontResolution {
+	return resolveUIFontWithInstalled(a.uiFont, a.installedUIFonts())
 }
 
 func (a *app) effectiveUIFont() string {
-	return resolveUIFont(a.uiFont)
+	return a.resolveCurrentUIFont().stack
 }
 
 func (a *app) setUIFont(raw string) {
@@ -160,6 +373,10 @@ func (a *app) applyCustomUIFont(raw string) {
 		return
 	}
 	a.setUIFont(v)
+	if res := a.resolveCurrentUIFont(); res.missing {
+		a.toast = fmt.Sprintf("系统未找到字体「%s」，已回退到系统默认字体", a.uiFont)
+		return
+	}
 	a.toast = "界面字体已切换：" + a.uiFont
 }
 
