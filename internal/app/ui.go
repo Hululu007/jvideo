@@ -556,6 +556,16 @@ func (a *app) view(c *ui.Context) {
 			}
 		})
 	}
+	// F5 on a Hongguo episode reloads it, as switching away and back does.
+	if a.mode == modeHongguo && !modalOpen && !textFocused && a.hg != nil && a.hg.player != nil {
+		if top := a.hg.top(); top != nil && top.kind == hgPagePlayer {
+			c.OnShortcut(0, ui.KeyF5, func() {
+				if !c.ShortcutRepeated() {
+					a.hgRetryPlayback()
+				}
+			})
+		}
+	}
 	// A mouse's back button goes back, after the player's keys: bound to an
 	// action there (#331), the first shortcut registered takes it.
 	c.OnShortcut(0, ui.KeyBack, a.escape)

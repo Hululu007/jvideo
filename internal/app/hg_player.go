@@ -36,6 +36,12 @@ const (
 	// before the stall fallback ends the episode (#398).
 	hgEndStallTimeout     = 1500 * time.Millisecond
 	hgLoadingOverlayDelay = 450 * time.Millisecond
+	// hgSwitchStallAfter is how long an episode switch may go without the new
+	// episode's picture before the player stops holding the last frame of the
+	// one before, shows this episode's cover with 重试, and keeps the controls
+	// up: a switch stuck there otherwise looks like a frozen video with a grey,
+	// empty progress bar whose 下一集 seems to do nothing.
+	hgSwitchStallAfter = 6 * time.Second
 )
 
 // hgClockPlayer is an optional interface implemented by test doubles for
@@ -127,16 +133,23 @@ type hgPlayer struct {
 	pl             players
 	holdPl         players // outgoing episode kept paused during same-series seamless switch until next opens
 	seamlessSwitch bool    // suppress cover flash during same-series episode cut-over (#502)
-	hadEpisode     bool
-	loading        bool
-	loadingDelay   bool
-	loadingSince   time.Time
-	cancel         context.CancelFunc
-	loadGen        int
-	errInfo        hg.ErrorInfo
-	autoRetried    bool
-	nextRendition  int  // zero after the last encode; mirrors share an encode
-	readerRetry    *int // candidate to reopen if Media Engine reports a codec error
+	// switching is set when an episode starts opening and cleared once its
+	// picture shows or it fails; switchSince is the frame time it was first
+	// drawn waiting, and switchStalled whether it has waited past
+	// hgSwitchStallAfter.
+	switching     bool
+	switchSince   time.Time
+	switchStalled bool
+	hadEpisode    bool
+	loading       bool
+	loadingDelay  bool
+	loadingSince  time.Time
+	cancel        context.CancelFunc
+	loadGen       int
+	errInfo       hg.ErrorInfo
+	autoRetried   bool
+	nextRendition int  // zero after the last encode; mirrors share an encode
+	readerRetry   *int // candidate to reopen if Media Engine reports a codec error
 
 	paused          bool
 	resumePaused    bool
@@ -255,6 +268,45 @@ func (hp *hgPlayer) releasePlayer() {
 	hp.seamlessSwitch = false
 	hp.seeking = false
 	hp.endStallSince = time.Time{}
+	hp.endSwitch()
+}
+
+// beginSwitch marks an episode as opening, for the stall check in hgStage.
+func (hp *hgPlayer) beginSwitch() {
+	hp.switching, hp.switchSince, hp.switchStalled = true, time.Time{}, false
+}
+
+// endSwitch clears the stall check: the episode shows, failed, or is gone.
+func (hp *hgPlayer) endSwitch() {
+	hp.switching, hp.switchSince, hp.switchStalled = false, time.Time{}, false
+}
+
+// checkSwitchStall runs each frame of the stage at now. While an episode
+// opens without a picture it returns how long until it counts as stalled (0
+// once it does, or when nothing is opening). Once stalled it drops the held
+// last frame of the episode before, so the screen shows the episode the
+// controls and 选集 name, with 重试 over it.
+func (hp *hgPlayer) checkSwitchStall(now time.Time) time.Duration {
+	if hp == nil || !hp.switching {
+		return 0
+	}
+	if videoPictureReady(hp.pl.vp) || hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone {
+		hp.endSwitch()
+		return 0
+	}
+	if hp.switchSince.IsZero() {
+		hp.switchSince = now
+	}
+	if wait := hgSwitchStallAfter - now.Sub(hp.switchSince); wait > 0 {
+		return wait
+	}
+	if !hp.switchStalled {
+		hp.switchStalled = true
+		hp.seamlessSwitch = false
+		hp.releaseHold()
+		log.Printf("hongguo: episode %d of %s shows no picture after %v; offering 重试", hp.epIdx+1, hp.series.ID, hgSwitchStallAfter)
+	}
+	return 0
 }
 
 func (hp *hgPlayer) closePrefetch() {
@@ -854,6 +906,12 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 // and resolves + starts playback of episodes[idx] (reusing a fresh 75% prefetch
 // cache entry when available).
 func (a *app) hgPlayEpisode(idx int) {
+	a.hgOpenEpisode(idx, -1)
+}
+
+// hgOpenEpisode is hgPlayEpisode starting at at, or where the episode was
+// left when at is negative.
+func (a *app) hgOpenEpisode(idx int, at time.Duration) {
 	h := a.hg
 	if h == nil || h.player == nil {
 		return
@@ -900,7 +958,10 @@ func (a *app) hgPlayEpisode(idx int) {
 	}
 
 	ep := hp.episodes[idx]
-	resume := h.savedPosition(hp.series.ID, ep)
+	resume := at
+	if resume < 0 {
+		resume = h.savedPosition(hp.series.ID, ep)
+	}
 
 	hp.pb = hg.Playback{}
 	hp.errInfo = hg.ErrorInfo{}
@@ -954,19 +1015,24 @@ func (a *app) hgRetryPlayback() {
 		a.hgFetchPlayerEpisodes(hp)
 		return
 	}
-	ep, ok := hp.currentEpisode()
-	if !ok {
+	if _, ok := hp.currentEpisode(); !ok {
 		return
 	}
 	pos := hp.resume
 	if hp.pl.vp != nil {
 		pos = hp.currentPos()
 	}
+	// Reopen the episode the way switching away and back does, which testers
+	// found brings back an episode stuck with a grey progress bar when a bare
+	// reload of its stream did not: the next episode's prefetch closes, the
+	// episode's state starts afresh and its address resolves anew. It picks
+	// up where it was.
 	hp.releasePlayer()
 	hp.errInfo = hg.ErrorInfo{}
 	hp.autoRetried = false
 	hp.finished = false
-	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", pos, hgPlaybackStart{})
+	a.slide = nil
+	a.hgOpenEpisode(hp.epIdx, max(0, pos))
 }
 
 func (a *app) setHGDefaultQuality(q string) {
@@ -1182,6 +1248,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	hp.loadingSince = time.Time{}
 	hp.loadGen++
 	hp.errInfo = hg.ErrorInfo{}
+	hp.beginSwitch()
 
 	gen := hp.loadGen
 	pauseOnOpen := a.pauseOnOpen()
@@ -1521,6 +1588,9 @@ func (a *app) hgTogglePlay() {
 	}
 	hp := a.hg.player
 	if hp.pl.vp == nil {
+		if hp.switchStalled { // a click on a stuck switch tries the episode again
+			a.hgRetryPlayback()
+		}
 		return
 	}
 	if hp.finished {
@@ -2079,10 +2149,15 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 
 		bounds := box.Bounds()
 		now := c.Now()
+		if !a.pipOn { // 小窗 shows the picture elsewhere
+			if wait := hp.checkSwitchStall(now); wait > 0 {
+				c.After(wait)
+			}
+		}
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && py >= bounds.H-72
 		overOverlay := over && !a.clear && hp.hud.overlayHovered
-		pinned := hp.paused || hp.dragging ||
+		pinned := hp.paused || hp.dragging || hp.switchStalled ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
 			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay
@@ -2301,6 +2376,24 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer) {
 		return
 	}
 
+	if hp.switchStalled {
+		epNum := hp.episodeNumber(hp.epIdx)
+		ui.Column(c.Key("hg-switch-stall")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(24).Children(func() {
+			ui.Column(c).MaxWidth(420).Padding(18, 22).Gap(12).Radius(14).AlignItems(ui.Center).
+				Background(ui.RGBA(20, 22, 30, 0.9)).Border(1, ui.RGBA(255, 255, 255, 0.16)).Children(func() {
+				if epNum > 0 {
+					ui.Text(c, tl(fmt.Sprintf("第 %d 集加载较慢，画面还没出来", epNum))).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center)
+				} else {
+					ui.Text(c, tl("本集加载较慢，画面还没出来")).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center)
+				}
+				ui.Text(c, tl("可以重试，或从右侧选集换一集")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.72)).TextAlign(ui.Center)
+				if ui.Button(c.Key("hg-switch-retry"), tl("重试")).Clicked() {
+					a.hgRetryPlayback()
+				}
+			})
+		})
+		return
+	}
 	if hp.seekWait.spinning(c, hp.pl.vp != nil && !hp.paused && !hp.finished, hp.currentPos()) {
 		seekSpinner(c, "hg-seek-wait")
 	}
