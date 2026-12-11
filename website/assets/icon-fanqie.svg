@@ -1,0 +1,64 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <clipPath id="sqClip">
+      <rect x="0" y="0" width="1024" height="1024" rx="236" />
+    </clipPath>
+    <linearGradient id="bgGrad" x1="0.16" y1="0" x2="0.84" y2="1">
+      <stop offset="0%" stop-color="#FDFBF7" />
+      <stop offset="52%" stop-color="#F4F0E8" />
+      <stop offset="100%" stop-color="#E6DFD2" />
+    </linearGradient>
+    <radialGradient id="topGlow" cx="0.5" cy="0.14" r="0.62">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="bodyGrad" x1="0.2" y1="0.06" x2="0.82" y2="0.96">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#F7F4EE" />
+    </linearGradient>
+    <linearGradient id="bookGrad" x1="0.18" y1="0.06" x2="0.82" y2="0.96">
+      <stop offset="0%" stop-color="#FF7842" />
+      <stop offset="50%" stop-color="#F44E26" />
+      <stop offset="100%" stop-color="#D93218" />
+    </linearGradient>
+    <linearGradient id="leafLeft" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#3E4B45" />
+      <stop offset="100%" stop-color="#1E2421" />
+    </linearGradient>
+    <linearGradient id="leafRight" x1="0" y1="1" x2="1" y2="0">
+      <stop offset="0%" stop-color="#1B211E" />
+      <stop offset="100%" stop-color="#394840" />
+    </linearGradient>
+    <linearGradient id="rimStroke" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="100%" stop-color="#211D19" stop-opacity="0.18" />
+    </linearGradient>
+    <filter id="bodyDrop" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="20" stdDeviation="24" flood-color="#211D19" flood-opacity="0.14" />
+    </filter>
+    <filter id="bookDrop" x="-20%" y="-20%" width="140%" height="145%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#D93218" flood-opacity="0.28" />
+    </filter>
+  </defs>
+  <g clip-path="url(#sqClip)">
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#bgGrad)" />
+    <rect x="0" y="0" width="1024" height="1024" fill="url(#topGlow)" />
+
+    <!-- 舒展黛墨双叶 -->
+    <path d="M 500 326 C 428 290, 368 232, 344 176 C 414 182, 476 232, 504 316 Z" fill="url(#leafLeft)" />
+    <path d="M 510 326 C 546 218, 624 164, 706 156 C 686 244, 616 306, 514 330 Z" fill="url(#leafRight)" />
+
+    <!-- 瓷白番茄圆廓 -->
+    <g filter="url(#bodyDrop)">
+      <path d="M 512 318 C 674 318, 800 432, 800 588 C 800 748, 674 870, 512 870 C 350 870, 224 748, 224 588 C 224 432, 350 318, 512 318 Z" fill="url(#bodyGrad)" />
+    </g>
+
+    <!-- 橘红展开书页 -->
+    <g filter="url(#bookDrop)">
+      <path d="M 326 482 C 384 458, 444 464, 492 494 L 492 710 C 444 684, 384 682, 326 704 Z" fill="url(#bookGrad)" />
+      <path d="M 698 482 C 640 458, 580 464, 532 494 L 532 710 C 580 684, 640 682, 698 704 Z" fill="url(#bookGrad)" />
+    </g>
+
+    <rect x="6" y="6" width="1012" height="1012" rx="230" fill="none" stroke="url(#rimStroke)" stroke-width="12" />
+  </g>
+</svg>

@@ -2,15 +2,15 @@
   <a href="https://jvideo.imfourj.cn/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="docs/banner-dark.webp">
-      <img src="docs/banner.webp" width="100%" alt="Jvideo：四个平台，一个窗口">
+      <img src="docs/banner.webp" width="100%" alt="Jvideo：五个平台，一个窗口">
     </picture>
   </a>
 </p>
 
 <p align="center">
   <a href="https://jvideo.imfourj.cn/"><b>官网</b></a> ·
-  <a href="https://download.imfourj.cn/jvideo/releases/v0.5.0/jvideo-setup-0.5.0-amd64.exe"><b>下载 Windows 版</b></a> ·
-  <a href="https://download.imfourj.cn/jvideo/releases/v0.5.0/jvideo-0.5.0-arm64.dmg"><b>下载 macOS 版</b></a> ·
+  <a href="https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-setup-0.6.0-amd64.exe"><b>下载 Windows 版</b></a> ·
+  <a href="https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-0.6.0-arm64.dmg"><b>下载 macOS 版</b></a> ·
   <a href="CHANGELOG.md">更新说明</a> ·
   <a href="https://github.com/deepfry666/jvideo/issues">反馈问题</a>
 </p>
@@ -61,17 +61,17 @@
 
 | 平台 | 国内直连镜像（不用代理） | GitHub Release |
 | --- | --- | --- |
-| **Windows (x64 安装包)** | [jvideo-setup-0.5.0-amd64.exe](https://download.imfourj.cn/jvideo/releases/v0.5.0/jvideo-setup-0.5.0-amd64.exe) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.5.0/jvideo-setup-0.5.0-amd64.exe) |
-| **macOS (Apple Silicon / M 系列)** | [jvideo-0.5.0-arm64.dmg](https://download.imfourj.cn/jvideo/releases/v0.5.0/jvideo-0.5.0-arm64.dmg) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.5.0/jvideo-0.5.0-arm64.dmg) |
-| **macOS (Intel)** | [jvideo-0.5.0-amd64.dmg](https://download.imfourj.cn/jvideo/releases/v0.5.0/jvideo-0.5.0-amd64.dmg) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.5.0/jvideo-0.5.0-amd64.dmg) |
-| **校验文件 / 版本清单** | [SHA256SUMS.txt](https://download.imfourj.cn/jvideo/releases/v0.5.0/SHA256SUMS.txt) · [latest.json](https://download.imfourj.cn/jvideo/latest.json) | [全部版本](https://github.com/deepfry666/jvideo/releases/latest) |
+| **Windows (x64 安装包)** | [jvideo-setup-0.6.0-amd64.exe](https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-setup-0.6.0-amd64.exe) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.6.0/jvideo-setup-0.6.0-amd64.exe) |
+| **macOS (Apple Silicon / M 系列)** | [jvideo-0.6.0-arm64.dmg](https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-0.6.0-arm64.dmg) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.6.0/jvideo-0.6.0-arm64.dmg) |
+| **macOS (Intel)** | [jvideo-0.6.0-amd64.dmg](https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-0.6.0-amd64.dmg) | [GitHub 下载](https://github.com/deepfry666/jvideo/releases/download/v0.6.0/jvideo-0.6.0-amd64.dmg) |
+| **校验文件 / 版本清单** | [SHA256SUMS.txt](https://download.imfourj.cn/jvideo/releases/v0.6.0/SHA256SUMS.txt) · [latest.json](https://download.imfourj.cn/jvideo/latest.json) | [全部版本](https://github.com/deepfry666/jvideo/releases/latest) |
 
 - **macOS 系统要求与首次打开**：需要 macOS 13 Ventura 及以上（macOS 12 Monterey 及更早版本暂不支持）。安装包目前为 ad-hoc 签名，打开 DMG 拖入「应用程序」后，如遇系统提示「无法验证开发者」或「已损坏」，可在终端执行 `xattr -dr com.apple.quarantine /Applications/Jvideo.app` 或在「系统设置 → 隐私与安全性」中点击「仍要打开」。
 - **Windows SmartScreen 提示**：安装包暂无商业代码签名，若提示「Windows 已保护你的电脑」，点击「更多信息 → 仍要运行」即可。
 - **从 0.2.0 升级**：退出 Jvideo 后运行新版安装器，保留原安装目录即可覆盖安装。从 0.2.1 起可在「设置 → 更新」检查后续版本。
 - **SHA-256 校验**：
-  - macOS：`shasum -a 256 jvideo-0.5.0-arm64.dmg`
-  - Windows PowerShell：`Get-FileHash .\jvideo-setup-0.5.0-amd64.exe -Algorithm SHA256`
+  - macOS：`shasum -a 256 jvideo-0.6.0-arm64.dmg`
+  - Windows PowerShell：`Get-FileHash .\jvideo-setup-0.6.0-amd64.exe -Algorithm SHA256`
 
 ## 内置模式
 
@@ -92,7 +92,8 @@
 - **原生界面与系统硬解**：使用 Go + MyGo 原生绘制，Windows 调用 Media Foundation、macOS 调用 AVFoundation 硬件解码，无需 Electron 或 FFmpeg。
 - **独立配置与启动记忆**：自动记住上次退出/切换时的模式（首次启动默认进入抖音），配置文件与缓存位于 `%APPDATA%\Jvideo`（Windows）或 `~/Library/Application Support/Jvideo`（macOS）。
 - **全局老板键与托盘驻留**：可在「设置 → 播放 / 快捷键」中按需自定义全局老板键，按下立即暂停播放并隐藏到系统托盘，再按恢复窗口；支持自定义关窗行为。
-- **应用内更新**：在「设置 → 更新」检查新版本与历史更新说明，Windows 校验安装包后可在应用内直接升级，macOS 一键直达发布页下载。
+- **同窗分屏与多语言/字体定制**：支持同窗左右/上下分屏同时刷不同平台，内置中/英文界面切换与界面字体自定义。
+- **应用内更新**：在「设置 → 更新」检查新版本与历史更新说明，Windows 校验 Ed25519 签名后可在应用内直接升级（支持随时取消下载），macOS 优先直连国内镜像对应架构 DMG。
 
 ## 常见问题
 

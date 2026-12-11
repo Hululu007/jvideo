@@ -91,8 +91,8 @@ const themes = $(".themes"), day = $(".day");
 const pipe = $(".pipe");
 const floats = $$("[data-speed]");
 const final = $(".final");
-// 四个图标的起点（屏宽、屏高比例）、转角、远近
-const spots = [[-.33, -.25, -14, 1.1], [.34, -.28, 10, .86], [-.35, .27, 9, .92], [.33, .26, -11, 1.16]];
+// 五个图标的起点（屏宽、屏高比例）、转角、远近
+const spots = [[-.34, -.26, -14, 1.08], [.34, -.26, 10, .88], [-.35, .26, 9, .94], [.34, .26, -11, 1.12], [0, -.36, 6, .96]];
 const menu = $(".menu"), toggle = $(".toggle"), totop = $(".totop");
 let box = {}, w = 0, h = 0, narrow = false;
 
@@ -128,18 +128,20 @@ function play() {
 }
 function mergeScene(p, enter) {
   const join = inOut(span(p, .14, .62)), born = ease(span(p, .52, .72)), said = ease(span(p, .6, .78));
+  const step = flies.length > 1 ? .6 / (flies.length - 1) : .2;
   flies.forEach((el, i) => {
-    const [sx, sy, turn, depth] = spots[i];
-    const come = ease(span(enter, i * .2, .4 + i * .2));
+    const [sx, sy, turn, depth] = spots[i % spots.length];
+    const come = ease(span(enter, i * step, .4 + i * step));
     const x = sx * w * (narrow ? .9 : 1) * (1 - join);
     const ty = (sy * h + (1 - come) * h * .3 * depth) * (1 - join) - h * .06 * join;
     const s = depth * (.8 + come * .2) * (1 - join * .3);
-    el.style.transform = `translate3d(${x.toFixed(1)}px, ${ty.toFixed(1)}px, 0) rotate(${(turn * (1 - join) + (i - 1.5) * 8 * join * (1 - join)).toFixed(1)}deg) scale(${s.toFixed(3)})`;
+    const mid = (flies.length - 1) / 2;
+    el.style.transform = `translate3d(${x.toFixed(1)}px, ${ty.toFixed(1)}px, 0) rotate(${(turn * (1 - join) + (i - mid) * 8 * join * (1 - join)).toFixed(1)}deg) scale(${s.toFixed(3)})`;
     el.style.opacity = come * (1 - span(p, .56, .64));
   });
   lines.forEach((el, i) => {
-    const last = i === 4;
-    const a = last ? said : ease(span(enter, i * .2, .4 + i * .2)), b = last ? 0 : span(p, .1 + i * .03, .26 + i * .03);
+    const last = el.classList.contains("last");
+    const a = last ? said : ease(span(enter, i * step, .4 + i * step)), b = last ? 0 : span(p, .1 + i * .03, .26 + i * .03);
     el.style.opacity = a * (1 - b);
     el.style.transform = `translate3d(0, ${((1 - a) * 40 - b * 40).toFixed(1)}px, 0)`;
   });
