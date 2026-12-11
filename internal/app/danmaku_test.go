@@ -807,3 +807,279 @@ func TestDanmakuBackwardMicroDeltaDoesNotResurrectPinned(t *testing.T) {
 		t.Fatalf("at 5.7s (-0.8s micro-delta): resurrected expired pinned bullet %+v", at57)
 	}
 }
+
+func makeHighDensityDanmaku(n int, step time.Duration) []dy.Danmaku {
+	out := make([]dy.Danmaku, n)
+	for i := range n {
+		out[i] = dy.Danmaku{
+			At:   time.Duration(i) * step,
+			Text: fmt.Sprintf("高能#%03d", i),
+		}
+	}
+	return out
+}
+
+// #495: fullscreen high-density playback (140+ simultaneous unique flying
+// bullets) must not evict active sprites mid-frame or re-bake canvases across
+// consecutive frames.
+func TestDanmakuHighDensityFullscreenNoRedundantBakes(t *testing.T) {
+	t.Parallel()
+	const (
+		bulletCount = 160
+		step        = 25 * time.Millisecond
+		refresh     = time.Second / 60
+	)
+	list := makeHighDensityDanmaku(bulletCount, step)
+	a := &app{dmMergeOff: true}
+	a.setDanmakuStyle(danmakuStyle{Speed: 1, Size: 18, Weight: 700, Stroke: dmStrokeThick, Opacity: 1, Area: 1})
+	var f dmField
+	at := 5 * time.Second
+	var lastFlying []dmFlying
+	start := time.Unix(1700000000, 0)
+	a.now = func() time.Time { return start }
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
+			a.danmakuLayer(c, "dm-hd", true, func(w, h float32, _ time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+				flying, next := flyDanmakuArea(a, &f, list, sameDanmaku, at, w, h, pt)
+				lastFlying = flying
+				return flying, next
+			})
+		})
+	}, 2560, 1440, ui.TesterOptions{Now: start})
+	a.now = tt.Now
+
+	if len(lastFlying) < 140 {
+		t.Fatalf("frame 1 flying=%d, want >= 140 simultaneous unique bullets", len(lastFlying))
+	}
+	// Snapshot frame-1 shapes, canvases, and bake count for every flying bullet.
+	frame1Shapes := make(map[string]*dmShaped, len(lastFlying))
+	frame1Canvases := make(map[string]*ui.Canvas, len(lastFlying))
+	for _, fl := range lastFlying {
+		sh := a.danmakuText(fl.d.Text)
+		sp := a.dmSprites.m[danmakuSpriteCacheKey(sh, fl.bullet.Color)]
+		if sp == nil || sp.cv == nil {
+			t.Fatalf("frame 1 missing cached sprite for %q (cache len=%d)", fl.d.Text, len(a.dmSprites.m))
+		}
+		frame1Shapes[fl.d.Text] = sh
+		frame1Canvases[fl.d.Text] = sp.cv
+	}
+	bakesAfterFrame1 := a.dmSprites.bakes
+
+	const followFrames = 10
+	for i := 1; i <= followFrames; i++ {
+		at += refresh
+		tt.Advance(refresh)
+		if len(lastFlying) < 140 {
+			t.Fatalf("frame %d flying=%d, want >= 140", i+1, len(lastFlying))
+		}
+		for _, fl := range lastFlying {
+			sh := a.danmakuText(fl.d.Text)
+			if prev := frame1Shapes[fl.d.Text]; prev != nil && sh != prev {
+				t.Fatalf("frame %d reshaped active bullet %q", i+1, fl.d.Text)
+			}
+			sp := a.dmSprites.m[danmakuSpriteCacheKey(sh, fl.bullet.Color)]
+			if sp == nil || sp.cv == nil {
+				t.Fatalf("frame %d evicted active sprite for %q", i+1, fl.d.Text)
+			}
+			if prev := frame1Canvases[fl.d.Text]; prev != nil && sp.cv != prev {
+				t.Fatalf("frame %d re-baked active sprite canvas for %q", i+1, fl.d.Text)
+			}
+		}
+	}
+	if extra := a.dmSprites.bakes - bakesAfterFrame1; extra != 0 {
+		t.Fatalf("observed %d redundant NewCanvas bakes across %d consecutive frames (%d simultaneous bullets)", extra, followFrames, len(lastFlying))
+	}
+}
+
+// #495: even when simultaneous unique bullets briefly exceed dmMaxSprites,
+// active-frame sprites are never evicted mid-frame and the cache trims back
+// once the flying count drops.
+func TestDanmakuSpriteCacheWorkingSetAboveCapAndTrim(t *testing.T) {
+	t.Parallel()
+	const (
+		burstCount = dmMaxSprites + 44
+		keepCount  = 10
+		refresh    = time.Second / 60
+	)
+	a := &app{dmMergeOff: true}
+	burst := make([]dmFlying, burstCount)
+	for i := range burstCount {
+		text := fmt.Sprintf("全屏弹幕#%03d", i)
+		burst[i] = dmFlying{
+			d:      dy.Danmaku{At: time.Second, Text: text},
+			bullet: dmBullet{At: time.Second, Text: text, Seq: uint64(i + 1)},
+			x:      float32(10 + (i%12)*100),
+			y:      float32(dmTop + (i%20)*30),
+			n:      1,
+		}
+	}
+	active := burst
+	start := time.Unix(1700000000, 0)
+	a.now = func() time.Time { return start }
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
+			a.danmakuLayer(c, "dm-burst", true, func(w, h float32, _ time.Duration, _ dmPointer) ([]dmFlying, time.Duration) {
+				return active, -1
+			})
+		})
+	}, 1280, 720, ui.TesterOptions{Now: start})
+	a.now = tt.Now
+
+	if len(a.dmSprites.m) < burstCount {
+		t.Fatalf("frame 1 retained %d sprites, want >= %d to hold active burst", len(a.dmSprites.m), burstCount)
+	}
+	frame1Canvases := make(map[string]*ui.Canvas, burstCount)
+	for _, fl := range burst {
+		sh := a.danmakuText(fl.d.Text)
+		sp := a.dmSprites.m[danmakuSpriteCacheKey(sh, fl.bullet.Color)]
+		if sp == nil || sp.cv == nil {
+			t.Fatalf("frame 1 evicted active burst bullet %q", fl.d.Text)
+		}
+		frame1Canvases[fl.d.Text] = sp.cv
+	}
+	bakesAfterFrame1 := a.dmSprites.bakes
+
+	for frame := 2; frame <= 4; frame++ {
+		tt.Advance(refresh)
+		if extra := a.dmSprites.bakes - bakesAfterFrame1; extra != 0 {
+			t.Fatalf("frame %d triggered %d redundant bakes during %d-bullet burst", frame, extra, burstCount)
+		}
+	}
+
+	// Drop flying count to keepCount: the completed low-density frame lets the
+	// next frame trim evicted off-screen sprites back down to dmMaxSprites
+	// without disturbing the still-flying bullets.
+	active = burst[:keepCount]
+	tt.Advance(refresh) // paints only the 10 active bullets
+	tt.Advance(refresh) // trims sprites unused in the previous completed frame
+	if len(a.dmSprites.m) > dmMaxSprites {
+		t.Fatalf("cache did not trim after burst subsided: len=%d, want <= %d", len(a.dmSprites.m), dmMaxSprites)
+	}
+	if extra := a.dmSprites.bakes - bakesAfterFrame1; extra != 0 {
+		t.Fatalf("trimming after burst caused %d redundant bakes for remaining bullets", extra)
+	}
+	for _, fl := range active {
+		sh := a.danmakuText(fl.d.Text)
+		sp := a.dmSprites.m[danmakuSpriteCacheKey(sh, fl.bullet.Color)]
+		if sp == nil || sp.cv != frame1Canvases[fl.d.Text] {
+			t.Fatalf("remaining active bullet %q lost its cached canvas during trim", fl.d.Text)
+		}
+	}
+}
+
+// #495: LRU eviction in danmakuShapeCache keeps active on-screen bullets from
+// losing their *dmShaped identity (and GPU sprite cache entry) when high-volume
+// background texts overflow the cache capacity.
+func TestDanmakuShapeCacheLRUProtectsActiveBullets(t *testing.T) {
+	t.Parallel()
+	const (
+		activeCount  = 40
+		churnPerStep = 300
+		steps        = 5 // 1500 churned texts > dmShapeCacheCap (1024)
+		refresh      = time.Second / 60
+	)
+	a := &app{dmMergeOff: true}
+	active := make([]dmFlying, activeCount)
+	for i := range activeCount {
+		text := fmt.Sprintf("常驻弹幕#%02d", i)
+		active[i] = dmFlying{
+			d:      dy.Danmaku{At: time.Second, Text: text},
+			bullet: dmBullet{At: time.Second, Text: text, Seq: uint64(i + 1)},
+			x:      float32(20 + (i%4)*180),
+			y:      float32(dmTop + (i/4)*30),
+			n:      1,
+		}
+	}
+	start := time.Unix(1700000000, 0)
+	a.now = func() time.Time { return start }
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
+			a.danmakuLayer(c, "dm-lru", true, func(w, h float32, _ time.Duration, _ dmPointer) ([]dmFlying, time.Duration) {
+				return active, -1
+			})
+		})
+	}, 960, 400, ui.TesterOptions{Now: start})
+	a.now = tt.Now
+
+	frame1Shapes := make([]*dmShaped, activeCount)
+	frame1Canvases := make([]*ui.Canvas, activeCount)
+	for i, fl := range active {
+		sh := a.danmakuText(fl.d.Text)
+		sp := a.dmSprites.m[danmakuSpriteCacheKey(sh, fl.bullet.Color)]
+		if sp == nil || sp.cv == nil {
+			t.Fatalf("frame 1 missing sprite for %q", fl.d.Text)
+		}
+		frame1Shapes[i] = sh
+		frame1Canvases[i] = sp.cv
+	}
+	bakesAfterFrame1 := a.dmSprites.bakes
+
+	churnSeq := 0
+	for step := range steps {
+		for range churnPerStep {
+			a.danmakuText(fmt.Sprintf("背景刷屏弹幕-%d", churnSeq))
+			churnSeq++
+		}
+		tt.Advance(refresh)
+		if len(a.dmShapes.items) > dmShapeCacheCap {
+			t.Fatalf("step %d: shape cache grew to %d, want <= %d", step, len(a.dmShapes.items), dmShapeCacheCap)
+		}
+	}
+	if extra := a.dmSprites.bakes - bakesAfterFrame1; extra != 0 {
+		t.Fatalf("LRU shape churn caused %d redundant sprite bakes for active bullets", extra)
+	}
+	for i, fl := range active {
+		sh := a.danmakuText(fl.d.Text)
+		if sh != frame1Shapes[i] {
+			t.Fatalf("active bullet %q was evicted from danmakuShapeCache after %d churned texts", fl.d.Text, churnSeq)
+		}
+		sp := a.dmSprites.m[danmakuSpriteCacheKey(sh, fl.bullet.Color)]
+		if sp == nil || sp.cv != frame1Canvases[i] {
+			t.Fatalf("active bullet %q lost its cached GPU canvas after shape churn", fl.d.Text)
+		}
+	}
+}
+
+func BenchmarkDanmakuFullscreenHighDensity(b *testing.B) {
+	const (
+		bulletCount = 160
+		step        = 25 * time.Millisecond
+		refresh     = time.Second / 60
+	)
+	list := makeHighDensityDanmaku(bulletCount, step)
+	a := &app{dmMergeOff: true}
+	a.setDanmakuStyle(danmakuStyle{Speed: 1, Size: 18, Weight: 700, Stroke: dmStrokeThick, Opacity: 1, Area: 1})
+	var f dmField
+	at := 5 * time.Second
+	var lastFlying []dmFlying
+	start := time.Unix(1700000000, 0)
+	a.now = func() time.Time { return start }
+	tt := ui.NewTesterWith(func(c *ui.Context) {
+		ui.Box(c).Fill().Background(ui.RGB(0, 0, 0)).Children(func() {
+			a.danmakuLayer(c, "dm-hd-bench", true, func(w, h float32, _ time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+				flying, next := flyDanmakuArea(a, &f, list, sameDanmaku, at, w, h, pt)
+				lastFlying = flying
+				return flying, next
+			})
+		})
+	}, 1920, 800, ui.TesterOptions{Now: start})
+	a.now = tt.Now
+	if len(lastFlying) < 140 {
+		b.Fatalf("expected >= 140 simultaneous bullets, got %d", len(lastFlying))
+	}
+
+	bakesBefore := a.dmSprites.bakes
+	b.ResetTimer()
+	b.ReportAllocs()
+	for i := range b.N {
+		at = 5*time.Second + time.Duration(i%30)*refresh
+		tt.Advance(refresh)
+	}
+	b.StopTimer()
+	extraBakes := a.dmSprites.bakes - bakesBefore
+	b.ReportMetric(float64(len(lastFlying)), "flying/op")
+	b.ReportMetric(float64(extraBakes)/float64(b.N), "bakes/op")
+	if extraBakes != 0 {
+		b.Fatalf("steady-state benchmark performed %d redundant sprite bakes over %d frames", extraBakes, b.N)
+	}
+}

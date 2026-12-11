@@ -1128,12 +1128,13 @@ func (f *dmField) fliesClear(a *app, out []dmFlying, i int, h *dmHeld, at time.D
 }
 
 const (
-	dmSpritePad        = 6   // DIPs around text for outline, drop shadow, and glyph overhang
-	dmBadgePad         = 8   // DIPs around a count pill for its drop shadow
-	dmMaxSprites       = 96  // upper bound on retained bullet-comment GPU canvases
-	dmMaxBadges        = 64  // upper bound on cached repeat-count badge canvases
-	dmPruneLaneLimit   = 512 // prune expired lane/group entries once map exceeds this size
-	dmPruneRepeatLimit = 256 // prune expired repeat entries once map exceeds this size
+	dmSpritePad        = 6    // DIPs around text for outline, drop shadow, and glyph overhang
+	dmBadgePad         = 8    // DIPs around a count pill for its drop shadow
+	dmMaxSprites       = 256  // soft cap on retained bullet-comment GPU canvases
+	dmMaxBadges        = 64   // upper bound on cached repeat-count badge canvases
+	dmShapeCacheCap    = 1024 // LRU capacity for shaped bullet layouts
+	dmPruneLaneLimit   = 512  // prune expired lane/group entries once map exceeds this size
+	dmPruneRepeatLimit = 256  // prune expired repeat entries once map exceeds this size
 )
 
 // dmShaped is a bullet comment's text shaped once to paint in every frame
@@ -1172,39 +1173,83 @@ type dmSprite struct {
 	picsReady   []bool
 	picsMissing int
 	used        uint64
+	usedFrame   uint64
 	bakedNow    time.Time
 	bakedPass   uint32
 }
 
+type dmShapeEntry struct {
+	key        emojiKey
+	shape      *dmShaped
+	prev, next *dmShapeEntry
+}
+
 type danmakuShapeCache struct {
-	items map[emojiKey]*dmShaped
-	order []emojiKey
-	next  int
+	items      map[emojiKey]*dmShapeEntry
+	head, tail *dmShapeEntry // head = most recently used, tail = least recently used
+}
+
+func (c *danmakuShapeCache) get(key emojiKey, stroke string) *dmShaped {
+	e := c.items[key]
+	if e == nil || e.shape.stroke != stroke {
+		return nil
+	}
+	c.moveToFront(e)
+	return e.shape
 }
 
 func (c *danmakuShapeCache) put(key emojiKey, shape *dmShaped) {
-	const capacity = 512
 	if c.items == nil {
-		c.items = make(map[emojiKey]*dmShaped)
+		c.items = make(map[emojiKey]*dmShapeEntry, 64)
 	}
-	if _, ok := c.items[key]; !ok {
-		if len(c.order) < capacity {
-			c.order = append(c.order, key)
-		} else {
-			delete(c.items, c.order[c.next])
-			c.order[c.next] = key
-			c.next = (c.next + 1) % capacity
-		}
+	if e := c.items[key]; e != nil {
+		e.shape = shape
+		c.moveToFront(e)
+		return
 	}
-	c.items[key] = shape
+	var e *dmShapeEntry
+	if len(c.items) >= dmShapeCacheCap && c.tail != nil {
+		e = c.tail
+		delete(c.items, e.key)
+		e.key, e.shape = key, shape
+	} else {
+		e = &dmShapeEntry{key: key, shape: shape}
+	}
+	c.moveToFront(e)
+	c.items[key] = e
+}
+
+func (c *danmakuShapeCache) moveToFront(e *dmShapeEntry) {
+	if c.head == e {
+		return
+	}
+	if e.prev != nil {
+		e.prev.next = e.next
+	}
+	if e.next != nil {
+		e.next.prev = e.prev
+	} else if c.tail == e {
+		c.tail = e.prev
+	}
+	e.prev = nil
+	e.next = c.head
+	if c.head != nil {
+		c.head.prev = e
+	} else {
+		c.tail = e
+	}
+	c.head = e
 }
 
 type dmSpriteCache struct {
-	m         map[any]*dmSprite
-	scale     float32
-	seq       uint64
-	frameNow  time.Time
-	framePass uint32
+	m            map[any]*dmSprite
+	scale        float32
+	seq          uint64
+	bakes        uint64
+	frame        uint64
+	noEvictFrame uint64
+	frameNow     time.Time
+	framePass    uint32
 	// frameLayers are the layers painted in frameNow's pass: a second layer
 	// of the same frame, as 分屏's other pane, is not a repaint.
 	frameLayers []string
@@ -1214,6 +1259,7 @@ type dmSpriteCache struct {
 
 func (c *dmSpriteCache) clear() {
 	c.m = nil
+	c.noEvictFrame = 0
 }
 
 func (a *app) clearDanmakuCanvases() {
@@ -1225,6 +1271,10 @@ func (a *app) beginDanmakuFrame(now time.Time, layer string) {
 	c := &a.dmSprites
 	switch {
 	case c.frameNow.IsZero() || !now.Equal(c.frameNow):
+		if c.frame > 0 && len(c.m) > dmMaxSprites {
+			c.trim(dmMaxSprites, c.frame)
+		}
+		c.frame++
 		c.frameNow = now
 		c.framePass = 0
 		c.frameLayers = c.frameLayers[:0]
@@ -1232,6 +1282,10 @@ func (a *app) beginDanmakuFrame(now time.Time, layer string) {
 		// Same-frame recovery repaint (e.g. after MyGo's glyph atlas MakeRoom):
 		// canvases baked in an earlier pass of this frame lack the glyphs the
 		// full atlas left out, so they must re-bake before present.
+		if c.frame > 0 && len(c.m) > dmMaxSprites {
+			c.trim(dmMaxSprites, c.frame)
+		}
+		c.frame++
 		c.framePass++
 		c.frameLayers = c.frameLayers[:0]
 	}
@@ -1259,7 +1313,7 @@ func (a *app) danmakuSprite(p *ui.Painter, sh *dmShaped, color uint32) *dmSprite
 	scale := painterScale(p)
 	c := &a.dmSprites
 	if c.scale != scale {
-		c.m = nil
+		c.clear()
 		c.scale = scale
 	}
 	c.seq++
@@ -1276,8 +1330,10 @@ func (a *app) danmakuSprite(p *ui.Painter, sh *dmShaped, color uint32) *dmSprite
 	}
 	if !needBake {
 		sp.used = c.seq
+		sp.usedFrame = c.frame
 		return sp
 	}
+	c.bakes++
 	dipW := float32(math.Ceil(float64(sh.w))) + 2*dmSpritePad
 	dipH := float32(math.Ceil(float64(sh.h))) + 2*dmSpritePad
 	pxW := max(1, int(math.Ceil(float64(dipW*scale))))
@@ -1326,34 +1382,65 @@ func (a *app) danmakuSprite(p *ui.Painter, sh *dmShaped, color uint32) *dmSprite
 		picsReady:   ready,
 		picsMissing: missing,
 		used:        c.seq,
+		usedFrame:   c.frame,
 		bakedNow:    c.frameNow,
 		bakedPass:   c.framePass,
 	}
 	if c.m == nil {
 		c.m = make(map[any]*dmSprite, 32)
 	}
-	if len(c.m) >= dmMaxSprites {
-		c.evict()
+	if _, exists := c.m[cacheKey]; !exists && len(c.m) >= dmMaxSprites && (c.frame == 0 || c.noEvictFrame != c.frame) {
+		keepFrom := uint64(0)
+		if c.frame > 0 {
+			keepFrom = max(uint64(1), c.frame-1)
+		}
+		if !c.trim(dmMaxSprites*3/4, keepFrom) && c.frame > 0 {
+			c.noEvictFrame = c.frame
+		}
 	}
 	c.m[cacheKey] = sp
 	return sp
 }
 
-func (c *dmSpriteCache) evict() {
-	if len(c.m) == 0 {
-		return
+// trim evicts the oldest sprites not used in keepFrom or later until len(c.m)
+// is at most target. When keepFrom is 0 (no frame tracking), all sprites are
+// eligible. It returns whether any sprite was evicted.
+func (c *dmSpriteCache) trim(target int, keepFrom uint64) bool {
+	if len(c.m) <= target {
+		return false
 	}
-	used := make([]uint64, 0, len(c.m))
+	need := len(c.m) - target
+	evictable := 0
 	for _, sp := range c.m {
-		used = append(used, sp.used)
+		if keepFrom == 0 || sp.usedFrame < keepFrom {
+			evictable++
+		}
+	}
+	if evictable == 0 {
+		return false
+	}
+	if evictable <= need {
+		for k, sp := range c.m {
+			if keepFrom == 0 || sp.usedFrame < keepFrom {
+				delete(c.m, k)
+			}
+		}
+		return true
+	}
+	used := make([]uint64, 0, evictable)
+	for _, sp := range c.m {
+		if keepFrom == 0 || sp.usedFrame < keepFrom {
+			used = append(used, sp.used)
+		}
 	}
 	slices.Sort(used)
-	cutoff := used[len(used)/2]
+	cutoff := used[need-1]
 	for k, sp := range c.m {
-		if sp.used <= cutoff {
+		if (keepFrom == 0 || sp.usedFrame < keepFrom) && sp.used <= cutoff {
 			delete(c.m, k)
 		}
 	}
+	return true
 }
 
 var (
@@ -1386,7 +1473,7 @@ func (a *app) danmakuTextSized(text string, size float32) *dmShaped {
 	st := a.danmakuStyle()
 	st.Size = size
 	key := emojiKey{text: text, size: st.Size, weight: st.Weight}
-	if shape := a.dmShapes.items[key]; shape != nil && shape.stroke == st.Stroke {
+	if shape := a.dmShapes.get(key, st.Stroke); shape != nil {
 		return shape
 	}
 	a.emojiSpans(text, st.Size, st.Weight)
