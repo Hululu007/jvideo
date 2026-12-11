@@ -125,7 +125,7 @@ Select-String -Path "$env:TEMP\jvideo-mftrace.txt" -Pattern 'SetInputType|c00d36
 
 ## 开发与构建
 
-环境要求：**Go 1.27.3+**
+环境要求：**Go 1.27.5+**
 
 ```sh
 # 开发运行

@@ -45,7 +45,9 @@ jobs:
       - name: 运行全量单元测试
         shell: pwsh
         run: |
-          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/aisub ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/media ./internal/netease ./internal/sign ./internal/wv2
+          $nonAppPkgs = @(go list ./... | Where-Object { $_ -ne 'douyin/internal/app' })
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -count=1 -p 1 -timeout 15m @nonAppPkgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # Skip 4 pre-existing tests in internal/app that depend on macOS font metrics / keyframe seek / non-headless Media Foundation loop timing.
           go test -count=1 -p 1 -timeout 15m -skip '^(TestPacedSeek|TestToastReadable|TestStreamPlayerDrawsAndLoops|TestUpdatePillAndDialog)$' ./internal/app
@@ -77,7 +79,14 @@ jobs:
       - name: 运行全量单元测试
         run: |
           set -euo pipefail
-          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/aisub ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          all_pkgs=$(go list ./...)
+          non_media_pkgs=()
+          while IFS= read -r pkg; do
+            if [ -n "$pkg" ] && [ "$pkg" != "douyin/internal/media" ]; then
+              non_media_pkgs+=("$pkg")
+            fi
+          done <<< "$all_pkgs"
+          go test -count=1 -p 1 -timeout 15m "${non_media_pkgs[@]}"
           # Skip TestFLVPlaysInAVPlayer on headless macOS runners where AppleM2ScalerParavirtDriver / live AVPlayer video frames time out.
           go test -count=1 -p 1 -timeout 15m -skip '^TestFLVPlaysInAVPlayer$' ./internal/media
 
@@ -101,7 +110,16 @@ jobs:
       - name: 运行 -race 单元测试
         run: |
           set -euo pipefail
-          go test -race -count=1 -p 1 -timeout 30m ./cmd/... ./internal/aisub ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          all_pkgs=$(go list ./...)
+          other_pkgs=()
+          while IFS= read -r pkg; do
+            if [ -n "$pkg" ] && [ "$pkg" != "douyin/internal/app" ] && [ "$pkg" != "douyin/internal/media" ]; then
+              other_pkgs+=("$pkg")
+            fi
+          done <<< "$all_pkgs"
+          go test -race -count=1 -p 1 -timeout 30m "${other_pkgs[@]}"
+          # internal/app shares package-global UI palette state (`pal`) across tests, so serialize t.Parallel() tests while still detecting all real intra-test goroutine data races.
+          go test -race -parallel 1 -count=1 -timeout 30m ./internal/app
           # Skip TestFLVPlaysInAVPlayer on headless macOS runners where AppleM2ScalerParavirtDriver / live AVPlayer video frames time out.
           go test -race -count=1 -p 1 -timeout 30m -skip '^TestFLVPlaysInAVPlayer$' ./internal/media
 
