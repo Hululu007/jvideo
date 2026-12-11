@@ -149,14 +149,14 @@ func initKeyActions() [actCount]keyAction {
 				a.biliCloseChapters()
 			}
 		}},
-		actFullscreen:  {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
-		actTheater:     {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
-		actPortrait:    {"portrait", scopePlayer, "小竖屏", key1(ui.KeyV), func(a *app, _ *slot) { a.togglePortrait() }},
-		actVolumeUp:    {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(0.1) }},
-		actVolumeDown:  {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-0.1) }},
-		actSpeedUp:     {"speedUp", scopePlayer, "加速", key1(ui.KeyBracketRight), func(a *app, _ *slot) { a.nudgeSpeed(1) }},
-		actSpeedDown:   {"speedDown", scopePlayer, "减速", key1(ui.KeyBracketLeft), func(a *app, _ *slot) { a.nudgeSpeed(-1) }},
-		actSpeedReset:  {"speedReset", scopePlayer, "恢复 1 倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
+		actFullscreen: {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
+		actTheater:    {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
+		actPortrait:   {"portrait", scopePlayer, "小竖屏", key1(ui.KeyV), func(a *app, _ *slot) { a.togglePortrait() }},
+		actVolumeUp:   {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(0.1) }},
+		actVolumeDown: {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-0.1) }},
+		actSpeedUp:    {"speedUp", scopePlayer, "加速", key1(ui.KeyBracketRight), func(a *app, _ *slot) { a.nudgeSpeed(1) }},
+		actSpeedDown:  {"speedDown", scopePlayer, "减速", key1(ui.KeyBracketLeft), func(a *app, _ *slot) { a.nudgeSpeed(-1) }},
+		actSpeedReset: {"speedReset", scopePlayer, "恢复 1 倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
 
 		actLike: {"like", scopeDouyin, "点赞", key1(ui.KeyZ), func(a *app, s *slot) {
 			if s.v.Live == nil {

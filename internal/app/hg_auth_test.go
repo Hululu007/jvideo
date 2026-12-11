@@ -19,9 +19,9 @@ import (
 )
 
 type fakeHGAccount struct {
-	mu        sync.Mutex
-	loggedIn  bool
-	account   hg.Account
+	mu          sync.Mutex
+	loggedIn    bool
+	account     hg.Account
 	polls       []hg.QRPollResult
 	pollErr     error
 	cancelled   []string
@@ -700,7 +700,9 @@ func TestHGWebSMSLoginShowsErrorAndAllowsFreshSession(t *testing.T) {
 	a.hgOpenWebLogin()
 
 	// Seed a fresh cookie after prevSig is captured.
-	waitUntil(t, a, tt, "web login ready", func() bool { return a.hg.auth.webStatus == "支持手机号短信验证码、红果 App 或抖音扫码登录" })
+	waitUntil(t, a, tt, "web login ready", func() bool {
+		return a.hg.auth.webStatus == "支持手机号短信验证码、红果 App 或抖音扫码登录"
+	})
 	cmu.Lock()
 	cookies["sessionid"] = "unprovisioned-sess-2"
 	cmu.Unlock()

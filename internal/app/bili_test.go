@@ -28,19 +28,19 @@ type stubBiliService struct {
 	recommendFn    func(ctx context.Context, freshIdx int) ([]bili.Video, error)
 	appRecommendFn func(ctx context.Context, idx int, pull bool) ([]bili.Video, error)
 	regionFn       func(ctx context.Context, tid int, page int) ([]bili.Video, bool, error)
-	popularFn   func(ctx context.Context, page int) ([]bili.Video, bool, error)
-	rankingFn   func(ctx context.Context, rid int) ([]bili.Video, error)
-	searchFn    func(ctx context.Context, keyword string, page int) ([]bili.Video, bool, error)
-	suggestFn   func(ctx context.Context, term string) ([]string, error)
-	hotSearchFn func(ctx context.Context) ([]bili.HotWord, error)
-	detailFn    func(ctx context.Context, bvid string) (bili.VideoDetail, error)
-	relatedFn   func(ctx context.Context, bvid string) ([]bili.Video, error)
-	playURLFn   func(ctx context.Context, bvid string, cid int64, qn int) (bili.Playback, error)
-	danmakuFn   func(ctx context.Context, cid int64, duration time.Duration) ([]bili.Danmaku, error)
-	commentsFn  func(ctx context.Context, aid int64, offset string, sortMode int) (bili.CommentPage, error)
-	repliesFn   func(ctx context.Context, aid, rootRPID int64, page int) (bili.CommentPage, error)
-	resolveFn    func(ctx context.Context, rawURL string) (string, error)
-	fetchImageFn func(url string) ([]byte, error)
+	popularFn      func(ctx context.Context, page int) ([]bili.Video, bool, error)
+	rankingFn      func(ctx context.Context, rid int) ([]bili.Video, error)
+	searchFn       func(ctx context.Context, keyword string, page int) ([]bili.Video, bool, error)
+	suggestFn      func(ctx context.Context, term string) ([]string, error)
+	hotSearchFn    func(ctx context.Context) ([]bili.HotWord, error)
+	detailFn       func(ctx context.Context, bvid string) (bili.VideoDetail, error)
+	relatedFn      func(ctx context.Context, bvid string) ([]bili.Video, error)
+	playURLFn      func(ctx context.Context, bvid string, cid int64, qn int) (bili.Playback, error)
+	danmakuFn      func(ctx context.Context, cid int64, duration time.Duration) ([]bili.Danmaku, error)
+	commentsFn     func(ctx context.Context, aid int64, offset string, sortMode int) (bili.CommentPage, error)
+	repliesFn      func(ctx context.Context, aid, rootRPID int64, page int) (bili.CommentPage, error)
+	resolveFn      func(ctx context.Context, rawURL string) (string, error)
+	fetchImageFn   func(url string) ([]byte, error)
 
 	// Phase 2 auth, subtitles/chapters, and interaction hooks
 	loggedIn        bool
@@ -270,7 +270,7 @@ func (s *stubBiliService) ResolveShortLink(ctx context.Context, rawURL string) (
 	}
 	return rawURL, nil
 }
-func (s *stubBiliService) MediaClient() *http.Client                          { return nil }
+func (s *stubBiliService) MediaClient() *http.Client { return nil }
 
 func (s *stubBiliService) LoggedIn() bool {
 	s.mu.Lock()
@@ -2017,7 +2017,9 @@ func TestBiliHistoryTwoColumnsResumes(t *testing.T) {
 		{Video: bili.Video{AID: 2, BVID: "BV1hs0000002", CID: 12, Title: "看完了的视频", Duration: 5 * time.Minute}, Progress: -1, Business: "archive"},
 	}
 	svc := &stubBiliService{loggedIn: true, account: bili.Account{MID: 1, Name: "我"},
-		historyFn: func(context.Context, bili.HistoryCursor) (bili.HistoryPage, error) { return bili.HistoryPage{Items: items}, nil }}
+		historyFn: func(context.Context, bili.HistoryCursor) (bili.HistoryPage, error) {
+			return bili.HistoryPage{Items: items}, nil
+		}}
 	a, tt, _ := newBiliTestApp(t, svc)
 	a.switchMode(modeBili)
 	tt.SetSize(1620, 900)
@@ -3513,7 +3515,6 @@ func TestBiliFullScreenHidesTheSidePanel(t *testing.T) {
 		t.Fatal("leaving 全屏 opened the side panel the user had closed")
 	}
 }
-
 
 // #408: a user-chosen low Bilibili quality (e.g. 480P/360P) must stay sticky
 // when opening subsequent videos instead of jumping back to 4K/1080P60.

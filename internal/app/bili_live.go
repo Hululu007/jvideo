@@ -1147,7 +1147,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 			// chat's × closes it and 展开互动 over the video opens it again.
 			show := fitBar(bounds.W-fit.width(), base, []float32{
 				biliLiveBarDrawer: onOff(a.theater, float32(63), 0), biliLiveBarSplit: onOff(portrait, float32(0), 38), biliLiveBarPip: onOff(portrait, float32(0), 38), biliLiveBarPortrait: onOff(portrait, float32(0), 38),
-				biliLiveBarExt: onOff(portrait, float32(0), 38),
+				biliLiveBarExt:     onOff(portrait, float32(0), 38),
 				biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75,
 				biliLiveBarRotate: onOff(!portrait && a.canShowRotateButton(), float32(rotationButtonSize+6), 0),
 			})

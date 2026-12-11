@@ -345,8 +345,8 @@ func TestDanmakuSeekContinuityDouyinAndBili(t *testing.T) {
 			dmTo:   32 * time.Second,
 			danmaku: []dy.Danmaku{
 				{At: 6 * time.Second, Text: "飞行中弹幕A"},
-				{At: 9500 * time.Millisecond, Text: "靠右弹幕B"}, // right edge at 10s, guards lane tail
-				{At: 12 * time.Second, Text: "跳过区历史弹幕"},       // in [7s, 15s), must NOT plaster on +5s seek
+				{At: 9500 * time.Millisecond, Text: "靠右弹幕B"},    // right edge at 10s, guards lane tail
+				{At: 12 * time.Second, Text: "跳过区历史弹幕"},         // in [7s, 15s), must NOT plaster on +5s seek
 				{At: 15100 * time.Millisecond, Text: "新位置紧跟弹幕"}, // enters after +5s seek to 15s
 				{At: 25300 * time.Millisecond, Text: "连跳后进场弹幕"},
 			},

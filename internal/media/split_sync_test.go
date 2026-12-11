@@ -25,9 +25,9 @@ func runSplitSim(t *testing.T, targetSpeed float64, startV time.Duration, videoP
 
 	var s splitSync
 	st := splitSimStats{
-		audioPos:   startV,
+		audioPos:    startV,
 		maxAudioPos: startV,
-		audioSpeed: targetSpeed,
+		audioSpeed:  targetSpeed,
 	}
 	var lastA time.Duration
 	var lastAAt time.Time

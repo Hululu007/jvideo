@@ -229,23 +229,23 @@ type biliPlayer struct {
 	detailErr     string
 	detailGen     int
 
-	pb       bili.Playback
-	wantQN   int // 0 = auto (highest available durl in Phase 1)
-	pl       players
-	loading  bool
-	cancel   context.CancelFunc
-	loadGen  int
-	errMsg   string
+	pb           bili.Playback
+	wantQN       int // 0 = auto (highest available durl in Phase 1)
+	pl           players
+	loading      bool
+	cancel       context.CancelFunc
+	loadGen      int
+	errMsg       string
 	paused       bool
 	resumePaused bool
 	resume       time.Duration
-	lastAt   time.Duration
-	seekTo   time.Duration
-	seeking  bool
-	seekWait seekWait
-	finished bool
-	dragging bool
-	dragAt   float32
+	lastAt       time.Duration
+	seekTo       time.Duration
+	seeking      bool
+	seekWait     seekWait
+	finished     bool
+	dragging     bool
+	dragAt       float32
 
 	hud            hgStageHUD
 	qualityOpen    bool

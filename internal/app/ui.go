@@ -386,63 +386,63 @@ func (a *app) view(c *ui.Context) {
 			a.split.search = false
 			c.Resolve(a.split.picker.searchBox).Focus()
 		}
-	if a.isShortVideo() && c.Focused(a.searchBox) {
-		a.searchList(c)
-	}
-	if a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox) {
-		a.hgSearchList(c)
-	}
-	if a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox) {
-		a.biliSearchList(c)
-	}
-	if a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox) {
-		a.neteaseSearchList(c)
-	}
-	if a.mode == modeFanqie && a.fq != nil && c.Focused(a.fq.searchBox) {
-		a.fqSearchList(c)
-	}
-	a.downloadProgressOverlay(c)
-	a.brandMenu(c, a.brandMenuLeft())
-	px, _, over := root.PointerPosition()
-	// The left edge brings back the page's dock while it is away (#331),
-	// which 网页全屏 does not draw: the mode dock waits.
-	a.edgeDock(c, px, over, a.showsPlayer() && !modalOpen && !a.brandMenuOpen && (a.theater || !a.dockAway()))
-	a.modeDropZone(c)
-	if a.dragTrack.settle() {
-		c.Invalidate()
-	}
-	a.settingsDialog(c)
-	a.closePromptDialog(c)
-	a.updateDialog(c)
-	a.whatsNewDialog(c)
-	a.picViewerDialog(c) // comment pictures, of whichever mode
-	a.downloadsDialog(c) // 抖音 and 红果's (#315)
-	if a.isShortVideo() {
-		a.commentGroupDialog(c)
-		a.relationsDialog(c)
-		a.downloadConfirmDialog(c)
-		a.localDialogs(c)
-		if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
-			a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
+		if a.isShortVideo() && c.Focused(a.searchBox) {
+			a.searchList(c)
 		}
-		a.loginPanel(c)
-	}
-	if a.mode == modeHongguo {
-		a.hgLoginDialog(c)
-		a.hgAccountDialog(c)
-	}
-	if a.mode == modeBili {
-		a.biliLoginDialog(c)
-		a.biliAccountDialog(c)
-		a.biliFavDialog(c)
-	}
-	if a.mode == modeNetease {
-		a.neteaseLoginDialog(c)
-		a.neteaseAccountDialog(c)
-	}
-	if a.mode == modeFanqie {
-		a.fqDialogs(c)
-	}
+		if a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox) {
+			a.hgSearchList(c)
+		}
+		if a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox) {
+			a.biliSearchList(c)
+		}
+		if a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox) {
+			a.neteaseSearchList(c)
+		}
+		if a.mode == modeFanqie && a.fq != nil && c.Focused(a.fq.searchBox) {
+			a.fqSearchList(c)
+		}
+		a.downloadProgressOverlay(c)
+		a.brandMenu(c, a.brandMenuLeft())
+		px, _, over := root.PointerPosition()
+		// The left edge brings back the page's dock while it is away (#331),
+		// which 网页全屏 does not draw: the mode dock waits.
+		a.edgeDock(c, px, over, a.showsPlayer() && !modalOpen && !a.brandMenuOpen && (a.theater || !a.dockAway()))
+		a.modeDropZone(c)
+		if a.dragTrack.settle() {
+			c.Invalidate()
+		}
+		a.settingsDialog(c)
+		a.closePromptDialog(c)
+		a.updateDialog(c)
+		a.whatsNewDialog(c)
+		a.picViewerDialog(c) // comment pictures, of whichever mode
+		a.downloadsDialog(c) // 抖音 and 红果's (#315)
+		if a.isShortVideo() {
+			a.commentGroupDialog(c)
+			a.relationsDialog(c)
+			a.downloadConfirmDialog(c)
+			a.localDialogs(c)
+			if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
+				a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
+			}
+			a.loginPanel(c)
+		}
+		if a.mode == modeHongguo {
+			a.hgLoginDialog(c)
+			a.hgAccountDialog(c)
+		}
+		if a.mode == modeBili {
+			a.biliLoginDialog(c)
+			a.biliAccountDialog(c)
+			a.biliFavDialog(c)
+		}
+		if a.mode == modeNetease {
+			a.neteaseLoginDialog(c)
+			a.neteaseAccountDialog(c)
+		}
+		if a.mode == modeFanqie {
+			a.fqDialogs(c)
+		}
 		a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
 		a.indicatorElsewhere(c)
 		a.themeTransitionOverlay(c)
@@ -1819,8 +1819,8 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 		authorFont, descFont = 14, 12.5
 	}
 	col := ui.Column(c.Key("caption")).Absolute().Left(0).Right(0).Bottom(0).Padding(padT, padR, padB, padL).Gap(onOff(a.portrait, float32(4), 6)). // clear of the bar and its progress
-															Opacity(alpha).Translate(0, (1-alpha)*8).
-															Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
+																			Opacity(alpha).Translate(0, (1-alpha)*8).
+																			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
 	if !active {
 		col.PassThrough()
 	}

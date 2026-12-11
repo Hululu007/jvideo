@@ -499,9 +499,9 @@ type app struct {
 	globalPlayErr       string
 	globalPausedSide    bool
 	globalPausedBoth    bool
-	biliAutoPipActive   bool      // true when the active 小窗 was opened automatically by Bilibili navigation
-	alwaysOnTop         bool      // 窗口置顶: session-only, resets to false on restart
-	seeThrough          float64   // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
+	biliAutoPipActive   bool    // true when the active 小窗 was opened automatically by Bilibili navigation
+	alwaysOnTop         bool    // 窗口置顶: session-only, resets to false on restart
+	seeThrough          float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
 	// closeAction controls what closing the main window does (ask / tray / quit);
 	// closeToTray is kept in sync as a legacy alias for closeActionTray.
 	// quitting is set once a quit is under way, which closes it all the same.
