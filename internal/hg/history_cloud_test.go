@@ -99,6 +99,9 @@ func TestHistoryStoreMergeCloudHistoryProgressAwareAndPersisted(t *testing.T) {
 	}}); n != 1 {
 		t.Fatalf("genuine newer rewatch changed = %d, want 1", n)
 	}
+	if err := reopened.Flush(); err != nil {
+		t.Fatal(err)
+	}
 	gotAhead, _ = reopened.Get("ahead")
 	if gotAhead.EpisodeIndex != 1 || gotAhead.Position != 12*time.Second {
 		t.Fatalf("genuine newer rewatch not applied: %+v", gotAhead)
