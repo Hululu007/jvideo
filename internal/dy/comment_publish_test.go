@@ -179,11 +179,15 @@ func TestUploadToImageXEndToEnd(t *testing.T) {
 	}
 }
 
-// #260: a comment held for identity verification is ErrVerifyPassport, sent
-// once; resent once passed, it is the comment Douyin made.
+// #260, #555: a comment held for identity verification is ErrVerifyPassport
+// with the raw gateway decision preserved for Douyin's verification SDK; the
+// resent script posts the same comment without the hidden-page captcha abort
+// guard or 15s timeout that breaks Resend on a visible verification page.
 func TestPublishCommentHeldForPassportVerification(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	w := &fakeWeb{replies: []string{`{"http":200,"code":null,"text":"","passport":"{\"account_flow\":\"verify\"}"}`,
+	decision := `{"account_flow":"verify","url":"https://lf-douyin-pc-web.douyinstatic.com/obj/passport-fe/verify.js","event_params":{"verify_reason":"gateway_biz_verify","verify_scene":"/aweme/v1/web/comment/publish"},"verify_way_name_list":"mobile_sms_verify,qr_code_verify"}`
+	held, _ := json.Marshal(map[string]any{"http": 200, "code": nil, "text": "", "passport": decision})
+	w := &fakeWeb{replies: []string{string(held),
 		`{"http":200,"code":0,"text":"{\"status_code\":0,\"comment\":{\"cid\":\"c9\",\"text\":\"hi\"}}"}`}}
 	c := &Client{}
 	c.SetWeb(w)
@@ -192,11 +196,35 @@ func TestPublishCommentHeldForPassportVerification(t *testing.T) {
 	if !errors.As(err, &pe) || len(w.scripts) != 1 {
 		t.Fatalf("held comment: %v after %d sends", err, len(w.scripts))
 	}
+	if pe.Scene != "/aweme/v1/web/comment/publish" || pe.Decision != decision {
+		t.Fatalf("passport error scene=%q decision=%q, want %q", pe.Scene, pe.Decision, decision)
+	}
 	b, err := pe.Resend(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cm, err := PublishedComment(b); err != nil || cm.ID != "c9" || cm.Text != "hi" || w.scripts[1] != w.scripts[0] {
+	if cm, err := PublishedComment(b); err != nil || cm.ID != "c9" || cm.Text != "hi" {
 		t.Fatalf("resent comment: %+v %v", cm, err)
 	}
+	if parsePublishForm(t, w.scripts[1]).Encode() != parsePublishForm(t, w.scripts[0]).Encode() {
+		t.Fatalf("resent form body changed: got %s, want %s", parsePublishForm(t, w.scripts[1]).Encode(), parsePublishForm(t, w.scripts[0]).Encode())
+	}
+	if strings.Contains(w.scripts[1], "hasCaptcha") || strings.Contains(w.scripts[1], "setTimeout") {
+		t.Fatalf("resent comment script must not keep hidden-page captcha abort or timeout: %s", w.scripts[1])
+	}
+}
+
+func parsePublishForm(t *testing.T, js string) url.Values {
+	t.Helper()
+	start := strings.Index(js, `["`)
+	end := strings.Index(js, `"]`)
+	var arr []string
+	if start < 0 || end < start || json.Unmarshal([]byte(js[start:end+2]), &arr) != nil || len(arr) != 1 {
+		t.Fatalf("cannot parse bodyStr from publish script")
+	}
+	form, err := url.ParseQuery(arr[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	return form
 }

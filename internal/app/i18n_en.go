@@ -3414,6 +3414,7 @@ var enText = map[string]string{
 	"跳过直播开关":            "Skip live toggle",
 	"跳过直播间":             "Skip live streams",
 	"身份验证没有完成：%s":       "Identity verification wasn't completed: %s",
+	"验证未通过或已取消": "Verification failed or was cancelled",
 	"转发":                "Repost",
 	"轻音乐":               "Easy Listening",
 	"载入中…":              "Loading…",

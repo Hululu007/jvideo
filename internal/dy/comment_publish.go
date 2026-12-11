@@ -75,7 +75,7 @@ func (c *Client) PublishComment(req PublishCommentReq) (Comment, error) {
 	}
 
 	args, _ := json.Marshal([]string{body.Encode()})
-	js := "const [bodyStr] = " + string(args) + `;
+	reqPrefix := "const [bodyStr] = " + string(args) + `;
 const ck = (n) => {
   const s = (typeof document !== "undefined" && document.cookie) || "";
   const m = s.match(new RegExp("(?:^|;\\s*)" + n + "=([^;]*)"));
@@ -97,6 +97,16 @@ for (const [k, v] of [["msToken", ck("msToken")], ["webid", ck("webid")], ["veri
   if (v) q.set(k, v);
 }
 const u = "https://www.douyin.com/aweme/v1/web/comment/publish?" + q.toString();
+const fetchInit = {
+  method: "POST",
+  credentials: "include",
+  headers: {
+    "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
+    "x-secsdk-csrf-token": "DOWNGRADE",
+  },
+  body: bodyStr,
+};`
+	js := reqPrefix + `
 const capEl = document.getElementById("captcha_container");
 const capBefore = capEl ? capEl.childElementCount : 0;
 const bodyBefore = document.body ? document.body.childElementCount : 0;
@@ -123,15 +133,7 @@ return await new Promise((resolve, reject) => {
     if (hasCaptcha()) finish({ http: 200, text: "", verify: true });
   }, 200);
   const to = setTimeout(() => finish({ http: 200, text: "", verify: true }), 15000);
-  fetch(u, {
-    method: "POST",
-    credentials: "include",
-    headers: {
-      "content-type": "application/x-www-form-urlencoded; charset=UTF-8",
-      "x-secsdk-csrf-token": "DOWNGRADE",
-    },
-    body: bodyStr,
-  }).then(async (r) => {
+  fetch(u, fetchInit).then(async (r) => {
     const text = await r.text();
     let code = null;
     try { code = JSON.parse(text).status_code; } catch {}
@@ -145,6 +147,12 @@ return await new Promise((resolve, reject) => {
     }
   });
 });`
+	resendJS := reqPrefix + `
+const r = await fetch(u, fetchInit);
+const t = await r.text();
+let code = null;
+try { code = JSON.parse(t).status_code; } catch {}
+return { http: r.status, code, text: code === 0 ? t : t.slice(0, 300), passport: r.headers.get("x-tt-verify-passport-decision") || "" };`
 
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
@@ -164,7 +172,7 @@ return await new Promise((resolve, reject) => {
 	}
 	if _, err := resp.outcome(); err != nil {
 		if pe, ok := err.(*PassportError); ok {
-			pe.c, pe.js = c, js
+			pe.c, pe.js = c, resendJS
 			return Comment{}, pe
 		}
 	}
