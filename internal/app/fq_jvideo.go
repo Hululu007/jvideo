@@ -88,23 +88,26 @@ func (a *app) fqClose() {
 // fqTTSPlaying reports whether MyFanqie's read-aloud TTS engine is actively
 // playing (or synthesizing) and not paused.
 func (a *app) fqTTSPlaying() bool {
-	if a.fq == nil || a.fq.tts.engine == nil {
-		return false
-	}
-	st := a.fq.tts.engine.State()
-	return st.Active && !st.Paused
+	active, paused := a.fqTTSActiveState()
+	return active && !paused
 }
 
 // fqApplyVolume syncs the window's volume and mute state to an active MyFanqie
 // read-aloud TTS engine.
 func (a *app) fqApplyVolume(v float64, muted bool) {
-	if a.fq == nil || a.fq.tts.engine == nil {
+	if a.fq == nil {
 		return
 	}
-	if muted {
-		v = 0
+	if a.fq.tts.native != nil {
+		a.fq.tts.native.SetVolume(v, muted)
 	}
-	a.fq.tts.engine.SetVolume(v)
+	if a.fq.tts.engine != nil {
+		ev := v
+		if muted {
+			ev = 0
+		}
+		a.fq.tts.engine.SetVolume(ev)
+	}
 }
 
 // sideRoom is the room the side pane lays out in: what the main pane leaves
