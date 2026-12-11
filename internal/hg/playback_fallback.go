@@ -20,6 +20,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"douyin/internal/hg/hgsign"
@@ -144,8 +145,107 @@ type playbackRouteOpts struct {
 	osPlayer bool
 }
 
+const (
+	routeCooldownEmpty = 30 * time.Second
+	routeCooldownError = 5 * time.Second
+)
+
+type routeHealthState struct {
+	lastSuccess   time.Time
+	cooldownUntil time.Time
+}
+
+// playbackRouteHealth tracks per-route success and transient failure cooldowns
+// within a Client so subsequent episodes try healthy routes first without
+// dropping fallback routes when every route is degraded.
+type playbackRouteHealth struct {
+	mu     sync.Mutex
+	states map[PlaybackRoute]routeHealthState
+}
+
+func (h *playbackRouteHealth) reset() {
+	h.mu.Lock()
+	h.states = nil
+	h.mu.Unlock()
+}
+
+func (h *playbackRouteHealth) recordSuccess(route PlaybackRoute, now time.Time) {
+	h.mu.Lock()
+	if h.states == nil {
+		h.states = make(map[PlaybackRoute]routeHealthState)
+	}
+	h.states[route] = routeHealthState{lastSuccess: now}
+	h.mu.Unlock()
+}
+
+func (h *playbackRouteHealth) recordFailure(route PlaybackRoute, now time.Time, empty bool) {
+	h.mu.Lock()
+	if h.states == nil {
+		h.states = make(map[PlaybackRoute]routeHealthState)
+	}
+	st := h.states[route]
+	cooldown := routeCooldownError
+	if empty {
+		cooldown = routeCooldownEmpty
+	}
+	st.cooldownUntil = now.Add(cooldown)
+	h.states[route] = st
+	h.mu.Unlock()
+}
+
+func (h *playbackRouteHealth) order(configured []PlaybackRoute, now time.Time) []PlaybackRoute {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(configured) <= 1 || len(h.states) == 0 {
+		return configured
+	}
+	type ranked struct {
+		route PlaybackRoute
+		idx   int
+		st    routeHealthState
+		cool  bool
+	}
+	items := make([]ranked, len(configured))
+	for i, r := range configured {
+		st := h.states[r]
+		items[i] = ranked{route: r, idx: i, st: st, cool: st.cooldownUntil.After(now)}
+	}
+	slices.SortStableFunc(items, func(a, b ranked) int {
+		if a.cool != b.cool {
+			if !a.cool {
+				return -1
+			}
+			return 1
+		}
+		if !a.cool {
+			// Among healthy routes, prefer the most recently succeeded route.
+			if !a.st.lastSuccess.Equal(b.st.lastSuccess) {
+				if a.st.lastSuccess.After(b.st.lastSuccess) {
+					return -1
+				}
+				return 1
+			}
+		} else {
+			// Among cooled-down routes, try the one closest to recovery first.
+			if !a.st.cooldownUntil.Equal(b.st.cooldownUntil) {
+				if a.st.cooldownUntil.Before(b.st.cooldownUntil) {
+					return -1
+				}
+				return 1
+			}
+		}
+		return cmp.Compare(a.idx, b.idx)
+	})
+	out := make([]PlaybackRoute, len(items))
+	for i, it := range items {
+		out[i] = it.route
+	}
+	return out
+}
+
+
 func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episodeID, ctKey string, idType int, cfg PlaybackConfig, isPUGC bool) playbackPassResult {
-	routes := cfg.resolvedRoutes()
+	routes := c.routeHealth.order(cfg.resolvedRoutes(), time.Now())
 	prof := cfg.SignProfile()
 
 	var (
@@ -182,12 +282,14 @@ func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episod
 			if isTerminalPlaybackError(err) {
 				return playbackPassResult{err: err}
 			}
+			c.routeHealth.recordFailure(route, time.Now(), false)
 			lastErr = err
 			continue
 		}
 		if len(bytes.TrimSpace(raw)) == 0 {
 			log.Printf("hg: playback empty 200 ep=%s route=%s path=%s logid=%q timing=%q",
 				episodeID, attempt.Route, attempt.Path, attempt.LogID, attempt.ServerTiming)
+			c.routeHealth.recordFailure(route, time.Now(), true)
 			attempts = append(attempts, attempt)
 			continue
 		}
@@ -199,9 +301,11 @@ func (c *Client) runPlaybackPass(ctx context.Context, dev deviceIdentity, episod
 		pb, fbURL, perr := parseFallbackPlaybackWithAPI(raw, parseCT, episodeID)
 		if perr == nil {
 			if HasDecodableStream(pb) {
+				c.routeHealth.recordSuccess(route, time.Now())
 				return playbackPassResult{pb: pb}
 			}
 			log.Printf("hg: playback ep=%s route=%s has no decodable stream, trying the next route", episodeID, attempt.Route)
+			c.routeHealth.recordFailure(route, time.Now(), false)
 			if undecodable == nil {
 				pbCopy := pb
 				undecodable = &pbCopy

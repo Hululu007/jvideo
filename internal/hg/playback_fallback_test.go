@@ -14,9 +14,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/beilunyang/openhongguo/adapters/memstore"
 	"github.com/beilunyang/openhongguo/sdk"
@@ -525,5 +527,41 @@ func TestClassifyUnsupportedCodecErrorNeverBlamesHEVC(t *testing.T) {
 	}
 	if !strings.Contains(info.Message, "ByteVC2") || strings.Contains(info.Message, "HEVC") {
 		t.Fatalf("ClassifyError(bytevc2) message = %q, want ByteVC2 and no HEVC", info.Message)
+	}
+}
+
+
+func TestPlaybackRouteHealthPrefersHealthyAndCoolsDownFailed(t *testing.T) {
+	var h playbackRouteHealth
+	base := []PlaybackRoute{RouteV5Player, RouteV5, RouteVideoTab, RouteLegacy}
+	t0 := time.Date(2026, 12, 10, 14, 0, 0, 0, time.UTC)
+
+	// Initial order is unchanged.
+	if got := h.order(base, t0); !slices.Equal(got, base) {
+		t.Fatalf("initial order = %v, want %v", got, base)
+	}
+
+	// RouteV5Player fails with empty 200 (30s cooldown) and RouteLegacy succeeds:
+	// RouteLegacy should be promoted first and RouteV5Player moved to the back.
+	h.recordFailure(RouteV5Player, t0, true)
+	h.recordSuccess(RouteLegacy, t0.Add(time.Second))
+	got := h.order(base, t0.Add(2*time.Second))
+	want := []PlaybackRoute{RouteLegacy, RouteV5, RouteVideoTab, RouteV5Player}
+	if !slices.Equal(got, want) {
+		t.Fatalf("after failure+success order = %v, want %v", got, want)
+	}
+
+	// After cooldown expires, RouteLegacy still stays first because it succeeded most recently,
+	// while RouteV5Player returns ahead of never-tried routes' tail.
+	gotAfter := h.order(base, t0.Add(35*time.Second))
+	wantAfter := []PlaybackRoute{RouteLegacy, RouteV5Player, RouteV5, RouteVideoTab}
+	if !slices.Equal(gotAfter, wantAfter) {
+		t.Fatalf("after cooldown order = %v, want %v", gotAfter, wantAfter)
+	}
+
+	// Reset clears learned order.
+	h.reset()
+	if gotReset := h.order(base, t0.Add(40*time.Second)); !slices.Equal(gotReset, base) {
+		t.Fatalf("after reset order = %v, want %v", gotReset, base)
 	}
 }
