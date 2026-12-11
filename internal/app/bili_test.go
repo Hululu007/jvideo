@@ -1954,7 +1954,7 @@ func TestBiliRankTwoColumns(t *testing.T) {
 	for _, c := range []struct {
 		w       int
 		sideway bool
-	}{{1620, true}, {900, false}} {
+	}{{1620, true}, {500, false}} {
 		tt.SetSize(c.w, 800)
 		tt.Frame()
 		tt.Frame()
