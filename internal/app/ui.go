@@ -1760,7 +1760,14 @@ func (a *app) stage(c *ui.Context, p *page) {
 			c.After(controlsHideAfter)
 		}
 		a.controls(c, s, at, bounds.W, alpha, wantControls)
-		a.clearMiniProgress(c, s, at, alpha)
+		if !s.v.IsAlbum() && s.v.Live == nil {
+			a.miniProgress(c, "mini-progress", func() time.Duration {
+				if s.vp != nil {
+					return s.at()
+				}
+				return at
+			}, slotDuration(s), s.vp != nil && !a.paused, alpha, white)
+		}
 		a.drawLikeHearts(c, p, s)
 		a.boostBadge(c)
 		a.stageIndicator(c)
@@ -3174,36 +3181,6 @@ func slotDuration(s *slot) time.Duration {
 	return s.v.Duration
 }
 
-// clearMiniProgress renders a subtle bottom-edge progress line during 清屏
-// playback while the full controls are faded out (#426). It never intercepts
-// clicks and cross-fades cleanly with the full controls bar.
-func (a *app) clearMiniProgress(c *ui.Context, s *slot, at time.Duration, alpha float32) {
-	if !a.clear || a.pipOn || s.v.IsAlbum() || s.v.Live != nil || alpha >= 0.99 {
-		return
-	}
-	of := slotDuration(s)
-	if of <= 0 {
-		return
-	}
-	ui.Box(c.Key("clear-mini-progress")).Absolute().Left(0).Right(0).Bottom(0).Height(2.5).
-		Opacity(1 - alpha).PassThrough().Label(tl("迷你进度条")).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			cur := at
-			if s.vp != nil {
-				cur = s.at()
-				if !a.paused {
-					p.AnimationFrameRate(progressFPS)
-				}
-			}
-			f := max(0, min(1, float32(cur)/float32(of)))
-			p.Fill(r, ui.RGBA(0, 0, 0, 0.28), 0)
-			p.Fill(r, ui.RGBA(255, 255, 255, 0.18), 0)
-			if f > 0 {
-				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * f, H: r.H}, ui.RGBA(255, 255, 255, 0.85), 0)
-			}
-		})
-}
-
 // progressFPS is how often the bar's fill moves on as the video plays: a few
 // px a second, smooth at it.
 const progressFPS = 30
@@ -3298,41 +3275,15 @@ func (a *app) progress(c *ui.Context, s *slot, at, of time.Duration, frames bool
 	if hot && of > 0 && w > 0 {
 		bar.Children(func() {
 			t := time.Duration(float64(of) * float64(pointer))
-			text, tipW := clock(t), float32(56)
+			text := clock(t)
 			if ch, ok := s.v.ChapterAt(t); ok {
 				text += " · " + ch.Title
-				tipW = min(max(90, float32(len([]rune(text))*11+20)), min(280, w))
 			}
-			x := max(0, min(w-tipW, w*pointer-tipW/2))
-			if url, fx, fy, fw, fh, ok := s.v.Thumbs.At(t); ok && frames {
-				// The sheet asked for at its whole size (680×1200 read), which
-				// decoding never scales, so the frame's box is in its pixels;
-				// a sheet cut short of the frame, as a last one may be, shows none.
-				sheet := s.v.Thumbs
-				bmp := a.img.getSized(url, max(sheet.Cols*sheet.W, sheet.Rows*sheet.H))
-				if bmp != nil {
-					if bw, bh := bmp.Size(); fx+fw > bw || fy+fh > bh {
-						bmp = nil
-					}
-				}
-				if bmp != nil {
-					src := ui.Rect{X: float32(fx), Y: float32(fy), W: float32(fw), H: float32(fh)}
-					th := float32(128)
-					tw := th * float32(fw) / float32(fh)
-					if tw > 200 { // a landscape video's frames
-						tw, th = 200, 200*float32(fh)/float32(fw)
-					}
-					tx := max(0, min(w-tw, w*pointer-tw/2))
-					ui.Box(c.Key("thumb")).Absolute().Bottom(46).Left(tx).Width(tw).Height(th).Radius(6).Clip().
-						Border(1, ui.RGBA(255, 255, 255, 0.6)).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
-						p.ImageRegion(bmp, src, r, ui.ImageOptions{})
-					})
-				}
+			var fr *media.Frames
+			if frames {
+				fr = s.v.Thumbs
 			}
-			ui.Box(c.Key("tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(22).PaddingX(8).Radius(6).Center().
-				Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-				ui.Text(c, tl(text)).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white).SingleLine()
-			})
+			seekTip(c, a.img, fr, w, pointer, t, text)
 		})
 	}
 }
