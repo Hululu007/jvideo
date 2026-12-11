@@ -358,7 +358,7 @@ func (a *app) renameLocalCategory(old, name string) bool {
 // deleteLocalCategory takes category name away, and every video out of it.
 func (a *app) deleteLocalCategory(name string) {
 	l := &a.lv
-	l.store.Categories = slices.DeleteFunc(l.store.Categories, func(c string) bool { return c == name })
+	l.store.Categories = slices.DeleteFunc(slices.Clone(l.store.Categories), func(c string) bool { return c == name })
 	for path, st := range l.store.Videos {
 		if slices.Contains(st.Categories, name) {
 			st.Categories = slices.DeleteFunc(slices.Clone(st.Categories), func(c string) bool { return c == name })
@@ -500,7 +500,7 @@ func (a *app) addLocalFolders(paths []string) {
 
 func (a *app) removeLocalFolder(dir string) {
 	l := &a.lv
-	l.store.Folders = slices.DeleteFunc(l.store.Folders, func(f string) bool { return f == dir })
+	l.store.Folders = slices.DeleteFunc(slices.Clone(l.store.Folders), func(f string) bool { return f == dir })
 	l.save()
 	a.reloadLocal()
 }
