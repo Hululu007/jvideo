@@ -14,6 +14,7 @@ const (
 	FeatureHongguo = "hongguo"
 	FeatureBili    = "bilibili"
 	FeatureNetease = "netease"
+	FeatureFanqie  = "fanqie"
 
 	ResourceWebView2 = "webview2"
 	ResourceHEVC     = "hevc"
@@ -90,17 +91,18 @@ type FeatureInfo struct {
 	Summary string
 }
 
-// AllFeatures lists the four selectable Jvideo platform modules in canonical order.
+// AllFeatures lists the selectable Jvideo platform modules in canonical order.
 var AllFeatures = []FeatureInfo{
 	{ID: FeatureDouyin, Name: "抖音", Summary: "短视频、直播与弹幕"},
 	{ID: FeatureHongguo, Name: "红果短剧", Summary: "免费短剧与漫剧追剧"},
 	{ID: FeatureBili, Name: "哔哩哔哩", Summary: "视频、番剧、直播与弹幕"},
 	{ID: FeatureNetease, Name: "网易云音乐", Summary: "歌单、排行与双语歌词"},
+	{ID: FeatureFanqie, Name: "番茄小说", Summary: "免费小说、书架与听书"},
 }
 
 // AllFeatureIDs returns a fresh slice of all feature IDs in canonical order.
 func AllFeatureIDs() []string {
-	return []string{FeatureDouyin, FeatureHongguo, FeatureBili, FeatureNetease}
+	return []string{FeatureDouyin, FeatureHongguo, FeatureBili, FeatureNetease, FeatureFanqie}
 }
 
 // CanonicalFeatureID maps known aliases (such as "bili" or "ncm") to their
@@ -115,6 +117,8 @@ func CanonicalFeatureID(s string) string {
 		return FeatureBili
 	case FeatureNetease, "ncm", "music":
 		return FeatureNetease
+	case FeatureFanqie, "fq", "novel":
+		return FeatureFanqie
 	default:
 		return ""
 	}

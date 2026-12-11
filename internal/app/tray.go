@@ -694,6 +694,10 @@ func (a *app) resumeFromTray() {
 		}
 	case modeNetease:
 		a.neteaseEnsureActiveLoaded()
+	case modeFanqie:
+		if a.fq != nil {
+			a.fqEnsureActiveLoaded()
+		}
 	default:
 		if len(a.pages) > 0 {
 			a.fill()

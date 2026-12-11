@@ -44,7 +44,7 @@ IGNORED_PREFIXES = (
     "docs/", "website/", "testdata/", ".github/", "scripts/", "locales/",
 )
 IGNORED_FILES = ("CHANGELOG.md", "PROGRESS.md", "PERFORMANCE.md", "README.md", "AGENTS.md", "mygo.json", "go.sum")
-CORE_PREFIXES = ("internal/dy/", "internal/hg/", "internal/sign/", "internal/bili/", "internal/media/", "internal/hub/")
+CORE_PREFIXES = ("internal/dy/", "internal/hg/", "internal/sign/", "internal/bili/", "internal/media/", "internal/hub/", "internal/fq/")
 URGENT = re.compile(
     r"签名|a_?bogus|x-medusa|medusa|风控|拒播|失效|无法播放|播放失败|播不了|放不出|打不开|"
     r"-?412|校验失败|登录失效|验证码|只有声音|不出画|黑屏|白屏",
@@ -57,7 +57,7 @@ BREAK_ISSUE = re.compile(
 )
 # 标题只讲 Jvideo 没有的平台时跳过（除非同时提到抖音/红果/B 站）
 OFFTOPIC_COMMIT = re.compile(r"youtube|sabr|mytv|tiktok|linux|gstreamer|va-api|nvdec|android|电视|客厅", re.I)
-OURS_COMMIT = re.compile(r"抖音|红果|b ?站|哔哩|douyin|hongguo|\bhg\b|bili|弹幕|danmaku", re.I)
+OURS_COMMIT = re.compile(r"抖音|红果|b ?站|哔哩|douyin|hongguo|\bhg\b|bili|弹幕|danmaku|番茄|fanqie|\bfq\b", re.I)
 OFFTOPIC_ISSUE = re.compile(r"tiktok|youtube|油管|mytv|tvbox|电视|安卓|android|投屏", re.I)
 CONVENTIONAL = re.compile(r"^(\w+)(?:\(([^)]*)\))?!?\s*[:：]\s*(.+)$")
 LINE = re.compile(r"^- \[( |x|X)\] (.*) <!-- id:(\S+) sec:(\S+) -->$")
@@ -126,12 +126,13 @@ def modules_for(files: list[str], scopes: set[str]) -> list[str]:
     tags = []
     joined = " ".join(files) + " " + " ".join(scopes)
     rules = [
-        ("抖音", r"internal/dy/|internal/sign/|internal/app/dy|\bdouyin\b|\bdy\b|\bsign\b|\balbum\b|\bshare\b|\bsave\b"),
+        ("抖音", r"internal/dy/|internal/sign/(?!fq/)|internal/app/dy|\bdouyin\b|\bdy\b|\bsign\b|\balbum\b|\bshare\b|\bsave\b"),
         ("红果", r"internal/hg/|internal/app/hg|\bhongguo\b|\bhg\b"),
         ("B站", r"internal/bili/|internal/app/bili|\bbili\b|\bbilibili\b"),
         ("播放引擎", r"internal/media/|\bmedia\b|\bvideo\b|\bhevc\b"),
         ("弹幕", r"danmaku|\bdanmaku\b"),
         ("网易云", r"netease"),
+        ("番茄", r"internal/fq/|internal/sign/fq/|internal/app/fq_|\bfq\b|\bfanqie\b"),
         ("更新/安装", r"\bupdate\b|installer|internal/app/update"),
     ]
     for name, pattern in rules:

@@ -34,9 +34,13 @@ const (
 	scopeWindow                     // the window, whatever it shows: 分屏 / 循环切换模式
 	scopeBili                       // Bilibili's videos and live rooms
 	scopeGlobal                     // system-wide hotkey: 隐身模式 (#370)
+	scopeFanqie                     // 番茄小说阅读: the reader takes these itself, no player beside them
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
+	if s == scopeFanqie || o == scopeFanqie {
+		return s == o || s == scopeWindow || o == scopeWindow || s == scopeGlobal || o == scopeGlobal
+	}
 	return s == o || s == scopePlayer || o == scopePlayer || s == scopeWindow || o == scopeWindow ||
 		s == scopeGlobal || o == scopeGlobal ||
 		s == scopeDouyin && o == scopeDouyinOnly || s == scopeDouyinOnly && o == scopeDouyin
@@ -95,6 +99,16 @@ const (
 	actHGSeason
 	actCycleMode
 	actStealth
+	actFQPrevChapter
+	actFQNextChapter
+	actFQPrevPage
+	actFQNextPage
+	actFQTOC
+	actFQBookmark
+	actFQTTSToggle
+	actFQFind
+	actFQComments
+	actFQParaBubbles
 	actCount
 	actNone keyActionID = -1
 )
@@ -223,6 +237,16 @@ func initKeyActions() [actCount]keyAction {
 		actSplit:          {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
 		actCycleMode:      {"cycleMode", scopeWindow, "循环切换模式", key1(ui.KeyM), nil},
 		actStealth:        {"stealth", scopeGlobal, "隐身模式", nil, nil}, // #370
+		actFQPrevChapter:  {"fq_prev_chapter", scopeFanqie, "上一章", key1(ui.KeyBracketLeft), nil},
+		actFQNextChapter:  {"fq_next_chapter", scopeFanqie, "下一章", key1(ui.KeyBracketRight), nil},
+		actFQPrevPage:     {"fq_prev_page", scopeFanqie, "上一页", key1(ui.KeyPageUp), nil},
+		actFQNextPage:     {"fq_next_page", scopeFanqie, "下一页", key1(ui.KeyPageDown), nil},
+		actFQTOC:          {"fq_toc", scopeFanqie, "打开/收起目录", key1(ui.KeyG), nil},
+		actFQBookmark:     {"fq_bookmark", scopeFanqie, "添加/移除快速书签", key1(ui.KeyB), nil},
+		actFQTTSToggle:    {"fq_tts_toggle", scopeFanqie, "听书播放/暂停", key1(ui.KeyR), nil},
+		actFQFind:         {"fq_find", scopeFanqie, "书内查找", []keyCombo{{ui.Cmd, ui.KeyF}}, nil},
+		actFQComments:     {"fq_comments", scopeFanqie, "打开/收起评论面板", key1(ui.KeyC), nil},
+		actFQParaBubbles:  {"fq_para_bubbles", scopeFanqie, "开启/关闭段评气泡", []keyCombo{{ui.Shift, ui.KeyC}}, nil},
 	}
 }
 
@@ -287,6 +311,7 @@ var keyGroups = []struct {
 		actBiliDanmaku, actBiliMute, actBiliLater, actBiliFollow,
 		actBiliPrev, actBiliNext, actBiliBack,
 	}},
+	{"番茄小说阅读", nil, fqKeyActionIDs},
 	{"窗口", []fixedKey{
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
@@ -475,6 +500,8 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		actBiliCoin, actBiliFav, actBiliDanmaku, actBiliMute,
 		actBiliLater, actBiliFollow, actBiliPrev, actBiliNext, actBiliBack,
 		actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actCycleMode,
+		actFQPrevChapter, actFQNextChapter, actFQPrevPage, actFQNextPage,
+		actFQTOC, actFQBookmark, actFQTTSToggle, actFQFind, actFQComments, actFQParaBubbles,
 	} {
 		act := keyActions[id]
 		if _, configured := overrides[act.id]; !configured {
@@ -502,6 +529,22 @@ func (a *app) bound(id keyActionID) *boundKeys {
 		return &defaultBindings[id]
 	}
 	return &a.keys[id]
+}
+
+var fqKeyActionIDs = []keyActionID{
+	actFQPrevChapter, actFQNextChapter, actFQPrevPage, actFQNextPage,
+	actFQTOC, actFQBookmark, actFQTTSToggle, actFQFind, actFQComments, actFQParaBubbles,
+}
+
+// fqShortcutBound reports whether k is one of the reader's own keys, so its
+// built-in arrow and space paging steps aside for it.
+func (a *app) fqShortcutBound(k keyCombo) bool {
+	for _, id := range fqKeyActionIDs {
+		if slices.Contains(a.bound(id).combos, k) {
+			return true
+		}
+	}
+	return false
 }
 
 // setKeyBindings puts b in place, and keeps the keys that are not the

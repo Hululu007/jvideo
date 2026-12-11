@@ -31,6 +31,7 @@ func newHubApp(t *testing.T) *app {
 	// Keep the hub off the network: an unstubbed 网易云 searches the real API,
 	// which overseas CI runners can take longer than drainPost waits to answer.
 	a.newNeteaseService = func(netease.Config) netease.Service { return &stubNeteaseService{} }
+	a.newFQService = newOfflineFQService
 	return a
 }
 

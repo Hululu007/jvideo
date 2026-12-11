@@ -845,6 +845,16 @@ func (a *app) hgSuggest() {
 }
 
 func (a *app) hgSearch(query string) {
+	a.hgSearchWithFilter(query, hg.SearchAll, false)
+}
+
+// hgSearchFiltered searches Hongguo for query with filter's tab chosen, as
+// 番茄小说's 搜改编短剧 / 搜改编漫剧 do.
+func (a *app) hgSearchFiltered(query string, filter hg.SearchFilter) {
+	a.hgSearchWithFilter(query, filter, true)
+}
+
+func (a *app) hgSearchWithFilter(query string, filter hg.SearchFilter, forceFilter bool) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return
@@ -859,8 +869,15 @@ func (a *app) hgSearch(query string) {
 		p = &hgPage{kind: hgPageSearch}
 		h.stack = append(h.stack, p)
 	} else if p.search.query == q {
+		if forceFilter && p.search.filter != filter {
+			a.hgSetSearchFilter(p, filter)
+		}
 		l := p.search.active()
-		if !l.loaded || l.err.Kind != hg.ErrKindNone {
+		if l == nil {
+			l = newHGSeriesList()
+			p.search.results[p.search.filter] = l
+		}
+		if !l.loading && (!l.loaded || l.err.Kind != hg.ErrKindNone) {
 			a.hgLoadSearch(p)
 		}
 		return
@@ -871,7 +888,8 @@ func (a *app) hgSearch(query string) {
 	p.title = "搜索：" + q
 	p.search = &hgSearchState{
 		query:   q,
-		results: map[hg.SearchFilter]*hgSeriesList{hg.SearchAll: newHGSeriesList()},
+		filter:  filter,
+		results: map[hg.SearchFilter]*hgSeriesList{filter: newHGSeriesList()},
 		ctx:     ctx,
 		cancel:  cancel,
 	}

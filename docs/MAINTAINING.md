@@ -12,6 +12,8 @@ Jvideo 由本仓库独立维护。它在 2026-12-03 从 [margbug01/MyDouyin](htt
 | `internal/dy` / `internal/hg` / `internal/bili` | 抖音 / 红果 / B 站接口客户端 | 尽量保持上游的文件和函数结构，方便移植 |
 | `internal/media` | 播放引擎（DASH/HLS 混流、解密、本地代理） | 只跟和这三个平台有关的修复，YouTube 相关的跳过 |
 | `internal/netease` | 网易云音乐 | Jvideo 独有，上游没有 |
+| `internal/fq`、`internal/fq/tts`、`internal/sign/fq` | 番茄小说（书城、搜索、阅读、字体解混淆、云书架、评论、听书）与它的 App 签名 | 2026-12-11 从上游 `05a5eb6` 整包移植，**保持与上游逐字一致**，方便继续套补丁 |
+| `internal/app/fq_*.go` | 番茄小说界面 | 同样逐字取自上游；Jvideo 的接入代码集中在 `fq_jvideo.go`（模式、设置读写、账号行等），改动尽量只落在这里 |
 | `internal/app` | 界面与交互 | 已与上游大幅分化，只挑修复移植 |
 | `internal/installer`、`cmd/jvideo-setup` | Windows 安装器 | Jvideo 独有 |
 

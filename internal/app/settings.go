@@ -92,6 +92,22 @@ type settings struct {
 	NeteaseQuality   string `json:"neteaseQuality,omitempty"`
 	NeteasePlayMode  string `json:"neteasePlayMode,omitempty"`  // "" (列表循环), "single", "shuffle"
 	NeteaseShowTrans *bool  `json:"neteaseShowTrans,omitempty"` // nil or true: show translated lyrics
+
+	// 番茄小说 reader, as upstream MyDouyin saves them (fq_jvideo.go).
+	FQFontSize           int                `json:"fqFontSize,omitempty"`
+	FQLineHeight         int                `json:"fqLineHeight,omitempty"` // line-height percent 130..240 (1.30..2.40); 0 for default 175
+	FQPageWidth          int                `json:"fqPageWidth,omitempty"`
+	FQPaperTheme         string             `json:"fqPaperTheme,omitempty"` // "", "follow", "paper", "sepia", "green", "night"
+	FQPageMode           string             `json:"fqPageMode,omitempty"`
+	FQSpineStyle         string             `json:"fqSpineStyle,omitempty"`
+	FQCommentsLayout     string             `json:"fqCommentsLayout,omitempty"` // "", "modal", "docked"
+	FQParaBubbles        *bool              `json:"fqParaBubbles,omitempty"`    // nil or true shows inline paragraph comment bubbles
+	FQCacheLimitMB       *int               `json:"fqCacheLimitMB,omitempty"`
+	FQRecordHistory      *bool              `json:"fqRecordHistory,omitempty"` // nil or true records local reading history
+	FQSidecarURL         string             `json:"fqSidecarURL,omitempty"`
+	FQSidecarAllowRemote bool               `json:"fqSidecarAllowRemote,omitempty"`
+	FQSidecarChapterPath string             `json:"fqSidecarChapterPath,omitempty"`
+	FQTTS                *fqTTSSettingsJSON `json:"fqTTS,omitempty"`
 	HGDirect         *bool  `json:"hgDirect,omitempty"`
 	HGSignerURL      string `json:"hgSignerURL,omitempty"`
 	HGSignerToken    string `json:"hgSignerToken,omitempty"`
@@ -222,6 +238,7 @@ func (s settings) equal(other settings) bool {
 		s.NeteaseQuality == other.NeteaseQuality &&
 		s.NeteasePlayMode == other.NeteasePlayMode &&
 		eqBoolPtr(s.NeteaseShowTrans, other.NeteaseShowTrans, true) &&
+		fqSettingsEqual(s, other) &&
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
@@ -336,6 +353,7 @@ func (a *app) loadSettings(file string) {
 	a.neteaseQuality = netease.ParseQuality(s.NeteaseQuality)
 	a.neteasePlayMode = parseNeteasePlayMode(s.NeteasePlayMode)
 	a.neteaseShowTransOff = s.NeteaseShowTrans != nil && !*s.NeteaseShowTrans
+	a.fqLoadSettings(s)
 	a.hgDirect = hgDirect
 	a.hgSignerURL = strings.TrimSpace(s.HGSignerURL)
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
@@ -420,7 +438,7 @@ func (a *app) current() settings {
 	}
 	modeOrder, hiddenModes := a.modes.names()
 	dockOrder, hiddenDock := a.dyDock.names()
-	return settings{
+	s := settings{
 		AutoNext:         a.autoNext,
 		ReverseNext:      a.reverseNext,
 		FollowLatest:     a.followLatest,
@@ -514,6 +532,8 @@ func (a *app) current() settings {
 		KeyBindings:      a.keyOverrides,
 		BossKey:          bossKey,
 	}
+	a.fqPutSettings(&s)
+	return s
 }
 
 const settingsSaveDebounce = 400 * time.Millisecond
@@ -531,6 +551,10 @@ func (s settings) clone() settings {
 	if s.AISub != nil {
 		cp := *s.AISub
 		s.AISub = &cp
+	}
+	if s.FQTTS != nil {
+		cp := *s.FQTTS
+		s.FQTTS = &cp
 	}
 	return s
 }
@@ -1524,6 +1548,9 @@ func (a *app) settingsBody(c *ui.Context) {
 			if a.isModeEnabled(modeNetease) {
 				neteaseAccountRow()
 			}
+			if a.isModeEnabled(modeFanqie) {
+				a.fqAccountSummaryRow(c, row)
+			}
 		})
 
 		enabledCount := len(a.enabledModeList())
@@ -1573,7 +1600,7 @@ func (a *app) settingsBody(c *ui.Context) {
 							if !a.hasHEVCDecoder() {
 								desc += " · 推荐安装 HEVC 视频扩展（开启高清硬解）"
 							}
-						case modeNetease:
+						case modeNetease, modeFanqie:
 							desc += " · 无需额外系统组件"
 						}
 						ui.Text(c, tl(desc)).FontSize(12).TextColor(pal.muted)
@@ -1907,6 +1934,10 @@ func (a *app) settingsBody(c *ui.Context) {
 				})
 			}
 		})
+
+		if a.isModeEnabled(modeFanqie) {
+			a.fqSettingsSection(c, group, row, seg, disclosure)
+		}
 
 		if a.isModeEnabled(modeDouyin) {
 			a.localSettings(c, group, row)

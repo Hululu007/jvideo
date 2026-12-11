@@ -1,6 +1,6 @@
 # Jvideo
 
-独立原生桌面视频客户端（内置抖音 / 红果短剧 / 哔哩哔哩 / 网易云音乐四模式），仓库 `deepfry666/jvideo`。
+独立原生桌面视频客户端（内置抖音 / 红果短剧 / 哔哩哔哩 / 网易云音乐 / 番茄小说五模式），仓库 `deepfry666/jvideo`。
 
 ## 打包与磁盘占用规则
 
@@ -19,4 +19,4 @@
 
 - 上游 `margbug01/MyDouyin` 只是情报源，没有共同 git 历史；同步流程、依赖 fork 与发版步骤见 `docs/MAINTAINING.md`。
 - `mygo` / `openhongguo` 通过 `go.mod` 的 `replace` 指向 `deepfry666/*` 的 `jvideo` 分支，更新一律用 `./scripts/sync-dep.sh`，不要改回 margbug01 的仓库。
-- 移植上游修复时保持 `internal/{sign,dy,hg,bili,media}` 的文件与函数结构接近上游，PR 描述列出移植的上游短 SHA，并在 `upstream-radar` Issue 勾掉对应条目。
+- 移植上游修复时保持 `internal/{sign,dy,hg,bili,media,fq}` 的文件与函数结构接近上游（`internal/fq` 与 `internal/app/fq_*.go` 逐字同步，Jvideo 接入代码只放 `internal/app/fq_jvideo*.go`），PR 描述列出移植的上游短 SHA，并在 `upstream-radar` Issue 勾掉对应条目。

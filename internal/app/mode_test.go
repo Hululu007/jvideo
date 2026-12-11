@@ -597,10 +597,10 @@ func TestOptionalModulesBrandMenuSettingsAndAddLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Frame()
-	if !a.brandMenuOpen || !tt.HasText("添加更多功能") || !tt.HasText("+3") {
+	if !a.brandMenuOpen || !tt.HasText("添加更多功能") || !tt.HasText("+4") {
 		t.Fatalf("brand menu missing add-more entry: open=%v texts=%q", a.brandMenuOpen, tt.Texts())
 	}
-	if tt.HasText("抖音") || tt.HasText("红果短剧") || tt.HasText("网易云音乐") {
+	if tt.HasText("抖音") || tt.HasText("红果短剧") || tt.HasText("网易云音乐") || tt.HasText("番茄小说") {
 		t.Fatalf("brand menu leaked disabled modules: %q", tt.Texts())
 	}
 
@@ -752,7 +752,7 @@ func TestOptionalModuleAddAutoInstallsMissingResources(t *testing.T) {
 	}
 }
 
-// #194: 循环切换模式 (M) cycles through all 4 Jvideo modes including Netease Music.
+// #194: 循环切换模式 (M) cycles through every Jvideo mode, 网易云 and 番茄小说 too.
 func TestCycleModeKey(t *testing.T) {
 	a := withRoots(&app{
 		pages:             []*page{stub("推荐", 1)},
@@ -760,10 +760,11 @@ func TestCycleModeKey(t *testing.T) {
 		newHGService:      func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil },
 		newBiliService:    func(bili.Config) bili.Service { return &stubBiliService{} },
 		newNeteaseService: func(netease.Config) netease.Service { return &stubNeteaseService{} },
+		newFQService:      newOfflineFQService,
 	})
 	tt := newTester(a)
 	tt.Frame()
-	want := []appMode{modeHongguo, modeBili, modeNetease, modeDouyin}
+	want := []appMode{modeHongguo, modeBili, modeNetease, modeFanqie, modeDouyin}
 	for _, w := range want {
 		tt.Key(0, ui.KeyM)
 		tt.Frame()

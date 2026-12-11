@@ -28,6 +28,7 @@ const (
 	modeHongguo
 	modeBili
 	modeNetease
+	modeFanqie
 	modeCount = iota // the number of modes, for per-mode arrays
 )
 
@@ -39,6 +40,8 @@ func (m appMode) String() string {
 		return "bilibili"
 	case modeNetease:
 		return "netease"
+	case modeFanqie:
+		return "fanqie"
 	}
 	return "douyin"
 }
@@ -51,6 +54,8 @@ func parseAppMode(s string) appMode {
 		return modeBili
 	case "netease", "ncm", "music":
 		return modeNetease
+	case "fanqie", "fq", "novel", "myfanqie":
+		return modeFanqie
 	}
 	return modeDouyin
 }
@@ -65,12 +70,14 @@ func parseAppModeStrict(s string) (appMode, bool) {
 		return modeBili, true
 	case "netease", "ncm", "music":
 		return modeNetease, true
+	case "fanqie", "fq", "novel", "myfanqie":
+		return modeFanqie, true
 	default:
 		return modeDouyin, false
 	}
 }
 
-var allAppModes = [...]appMode{modeDouyin, modeHongguo, modeBili, modeNetease}
+var allAppModes = [...]appMode{modeDouyin, modeHongguo, modeBili, modeNetease, modeFanqie}
 
 type modeCatalogItem struct {
 	mode    appMode
@@ -104,6 +111,12 @@ var modeCatalog = [...]modeCatalogItem{
 		summary: "发现歌单、排行榜、实时双语滚动歌词与无损音质",
 		icon:    func() *ui.Bitmap { return neteaseLogo },
 	},
+	{
+		mode:    modeFanqie,
+		title:   "番茄小说",
+		summary: "免费小说搜索、书架与续读、目录书签与听书",
+		icon:    func() *ui.Bitmap { return fanqieLogo },
+	},
 }
 
 func modeTitle(m appMode) string {
@@ -123,6 +136,8 @@ func hubSourceMode(src hub.Source) appMode {
 		return modeBili
 	case hub.Netease:
 		return modeNetease
+	case hub.Fanqie:
+		return modeFanqie
 	default:
 		return modeDouyin
 	}
@@ -396,6 +411,8 @@ func (a *app) setModeEnabled(m appMode, on bool) bool {
 		a.biliClose()
 	case modeNetease:
 		a.neteaseClose()
+	case modeFanqie:
+		a.fqClose()
 	}
 	if a.hubUI.filter != "" && !a.isHubSourceEnabled(a.hubUI.filter) {
 		a.hubUI.filter = ""
@@ -423,6 +440,8 @@ func (a *app) windowTitle() string {
 		return "Jvideo · B站"
 	case modeNetease:
 		return "Jvideo · 网易云"
+	case modeFanqie:
+		return "Jvideo · 番茄"
 	}
 	return "Jvideo · 抖音"
 }
@@ -435,6 +454,8 @@ func (a *app) brandLogo() *ui.Bitmap {
 		return biliLogo
 	case modeNetease:
 		return neteaseLogo
+	case modeFanqie:
+		return fanqieLogo
 	}
 	return logo
 }
@@ -882,6 +903,8 @@ func (a *app) suspendMode(m appMode) {
 		a.biliSuspend()
 	case modeNetease:
 		a.neteaseSuspend()
+	case modeFanqie:
+		a.fqSuspend()
 	}
 }
 
@@ -898,6 +921,8 @@ func (a *app) enterMode(m appMode) {
 	case modeNetease:
 		a.ensureNetease()
 		a.neteaseEnsureActiveLoaded()
+	case modeFanqie:
+		a.ensureFQ()
 	default:
 		if err := a.ensureDouyin(); err != nil {
 			a.toast = "抖音初始化失败：" + err.Error()

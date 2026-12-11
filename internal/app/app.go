@@ -26,6 +26,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/fq"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
 	"douyin/internal/media"
@@ -644,6 +645,24 @@ type app struct {
 	neteaseQuality      netease.Quality
 	neteasePlayMode     neteasePlayMode
 	neteaseShowTransOff bool
+	fq                  *fqApp // 番茄小说 (MyFanqie), made on first entry (fq_jvideo.go)
+	settingsSave        fqSavedPrefs
+	settingsFQTTSOpen   bool // collapsible 番茄小说听书 panel in settings
+
+	// 番茄小说 reader settings, persisted in settings.json.
+	fqFontSize           int    // default 18 (13..32)
+	fqLineHeightPct      int    // default 175 (130..240 -> 1.30..2.40)
+	fqPageWidth          int    // default 760 (520..1200)
+	fqPaperTheme         string // "", "follow", "paper", "sepia", "green", "night"
+	fqPageMode           string // "", "scroll", "paged"
+	fqSpineStyle         string
+	fqCacheLimitMB       int  // default 100 (0..2048); paired with fqCacheLimitSet
+	fqCacheLimitSet      bool // true once explicitly configured (keeps 0 distinct from default)
+	fqRecordHistoryOff   bool // inverted so zero-value app records reading history
+	fqSidecarURL         string
+	fqSidecarAllowRemote bool
+	fqSidecarChapterPath string
+	fqTTS                fqTTSSettings
 
 	biliStartPage   string // "", "dynamic", "popular", "rank", "pgc", "live", "mine"
 	biliAutoPipOff  bool   // false (default): leaving a playing Bilibili video/live opens 小窗 automatically
@@ -690,6 +709,7 @@ type app struct {
 	sponsor              sponsorSettings // B 站空降助手 settings (#278)
 	guestSigner          guestLiveSigner
 	newNeteaseService    func(netease.Config) netease.Service // test hook for lazy NetEase service creation
+	newFQService         func(fq.Config) (*fq.Service, error) // test hook for lazy Fanqie novel service creation
 	openNeteaseTrack     func(ctx context.Context, rawURL string, opts media.StreamOptions) (neteaseAudioPlayer, error)
 	openExternalURL      func(rawURL string) error                                                                            // test hook for external browser launches
 	launchExternalPlayer func(p externalPlayer, url, title string, headers map[string]string) error                           // defaults to launchExternalPlayer
@@ -2669,6 +2689,10 @@ func (a *app) escape() {
 		if a.neteaseHandleEscape() {
 			return
 		}
+		return
+	}
+	if a.mode == modeFanqie {
+		a.fqEscape()
 		return
 	}
 	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen {
@@ -4688,6 +4712,7 @@ func Run() error {
 			a.hgClose()
 			a.biliClose()
 			a.neteaseClose()
+			a.fqClose()
 			a.cancelAllActiveTransfers()
 			a.keepWatched()
 			if a.hub != nil {

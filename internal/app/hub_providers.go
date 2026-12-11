@@ -7,6 +7,7 @@ import (
 
 	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/fq"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
 )
@@ -26,6 +27,8 @@ func (a *app) hubEnsure(src hub.Source) {
 		a.ensureBili()
 	case hub.Netease:
 		a.ensureNetease()
+	case hub.Fanqie:
+		a.ensureFQ()
 	}
 }
 
@@ -44,6 +47,9 @@ func (a *app) hubProviders() []hub.Provider {
 	}
 	if a.isModeEnabled(modeNetease) && a.netease != nil && a.netease.svc != nil {
 		ps = append(ps, neteaseHubProvider{a: a, n: a.netease})
+	}
+	if a.isModeEnabled(modeFanqie) && a.fq != nil && a.fq.svc != nil {
+		ps = append(ps, fqHubProvider{svc: a.fq.svc})
 	}
 	return ps
 }
@@ -286,6 +292,45 @@ func (p neteaseHubProvider) Search(ctx context.Context, q string) ([]hub.Item, e
 			Author:   s.ArtistText(),
 			Cover:    s.CoverURL,
 			Duration: s.Duration,
+		})
+	}
+	return out, nil
+}
+
+// fqHubProvider serves MyFanqie's built-in novel search. Reading history is
+// recorded into hub.Log directly via fqRecordHubProgress when enabled, so
+// Recent avoids extra work or network requests.
+type fqHubProvider struct {
+	svc *fq.Service
+}
+
+func (p fqHubProvider) Source() hub.Source { return hub.Fanqie }
+
+func (p fqHubProvider) Recent(context.Context) ([]hub.Item, error) { return nil, nil }
+
+func (p fqHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error) {
+	if p.svc == nil {
+		return nil, nil
+	}
+	res, err := p.svc.Search(ctx, q, 0, hubSearchPerSource)
+	if err != nil {
+		return nil, err
+	}
+	if res == nil {
+		return nil, nil
+	}
+	out := make([]hub.Item, 0, len(res.Items))
+	for _, b := range res.Items {
+		id := fqHubEncodeID(b.SourceID, b.BookID)
+		if id == "" {
+			continue
+		}
+		out = append(out, hub.Item{
+			Source: hub.Fanqie,
+			ID:     id,
+			Title:  b.Title,
+			Author: b.Author,
+			Cover:  b.CoverURL,
 		})
 	}
 	return out, nil
