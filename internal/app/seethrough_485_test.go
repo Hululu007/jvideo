@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -68,5 +69,52 @@ func TestSeeThroughUnpinnedSwitch(t *testing.T) {
 	next.loadSettings(file)
 	if !next.seeThroughUnpinned {
 		t.Fatal("reloaded settings lost seeThroughUnpinned")
+	}
+}
+
+// Restoring a backup that changes seeThrough or seeThroughUnpinned must sync
+// open window opacity immediately (#485).
+func TestRestoreSettingsSyncsSeeThroughOpacity(t *testing.T) {
+	makeBackup := func(seeThrough float64, unpinned bool) []byte {
+		t.Helper()
+		src := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+		src.seeThrough = seeThrough
+		src.seeThroughUnpinned = unpinned
+		raw, err := src.settingsBackupJSON(time.Now())
+		if err != nil {
+			t.Fatalf("settingsBackupJSON: %v", err)
+		}
+		return raw
+	}
+
+	file := filepath.Join(t.TempDir(), "settings.json")
+	var gotMain, gotPip float64
+	calls := 0
+	a := withRoots(&app{
+		pages: []*page{stub("推荐", 1)},
+		onSyncAlwaysOnTop: func(mainOp, pipOp float64) {
+			calls++
+			gotMain, gotPip = mainOp, pipOp
+		},
+	})
+	a.loadSettings(file)
+
+	// Restore backup with unpinned transparency enabled (seeThrough=0.4).
+	calls = 0
+	if _, err := a.restoreSettings(makeBackup(0.4, true)); err != nil {
+		t.Fatalf("restoreSettings(unpinned on): %v", err)
+	}
+	if calls == 0 || !a.seeThroughUnpinned || gotMain != 0.6 || gotPip != 0.6 {
+		t.Fatalf("restore(0.4, true): calls=%d unpinned=%v mainOp=%v pipOp=%v, want (0.6, 0.6)", calls, a.seeThroughUnpinned, gotMain, gotPip)
+	}
+
+	// Restore backup with unpinned transparency disabled (seeThrough=0.4, unpinned=false):
+	// unpinned main window must return to opaque (1.0), PiP stays 0.6.
+	calls = 0
+	if _, err := a.restoreSettings(makeBackup(0.4, false)); err != nil {
+		t.Fatalf("restoreSettings(unpinned off): %v", err)
+	}
+	if calls == 0 || a.seeThroughUnpinned || gotMain != 1.0 || gotPip != 0.6 {
+		t.Fatalf("restore(0.4, false): calls=%d unpinned=%v mainOp=%v pipOp=%v, want (1.0, 0.6)", calls, a.seeThroughUnpinned, gotMain, gotPip)
 	}
 }

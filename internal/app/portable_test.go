@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo"
+
+	"douyin/internal/portabledata"
 )
 
 func TestPortablePathsBootstrapAndRedirects(t *testing.T) {
@@ -59,23 +61,30 @@ func TestPortablePathsBootstrapAndRedirects(t *testing.T) {
 	if got := settingsFile(); got != filepath.Join(wantData, "config", "Jvideo", "settings.json") {
 		t.Fatalf("settingsFile() = %q", got)
 	}
-	if got, err := appUserCacheDir(); err != nil || got != filepath.Join(wantData, "cache") {
+	if got, err := appUserCacheDir(); err != nil || got != filepath.Join(wantData, "cache") { // + Jvideo, as os.UserCacheDir
 		t.Fatalf("appUserCacheDir() = %q, %v", got, err)
 	}
-	if setPaths[mygo.PathUserData] != filepath.Join(wantData, "userdata") {
+	if setPaths[mygo.PathUserData] != filepath.Join(wantData, "config", "Jvideo") {
 		t.Fatalf("PathUserData = %q", setPaths[mygo.PathUserData])
 	}
-	if setPaths[mygo.PathCache] != filepath.Join(wantData, "cache") {
+	if setPaths[mygo.PathCache] != filepath.Join(wantData, "cache", "Jvideo") {
 		t.Fatalf("PathCache = %q", setPaths[mygo.PathCache])
 	}
-	if setPaths[mygo.PathLogs] != filepath.Join(wantData, "logs") {
+	if setPaths[mygo.PathLogs] != filepath.Join(wantData, "config", "Jvideo", "logs") {
 		t.Fatalf("PathLogs = %q", setPaths[mygo.PathLogs])
 	}
-	if got := os.Getenv("WEBVIEW2_USER_DATA_FOLDER"); got != filepath.Join(wantData, "WebView2") {
+	if got := os.Getenv("WEBVIEW2_USER_DATA_FOLDER"); got != filepath.Join(wantData, "cache", "Jvideo", "WebView2") {
 		t.Fatalf("WEBVIEW2_USER_DATA_FOLDER = %q", got)
 	}
 	if got := logDir(); got != filepath.Join(wantData, "config", "Jvideo", "logs") {
 		t.Fatalf("logDir() = %q", got)
+	}
+	// Everything stays inside the two folders the uninstaller removes.
+	owned := portabledata.OwnedDirs(exeDir)
+	for _, p := range []string{settingsFile(), setPaths[mygo.PathUserData], setPaths[mygo.PathCache], setPaths[mygo.PathLogs], os.Getenv("WEBVIEW2_USER_DATA_FOLDER")} {
+		if !strings.HasPrefix(p, owned[0]+string(filepath.Separator)) && p != owned[0] && !strings.HasPrefix(p, owned[1]+string(filepath.Separator)) && p != owned[1] {
+			t.Fatalf("%s is outside Jvideo's portable folders %v", p, owned)
+		}
 	}
 	// Jvideo leaves the system's folders alone: the WebView2 Runtime and the
 	// external players are found under LocalAppData, and children inherit it.

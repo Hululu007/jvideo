@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -144,27 +143,21 @@ var biliDLQualityOptions = []biliDLQualityOption{
 	{16, "360P"},
 }
 
-var (
-	biliDLPickerQNMu sync.Mutex
-	biliDLPickerQN   = map[*biliApp]int{}
-)
-
+// The picker's quality choice lives on biliApp (dlPickerQN), so it goes
+// with the Bilibili state when the module closes instead of pinning it in a
+// package-level map.
 func biliGetPickerQN(b *biliApp) int {
 	if b == nil {
 		return 0
 	}
-	biliDLPickerQNMu.Lock()
-	defer biliDLPickerQNMu.Unlock()
-	return biliDLPickerQN[b]
+	return b.dlPickerQN
 }
 
 func biliSetPickerQN(b *biliApp, qn int) {
 	if b == nil {
 		return
 	}
-	biliDLPickerQNMu.Lock()
-	defer biliDLPickerQNMu.Unlock()
-	biliDLPickerQN[b] = qn
+	b.dlPickerQN = qn
 }
 
 func biliDownloadWantQN(b *biliApp, bp *biliPlayer) string {
@@ -1351,16 +1344,20 @@ func (a *app) biliPlayLocalFile(dst, title, author, bvid string) {
 			})
 		}
 		bp.subtitles = tracks
-		bp.activeSubIdx = 0
-		cues := make([]bili.SubtitleCue, 0, len(subFiles[0].Cues))
-		for _, cue := range subFiles[0].Cues {
-			cues = append(cues, bili.SubtitleCue{
-				From: cue.From,
-				To:   cue.To,
-				Text: cue.Text,
-			})
+		bp.localSubCues = make([][]bili.SubtitleCue, len(subFiles))
+		for i, sf := range subFiles {
+			cues := make([]bili.SubtitleCue, 0, len(sf.Cues))
+			for _, cue := range sf.Cues {
+				cues = append(cues, bili.SubtitleCue{
+					From: cue.From,
+					To:   cue.To,
+					Text: cue.Text,
+				})
+			}
+			bp.localSubCues[i] = cues
 		}
-		bp.subCues = cues
+		bp.activeSubIdx = 0
+		bp.subCues = bp.localSubCues[0]
 	}
 
 	p := &biliPage{
@@ -1374,13 +1371,34 @@ func (a *app) biliPlayLocalFile(dst, title, author, bvid string) {
 		b.stack = append(b.stack, p)
 	}
 	b.player = bp
+	bp.localPath = dst
+	a.biliOpenLocalStream(bp, 0)
+}
 
+// biliOpenLocalStream (re)opens a local player's file at resume. It is the
+// local counterpart of biliLoadStream: a local player has no CID, so after
+// the tray hibernation, a suspend or a page over it, biliEnsurePlayerResumed
+// comes back here, keeping the position and paused state it left with. A
+// player that is replaced, released or cancelled before the file opens has
+// its late result closed.
+func (a *app) biliOpenLocalStream(bp *biliPlayer, resume time.Duration) {
+	b := a.bili
+	if b == nil || bp == nil || bp.localPath == "" {
+		return
+	}
+	if !onDiskFile(bp.localPath) {
+		bp.errMsg = "本地文件不存在，可能已被移动或删除"
+		return
+	}
+	if bp.cancel != nil {
+		bp.cancel()
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	bp.cancel = cancel
 	bp.loading = true
 	bp.loadGen++
 	gen := bp.loadGen
-	playURL := a.lv.files.playURL(dst)
+	playURL := a.lv.files.playURL(bp.localPath)
 	native := a.win != nil && media.NativeAvailable
 	openFn := a.biliStreamOpener("")
 	pauseOnOpen := a.pauseOnOpen()
@@ -1409,12 +1427,34 @@ func (a *app) biliPlayLocalFile(dst, title, author, bvid string) {
 				speed = 1
 			}
 			bp.applySpeed(speed)
-			bp.paused = pauseOnOpen()
-			if bp.paused {
-				bp.pauseMedia()
+			startPos := resume
+			if dur := bp.duration(); dur > 2*time.Second && startPos >= dur-time.Second {
+				startPos = 0
+			}
+			if startPos > 0 {
+				bp.seekMedia(startPos)
 			} else {
+				bp.lastAt = 0
+				bp.resume = 0
+			}
+			volumeNow.Store(a.loudness())
+			if bp.resumePaused || pauseOnOpen() {
+				bp.resumePaused = false
+				bp.paused = true
+				bp.pauseMedia()
+				if bp.pl.live != nil {
+					bp.pl.live.SetMuted(a.muted)
+					bp.pl.live.SetVolume(a.loudness())
+				}
+				if cp, ok := bp.pl.vp.(hgClockPlayer); ok {
+					cp.SetMuted(a.muted)
+					cp.SetVolume(a.loudness())
+				}
+			} else {
+				bp.paused = false
 				bp.playMedia(a.sound(modeBili))
 			}
+			a.syncFollowAway()
 		})
 	}()
 }

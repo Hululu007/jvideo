@@ -499,10 +499,11 @@ type app struct {
 	globalPlayErr       string
 	globalPausedSide    bool
 	globalPausedBoth    bool
-	biliAutoPipActive   bool    // true when the active 小窗 was opened automatically by Bilibili navigation
-	alwaysOnTop         bool    // 窗口置顶: session-only, resets to false on restart
-	seeThrough          float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
-	seeThroughUnpinned  bool    // 未置顶时也应用透明度: the main window is see-through pinned or not (#485); off keeps the old pinned-only rule
+	biliAutoPipActive   bool                                  // true when the active 小窗 was opened automatically by Bilibili navigation
+	alwaysOnTop         bool                                  // 窗口置顶: session-only, resets to false on restart
+	seeThrough          float64                               // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
+	seeThroughUnpinned  bool                                  // 未置顶时也应用透明度: the main window is see-through pinned or not (#485); off keeps the old pinned-only rule
+	onSyncAlwaysOnTop   func(mainOpacity, pipOpacity float64) // optional test observer for syncAlwaysOnTop
 	// closeAction controls what closing the main window does (ask / tray / quit);
 	// closeToTray is kept in sync as a legacy alias for closeActionTray.
 	// quitting is set once a quit is under way, which closes it all the same.
@@ -1910,6 +1911,9 @@ func (a *app) syncAlwaysOnTop() {
 		if !a.stealth.hides(a.pip) {
 			a.pip.SetOpacity(1 - a.seeThrough)
 		}
+	}
+	if a.onSyncAlwaysOnTop != nil {
+		a.onSyncAlwaysOnTop(a.mainWindowOpacity(), 1-a.seeThrough)
 	}
 }
 

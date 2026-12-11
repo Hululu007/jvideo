@@ -241,6 +241,12 @@ type biliPlayer struct {
 	paused       bool
 	resumePaused bool
 	resume       time.Duration
+	// localPath is the downloaded file a local player plays (#479); it has
+	// no CID, so resuming reopens this file instead of a stream.
+	localPath string
+	// localSubCues are the cues of each local subtitle track, by index of
+	// subtitles; choosing a track never fetches anything for a local player.
+	localSubCues [][]bili.SubtitleCue
 	lastAt       time.Duration
 	seekTo       time.Duration
 	seeking      bool
@@ -1433,6 +1439,10 @@ func (a *app) biliEnsurePlayerResumed() {
 	if bp.pl.vp != nil || bp.loading || bp.detailLoading || (bp.pgcAuto && !bp.pgcStarted) || bp.errMsg != "" || bp.finished {
 		return
 	}
+	if bp.localPath != "" {
+		a.biliOpenLocalStream(bp, bp.resume)
+		return
+	}
 	if cid := bp.currentCID(); cid > 0 {
 		a.biliLoadStream(bp, cid, bp.resume)
 	}
@@ -1449,6 +1459,9 @@ func (a *app) biliHidePlayer() {
 	if bp.pl.vp != nil && !bp.finished {
 		bp.resume = bp.currentPos()
 		a.biliReportProgress(bp, bp.resume, true)
+	}
+	if bp.paused {
+		bp.resumePaused = true
 	}
 	bp.releasePlayer()
 	a.dropPicture(modeBili)

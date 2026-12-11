@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -459,7 +460,7 @@ func TestSettingsDownloadDanmakuFormatAndBatchConvertXMLToASS(t *testing.T) {
 		{At: 3 * time.Second, Mode: 1, Color: 0xFFFFFF, Text: "不应覆盖"},
 	})
 	existingASSPath := filepath.Join(dlRoot, "existing.ass")
-	const sentinelASS = "[Script Info]\n; custom existing ass\n"
+	const sentinelASS = "[Script Info]\n; custom existing ass\n[Events]\nDialogue: 0,0:00:00.00,0:00:05.00,Default,,0,0,0,,custom\n"
 	if err := os.WriteFile(existingASSPath, []byte(sentinelASS), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -566,4 +567,164 @@ func TestSettingsDownloadDanmakuFormatAndBatchConvertXMLToASS(t *testing.T) {
 	waitUntil(t, a, tt, "empty dir toast shown", func() bool {
 		return !a.dl.convertingASS && tt.HasText("当前下载目录没有待转换的 XML 弹幕")
 	})
+}
+
+// Non-danmaku XML with another root (e.g. <items> carrying compatible <d p="...">
+// attributes) or malformed entries must never be parsed or converted; invalid
+// existing .ass files (empty, truncated without [Events], garbage) are replaced
+// while valid existing .ass files are skipped (#473).
+func TestDanmakuXMLValidationAndInvalidASSReplacement(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+
+	foreignRoot := `<?xml version="1.0" encoding="UTF-8"?><items><d p="1.5,1,25,16777215,1700000000,0,abc,1">not danmaku</d></items>`
+	if looksLikeDanmakuXML([]byte(foreignRoot)) {
+		t.Fatal("<items> root must not match looksLikeDanmakuXML")
+	}
+	if entries := parseDanmakuXML([]byte(foreignRoot)); len(entries) != 0 {
+		t.Fatalf("parseDanmakuXML(<items>) returned %d entries, want 0", len(entries))
+	}
+
+	namespacedRoot := `<?xml version="1.0" encoding="UTF-8"?><i xmlns="urn:example:other"><d p="1.5,1,25,16777215">ns</d></i>`
+	if looksLikeDanmakuXML([]byte(namespacedRoot)) || len(parseDanmakuXML([]byte(namespacedRoot))) != 0 {
+		t.Fatal("namespaced <i> root must be rejected")
+	}
+
+	badAttr := `<?xml version="1.0" encoding="UTF-8"?><i><d p="1.5,1,25,16777215">ok</d><d p="bad,fields">broken</d></i>`
+	if looksLikeDanmakuXML([]byte(badAttr)) {
+		t.Fatal("<i> with malformed <d p> must fail looksLikeDanmakuXML")
+	}
+	missingAttr := `<?xml version="1.0" encoding="UTF-8"?><i><d>no p attr</d></i>`
+	if looksLikeDanmakuXML([]byte(missingAttr)) {
+		t.Fatal("<i> with missing p attr must fail looksLikeDanmakuXML")
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "foreign.xml"), []byte(foreignRoot), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "namespaced.xml"), []byte(namespacedRoot), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "badattr.xml"), []byte(badAttr), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Truncated/corrupt .ass files beside valid danmaku XML must be replaced.
+	writeDanmakuXMLSidecar(filepath.Join(dir, "truncated.mp4"), 1, []danmakuXMLEntry{
+		{At: time.Second, Mode: 1, Color: 0xFFFFFF, Text: "替换截断文件"},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "truncated.ass"), []byte("[Script Info]\nTitle: cut\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeDanmakuXMLSidecar(filepath.Join(dir, "garbage.mp4"), 2, []danmakuXMLEntry{
+		{At: 2 * time.Second, Mode: 1, Color: 0xFFFFFF, Text: "替换损坏文件"},
+	})
+	if err := os.WriteFile(filepath.Join(dir, "garbage.ass"), []byte("not an ass file"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// Valid .ass with UTF-8 BOM must be skipped and kept intact.
+	writeDanmakuXMLSidecar(filepath.Join(dir, "valid_bom.mp4"), 3, []danmakuXMLEntry{
+		{At: 3 * time.Second, Mode: 1, Color: 0xFFFFFF, Text: "不应覆盖"},
+	})
+	const bomASS = "\xef\xbb\xbf[Script Info]\nTitle: keep\n[Events]\nDialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,keep\n"
+	if err := os.WriteFile(filepath.Join(dir, "valid_bom.ass"), []byte(bomASS), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	converted, skipped, err := convertDirDanmakuXMLToASS(dir)
+	if err != nil {
+		t.Fatalf("convertDirDanmakuXMLToASS: %v", err)
+	}
+	if converted != 2 || skipped != 1 {
+		t.Fatalf("got (%d, %d), want (2, 1)", converted, skipped)
+	}
+	for _, untouched := range []string{"foreign.ass", "namespaced.ass", "badattr.ass"} {
+		if onDiskFile(filepath.Join(dir, untouched)) {
+			t.Fatalf("unexpectedly generated %s", untouched)
+		}
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "truncated.ass")); err != nil || !validASSSidecar(raw) || !strings.Contains(string(raw), "替换截断文件") {
+		t.Fatalf("truncated.ass not replaced cleanly: err=%v raw=%q", err, raw)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "garbage.ass")); err != nil || !validASSSidecar(raw) || !strings.Contains(string(raw), "替换损坏文件") {
+		t.Fatalf("garbage.ass not replaced cleanly: err=%v raw=%q", err, raw)
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "valid_bom.ass")); err != nil || string(raw) != bomASS {
+		t.Fatalf("valid_bom.ass was modified: err=%v raw=%q", err, raw)
+	}
+}
+
+// Concurrent download sidecar writes and batch XML->ASS conversion targeting
+// the same path must never fail with rename collisions or leave .part files (#473).
+func TestSidecarConcurrentWriteAndBatchConvert(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	videoDst := filepath.Join(dir, "race_video.mp4")
+	xmlEntries := []danmakuXMLEntry{
+		{At: time.Second, Mode: 1, Color: 0xFFFFFF, Text: "初始弹幕"},
+		{At: 2 * time.Second, Mode: 5, Color: 0x00FF00, Text: "并发测试"},
+	}
+	writeDanmakuXMLSidecar(videoDst, 77, xmlEntries)
+
+	assPath := filepath.Join(dir, "race_video.ass")
+	downloadASS := formatDanmakuASS([]danmakuXMLEntry{
+		{At: time.Second, Mode: 1, Color: 0xFF0000, Text: "下载写入弹幕"},
+	})
+
+	const workers = 6
+	const iters = 25
+	var wg sync.WaitGroup
+	errs := make(chan error, workers*iters)
+
+	for range workers / 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range iters {
+				if err := writeSidecarAtomic(assPath, downloadASS); err != nil {
+					errs <- err
+				}
+			}
+		}()
+	}
+	for range workers / 2 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range iters {
+				if i%5 == 0 {
+					// Periodically remove or corrupt target to force batch convert writes too.
+					unlock := lockSidecar(assPath)
+					_ = os.Remove(assPath)
+					unlock()
+				}
+				if _, _, err := convertDirDanmakuXMLToASS(dir); err != nil {
+					errs <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent sidecar write/convert error: %v", err)
+	}
+
+	// Ensure a final convert leaves a valid .ass and zero .part leftovers.
+	if _, _, err := convertDirDanmakuXMLToASS(dir); err != nil {
+		t.Fatalf("final convert: %v", err)
+	}
+	raw, err := os.ReadFile(assPath)
+	if err != nil || !validASSSidecar(raw) {
+		t.Fatalf("final ASS invalid: err=%v raw=%q", err, raw)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), ".part") {
+			t.Fatalf("leftover temp file: %s", e.Name())
+		}
+	}
 }

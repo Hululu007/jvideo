@@ -421,6 +421,7 @@ func (a *app) loadSettings(file string) {
 	a.setAISubAuto(s.AISubAuto)
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
 	a.seeThroughUnpinned = s.SeeThroughUnpinned
+	a.syncAlwaysOnTop() // sync already-open windows on restoreSettings (#485)
 	if slices.ContainsFunc(pipShapes, func(p struct{ value, label string }) bool { return p.value == s.PipShape }) {
 		a.pipShape = s.PipShape
 	}
@@ -433,8 +434,16 @@ func (a *app) loadSettings(file string) {
 		a.setCloseAction(closeActionAsk)
 	}
 	a.minimizeToTray, a.trayKeepsPlaying = s.MinimizeToTray, s.TrayKeepsPlaying
-	a.alwaysShowTray = s.AlwaysShowTray
-	a.syncTray() // 托盘图标常驻 (#503); before the window, Run calls it again
+	// Sync tray lifecycle on settings load/restore (#503): turning 常驻 off
+	// tears down a resident tray icon (or drops it on show if in tray), while
+	// leaving it off preserves the legacy tray-stays-until-quit behavior.
+	if s.AlwaysShowTray {
+		a.setAlwaysShowTray(true)
+	} else if a.alwaysShowTray {
+		a.setAlwaysShowTray(false)
+	} else {
+		a.syncTray() // before the window, Run calls it again
+	}
 	a.commentsW = max(0, s.CommentsWidth)
 	a.commentsBelow = s.CommentsBelow
 	a.commentsH = max(0, s.CommentsHeight)
@@ -2047,18 +2056,10 @@ func (a *app) settingsBody(c *ui.Context) {
 			a.dyDockSettings(c, group, row)
 		}
 
-		group("各频道专属选项", func() {
-			if a.isModeEnabled(modeDouyin) {
-				startPageRow("startPage", "抖音启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", "启动默认页选择", douyinStartPages, &a.startPage)
-				q := a.quality
-				if q == "" {
-					q = "智能"
-				}
-				row("抖音默认清晰度", "智能：按网速自动选择", func() {
-					if trSelect(c.Key("quality"), &q, qualityChoices).Width(120).Label(tl("清晰度")).Changed() {
-						a.setQuality(q)
-					}
-				})
+		// Downloads work in 抖音, 红果短剧 and 哔哩哔哩, so their options show
+		// whenever any of them is on, not only with 抖音 (#473, #479).
+		if a.isModeEnabled(modeDouyin) || a.isModeEnabled(modeHongguo) || a.isModeEnabled(modeBili) {
+			group("下载", func() {
 				dlDir, _, custom, _ := a.resolvedDownloadDir()
 				dirNote := "默认：系统「下载」文件夹"
 				if dlDir != "" {
@@ -2131,6 +2132,21 @@ func (a *app) settingsBody(c *ui.Context) {
 						b.Disabled(true)
 					} else if b.Clicked() {
 						a.startBatchConvertDanmakuASS()
+					}
+				})
+			})
+		}
+
+		group("各频道专属选项", func() {
+			if a.isModeEnabled(modeDouyin) {
+				startPageRow("startPage", "抖音启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", "启动默认页选择", douyinStartPages, &a.startPage)
+				q := a.quality
+				if q == "" {
+					q = "智能"
+				}
+				row("抖音默认清晰度", "智能：按网速自动选择", func() {
+					if trSelect(c.Key("quality"), &q, qualityChoices).Width(120).Label(tl("清晰度")).Changed() {
+						a.setQuality(q)
 					}
 				})
 			}

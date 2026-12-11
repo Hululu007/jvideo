@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -102,20 +103,44 @@ func sanitizeLangCode(lang string) string {
 	return out
 }
 
-// writeSidecarAtomic writes data to dst via dst.part and renames atomically,
-// never leaving a partial file on error.
-func writeSidecarAtomic(dst string, data []byte) (err error) {
+// sidecarLocks serializes the writers of one sidecar path in this process:
+// a download saving <video>.ass and 批量转换 making the same file take turns,
+// so a check made under the lock still holds when the file is published.
+var sidecarLocks sync.Map // cleaned path -> *sync.Mutex
+
+func lockSidecar(dst string) func() {
+	key := filepath.Clean(dst)
+	if abs, err := filepath.Abs(key); err == nil {
+		key = abs
+	}
+	mu, _ := sidecarLocks.LoadOrStore(key, &sync.Mutex{})
+	m := mu.(*sync.Mutex)
+	m.Lock()
+	return m.Unlock
+}
+
+// writeSidecarAtomic writes data to a temporary <name>.*.part beside dst and
+// renames it over dst, never leaving a partial file on error. Each writer
+// has its own temporary file, so writers of one path never share a .part.
+func writeSidecarAtomic(dst string, data []byte) error {
 	if dst == "" || len(data) == 0 {
 		return nil
 	}
+	unlock := lockSidecar(dst)
+	defer unlock()
+	return writeSidecarLocked(dst, data)
+}
+
+// writeSidecarLocked is writeSidecarAtomic for a caller holding dst's lock.
+func writeSidecarLocked(dst string, data []byte) (err error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
-	part := dst + ".part"
-	f, err := os.Create(part)
+	f, err := os.CreateTemp(filepath.Dir(dst), filepath.Base(dst)+".*.part")
 	if err != nil {
 		return err
 	}
+	part := f.Name()
 	defer func() {
 		if err != nil {
 			_ = f.Close()
@@ -129,6 +154,9 @@ func writeSidecarAtomic(dst string, data []byte) (err error) {
 		return err
 	}
 	if err = f.Close(); err != nil {
+		return err
+	}
+	if err = os.Chmod(part, 0o644); err != nil {
 		return err
 	}
 	return os.Rename(part, dst)
@@ -678,39 +706,55 @@ type localSubtitleSidecar struct {
 	Cues  []subtitleSRTCue
 }
 
-// parseDanmakuXML parses a Bilibili-compatible XML danmaku sidecar (<d p="...">text</d>)
-// into sorted danmakuXMLEntry items (#479).
-func parseDanmakuXML(raw []byte) []danmakuXMLEntry {
-	type xmlEntry struct {
-		P    string `xml:"p,attr"`
-		Text string `xml:",chardata"`
+// danmakuXMLDoc is a Bilibili danmaku document: root <i> with <d p="...">
+// entries.
+type danmakuXMLDoc struct {
+	XMLName xml.Name
+	Entries []struct {
+		P    *string `xml:"p,attr"`
+		Text string  `xml:",chardata"`
+	} `xml:"d"`
+}
+
+// decodeDanmakuXML reads raw as a danmaku document. ok is false unless the
+// root element is <i>; well reports whether it has entries and every <d>
+// carries a p attribute of at least 4 numeric fields (time, mode, size, color).
+func decodeDanmakuXML(raw []byte) (entries []danmakuXMLEntry, ok, well bool) {
+	var doc danmakuXMLDoc
+	if err := xml.Unmarshal(raw, &doc); err != nil || doc.XMLName.Local != "i" || doc.XMLName.Space != "" {
+		return nil, false, false
 	}
-	type xmlDoc struct {
-		Entries []xmlEntry `xml:"d"`
-	}
-	var doc xmlDoc
-	if err := xml.Unmarshal(raw, &doc); err != nil {
-		return nil
-	}
+	well = len(doc.Entries) > 0
 	out := make([]danmakuXMLEntry, 0, len(doc.Entries))
 	for _, e := range doc.Entries {
+		if e.P == nil {
+			well = false
+			continue
+		}
+		parts := strings.Split(*e.P, ",")
+		if len(parts) < 4 {
+			well = false
+			continue
+		}
+		sec, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		if err != nil || sec < 0 || math.IsInf(sec, 0) || math.IsNaN(sec) {
+			well = false
+			continue
+		}
+		mode, merr := strconv.Atoi(strings.TrimSpace(parts[1]))
+		_, serr := strconv.Atoi(strings.TrimSpace(parts[2]))
+		colorU64, cerr := strconv.ParseUint(strings.TrimSpace(parts[3]), 10, 32)
+		if merr != nil || serr != nil || cerr != nil {
+			well = false
+			continue
+		}
 		text := strings.TrimSpace(e.Text)
 		if text == "" {
 			continue
 		}
-		parts := strings.Split(e.P, ",")
-		if len(parts) < 4 {
-			continue
-		}
-		sec, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
-		if err != nil || sec < 0 {
-			continue
-		}
-		mode, _ := strconv.Atoi(strings.TrimSpace(parts[1]))
 		if mode <= 0 {
 			mode = 1
 		}
-		colorU64, _ := strconv.ParseUint(strings.TrimSpace(parts[3]), 10, 32)
 		color := uint32(colorU64)
 		if color == 0 {
 			color = 0xFFFFFF
@@ -735,7 +779,18 @@ func parseDanmakuXML(raw []byte) []danmakuXMLEntry {
 	sort.SliceStable(out, func(i, j int) bool {
 		return out[i].At < out[j].At
 	})
-	return out
+	return out, true, well
+}
+
+// parseDanmakuXML parses a Bilibili-compatible XML danmaku sidecar (<i> root,
+// <d p="...">text</d> entries) into sorted danmakuXMLEntry items (#479).
+// Documents with another root are not danmaku and give nothing.
+func parseDanmakuXML(raw []byte) []danmakuXMLEntry {
+	entries, ok, _ := decodeDanmakuXML(raw)
+	if !ok {
+		return nil
+	}
+	return entries
 }
 
 // parseASSTimestamp parses an ASS timestamp (H:MM:SS.cc) into a time.Duration.
@@ -881,10 +936,21 @@ func loadLocalDanmakuSidecar(videoDst string) []danmakuXMLEntry {
 	return nil
 }
 
-// looksLikeDanmakuXML performs a fast structural check so unrelated XML files
-// (e.g. NFO/media-server metadata) are never misidentified as danmaku.
+// looksLikeDanmakuXML checks the document's structure so unrelated XML
+// files (NFO/media-server metadata, other apps' lists) are never taken for
+// danmaku: the root must be <i> and every <d> a well-formed danmaku entry.
 func looksLikeDanmakuXML(raw []byte) bool {
-	return bytes.Contains(raw, []byte("<i")) && bytes.Contains(raw, []byte("<d "))
+	_, ok, well := decodeDanmakuXML(raw)
+	return ok && well
+}
+
+// validASSSidecar reports whether raw is a usable ASS subtitle file: it
+// starts with [Script Info] and has an [Events] section. An empty, cut or
+// foreign file is replaced by 批量转换 instead of counted as converted.
+func validASSSidecar(raw []byte) bool {
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+	raw = bytes.TrimLeft(raw, " \t\r\n")
+	return bytes.HasPrefix(raw, []byte("[Script Info]")) && bytes.Contains(raw, []byte("[Events]"))
 }
 
 // convertDirDanmakuXMLToASS walks rootDir and converts each Bilibili danmaku
@@ -919,24 +985,25 @@ func convertDirDanmakuXMLToASS(rootDir string) (converted int, skipped int, err 
 			}
 			return nil
 		}
-		if !looksLikeDanmakuXML(raw) {
-			return nil
-		}
-		entries := parseDanmakuXML(raw)
-		if len(entries) == 0 {
+		entries, ok, well := decodeDanmakuXML(raw)
+		if !ok || !well || len(entries) == 0 {
 			return nil
 		}
 		assPath := videoSidecarBase(path) + ".ass"
-		if info, serr := os.Stat(assPath); serr == nil && !info.IsDir() && info.Size() > 0 {
-			skipped++
-			return nil
-		}
 		assData := formatDanmakuASS(entries)
 		if len(assData) == 0 {
 			skipped++
 			return nil
 		}
-		if werr := writeSidecarAtomic(assPath, assData); werr != nil {
+		// Check and publish under the path's lock, so a download writing the
+		// same .ass meanwhile is either seen (and kept) or overwrites this.
+		unlock := lockSidecar(assPath)
+		defer unlock()
+		if existing, rerr := os.ReadFile(assPath); rerr == nil && validASSSidecar(existing) {
+			skipped++
+			return nil
+		}
+		if werr := writeSidecarLocked(assPath, assData); werr != nil {
 			if firstErr == nil {
 				firstErr = werr
 			}

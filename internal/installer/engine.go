@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"douyin/internal/portabledata"
 )
 
 // ErrAppRunning is returned when Jvideo is running in the target folder and
@@ -445,6 +447,16 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 			return fmt.Errorf("无法关闭正在运行的 Jvideo，请手动退出后重试：%w", err)
 		}
 	}
+	if opts.RemoveUserData {
+		// 便携数据模式 (#479) keeps Jvideo's data beside it, in folders it
+		// alone names; whatever else is in data/ stays. Before the app's own
+		// files go, so that a file still held makes the whole uninstall fail
+		// and a retry finds this directory still Jvideo's.
+		emit(0.24, "正在清理便携数据…", dir)
+		if err := portabledata.Remove(dir); err != nil {
+			return fmt.Errorf("删除便携数据失败，请关闭占用文件的程序后重试：%w", err)
+		}
+	}
 	emit(0.30, "正在删除应用文件…", dir)
 	// Keep the ownership record while removing files so a retry can pick up
 	// even if the app executable was already removed.
@@ -481,10 +493,6 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 		}
 	}
 
-	if opts.RemoveUserData {
-		removePortableData(dir)
-	}
-
 	emit(0.95, "正在收尾清理…", "")
 	if err := plat.ScheduleSelfDeleteDir(dir); err != nil {
 		return fmt.Errorf("安排卸载程序清理失败：%w", err)
@@ -492,27 +500,6 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 
 	emit(1.0, "卸载完成", dir)
 	return nil
-}
-
-// Portable data mode (#479) keeps the app's data beside its executable:
-// portable.flag turns it on and data/ holds config, cache, user data and logs.
-const (
-	portableFlagName    = "portable.flag"
-	portableDataDirName = "data"
-)
-
-// removePortableData deletes portable data mode's flag and data folder beside
-// the app, as 删除用户数据 asks. data/ goes only when it is the app's: the
-// flag is there, or it holds the config folder the app makes.
-func removePortableData(dir string) {
-	flag := filepath.Join(dir, portableFlagName)
-	data := filepath.Join(dir, portableDataDirName)
-	_, flagErr := os.Stat(flag)
-	info, cfgErr := os.Stat(filepath.Join(data, "config"))
-	if flagErr == nil || cfgErr == nil && info.IsDir() {
-		_ = os.RemoveAll(data)
-	}
-	_ = os.Remove(flag)
 }
 
 const versionedIconPrefix = "jvideo-icon-"

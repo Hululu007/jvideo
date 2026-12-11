@@ -223,6 +223,9 @@ func ReadEnabledModes(settingsPath string) ([]string, bool) {
 	return norm, true
 }
 
+// NewInstallDanmakuFormat is the 弹幕保存格式 of a new install: ASS + XML.
+const NewInstallDanmakuFormat = "both"
+
 // WriteEnabledModes merges enabledModes into settingsPath atomically while
 // preserving all other existing user preferences. If the saved startup mode is
 // empty or no longer enabled, it is updated to the first enabled mode so Jvideo
@@ -237,11 +240,20 @@ func WriteEnabledModes(settingsPath string, modes []string) error {
 	}
 
 	doc := map[string]any{}
+	fresh := true
 	if raw, err := os.ReadFile(settingsPath); err == nil && len(bytesTrimSpace(raw)) > 0 {
+		fresh = false
 		// Preserve existing fields when valid JSON; fall back cleanly if corrupt.
 		_ = json.Unmarshal(raw, &doc)
 	}
 	doc["enabledModes"] = norm
+	if fresh {
+		// A settings file Jvideo finds on its first start is read as an
+		// upgrade, whose missing 弹幕保存格式 keeps the old XML-only
+		// downloads. The installer writes the first file of a new install,
+		// so it states the new-install default, ASS + XML, itself.
+		doc["downloadDanmakuFormat"] = NewInstallDanmakuFormat
+	}
 
 	curMode, _ := doc["mode"].(string)
 	curCanon := CanonicalFeatureID(curMode)

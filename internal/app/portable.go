@@ -13,11 +13,12 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/dy"
+	"douyin/internal/portabledata"
 )
 
 const (
-	portableFlagFileName = "portable.flag"
-	portableDataDirName  = "data"
+	portableFlagFileName = portabledata.FlagName
+	portableDataDirName  = portabledata.DataDirName
 )
 
 type portablePaths struct {
@@ -142,24 +143,23 @@ func initPortablePaths() portablePaths {
 		return st
 	}
 
+	// Jvideo keeps all of it in the two folders it alone names
+	// (portabledata.OwnedDirs), laid out as the per-user defaults are, so
+	// the uninstaller can remove them without touching the rest of data/.
 	st.active = true
-	st.configRoot = filepath.Join(st.dataDir, "config")
-	st.cacheRoot = filepath.Join(st.dataDir, "cache")
-	userData := filepath.Join(st.dataDir, "userdata")
-	logsDir := filepath.Join(st.dataDir, "logs")
-	st.webviewDir = filepath.Join(st.dataDir, "WebView2")
+	st.configRoot = portabledata.ConfigRoot(anchor)
+	st.cacheRoot = portabledata.CacheRoot(anchor)
+	appConfig := filepath.Join(st.configRoot, portabledata.AppDirName)
+	appCache := filepath.Join(st.cacheRoot, portabledata.AppDirName)
+	logsDir := filepath.Join(appConfig, "logs")
+	st.webviewDir = filepath.Join(appCache, "WebView2")
 
-	for _, d := range []string{
-		filepath.Join(st.configRoot, "Jvideo"),
-		filepath.Join(st.cacheRoot, "Jvideo"),
-		userData,
-		logsDir,
-	} {
+	for _, d := range []string{appConfig, appCache, logsDir} {
 		_ = os.MkdirAll(d, 0o755)
 	}
 
-	portableSetMygoPath(mygo.PathUserData, userData)
-	portableSetMygoPath(mygo.PathCache, st.cacheRoot)
+	portableSetMygoPath(mygo.PathUserData, appConfig)
+	portableSetMygoPath(mygo.PathCache, appCache)
 	portableSetMygoPath(mygo.PathLogs, logsDir)
 
 	if portableGOOS == "windows" && strings.TrimSpace(os.Getenv("WEBVIEW2_USER_DATA_FOLDER")) == "" {

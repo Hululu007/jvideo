@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo"
 )
@@ -251,5 +252,79 @@ func TestTrayMenuActions(t *testing.T) {
 	findItem("退出").Click(nil, nil)
 	if !quitCalled || a.tray != nil {
 		t.Fatalf("tray 退出: quit=%v tray=%v", quitCalled, a.tray)
+	}
+}
+
+// Restoring a settings backup must synchronize the resident tray lifecycle
+// immediately while preserving legacy tray behavior when 常驻 stays off (#503).
+func TestRestoreSettingsSyncsAlwaysShowTray(t *testing.T) {
+	makeBackup := func(alwaysShow bool) []byte {
+		t.Helper()
+		src := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+		src.alwaysShowTray = alwaysShow
+		raw, err := src.settingsBackupJSON(time.Now())
+		if err != nil {
+			t.Fatalf("settingsBackupJSON: %v", err)
+		}
+		return raw
+	}
+
+	backupOff := makeBackup(false)
+	backupOn := makeBackup(true)
+
+	// 1. Resident tray on -> restore backup with alwaysShowTray=false -> tears down immediately.
+	file := filepath.Join(t.TempDir(), "settings.json")
+	factory, created := fakeTrayFactory()
+	a := withRoots(&app{
+		pages:   []*page{stub("推荐", 1)},
+		newTray: factory,
+	})
+	a.loadSettings(file)
+	a.setAlwaysShowTray(true)
+	if a.tray == nil || len(*created) != 1 {
+		t.Fatalf("setup resident tray failed: tray=%v created=%d", a.tray, len(*created))
+	}
+	resident := (*created)[0]
+	if _, err := a.restoreSettings(backupOff); err != nil {
+		t.Fatalf("restoreSettings(off): %v", err)
+	}
+	if a.alwaysShowTray || a.tray != nil || !resident.destroyed {
+		t.Fatalf("restore(off) must tear down resident tray: alwaysShow=%v tray=%v destroyed=%v", a.alwaysShowTray, a.tray, resident.destroyed)
+	}
+
+	// 2. Restore backup with alwaysShowTray=true -> creates resident tray immediately.
+	if _, err := a.restoreSettings(backupOn); err != nil {
+		t.Fatalf("restoreSettings(on): %v", err)
+	}
+	if !a.alwaysShowTray || a.tray == nil || len(*created) != 2 {
+		t.Fatalf("restore(on) must create resident tray: alwaysShow=%v tray=%v created=%d", a.alwaysShowTray, a.tray, len(*created))
+	}
+	second := (*created)[1]
+
+	// 3. While hidden in tray, restore backup with alwaysShowTray=false -> keeps tray until restored, then destroys.
+	a.hideToTray()
+	if _, err := a.restoreSettings(backupOff); err != nil {
+		t.Fatalf("restoreSettings(off while inTray): %v", err)
+	}
+	if a.alwaysShowTray || a.tray != second || second.destroyed {
+		t.Fatalf("restore(off) while hidden must keep tray until show: alwaysShow=%v same=%v destroyed=%v", a.alwaysShowTray, a.tray == second, second.destroyed)
+	}
+	a.showFromTray()
+	if a.tray != nil || !second.destroyed {
+		t.Fatalf("showFromTray after restore(off) must destroy tray: tray=%v destroyed=%v", a.tray, second.destroyed)
+	}
+
+	// 4. Legacy user with alwaysShowTray already off who hid/restored once -> restoring another off backup keeps existing tray.
+	a.hideToTray()
+	a.showFromTray()
+	legacyTray := (*created)[2]
+	if a.tray != legacyTray || legacyTray.destroyed {
+		t.Fatalf("expected legacy tray to stay after showFromTray: same=%v destroyed=%v", a.tray == legacyTray, legacyTray.destroyed)
+	}
+	if _, err := a.restoreSettings(backupOff); err != nil {
+		t.Fatalf("restoreSettings(off->off): %v", err)
+	}
+	if a.alwaysShowTray || a.tray != legacyTray || legacyTray.destroyed {
+		t.Fatalf("restore(off->off) must preserve legacy tray: alwaysShow=%v same=%v destroyed=%v", a.alwaysShowTray, a.tray == legacyTray, legacyTray.destroyed)
 	}
 }
