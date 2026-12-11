@@ -52,8 +52,9 @@ var ErrNoCompatibleDisplayVideo = errors.New("media: no compatible video for the
 // environment's proxy), as TikTok's goes through its proxy and nothing else
 // does; a stream with one always goes through the loopback proxy.
 type StreamOptions struct {
-	Headers    map[string]string
-	DecryptKey []byte // optional 16-byte AES-128-CTR (cenc) key
+	Headers         map[string]string
+	FallbackSources []string // backup upstream URLs tried in order during preflight on failure/403/410/5xx
+	DecryptKey      []byte   // optional 16-byte AES-128-CTR (cenc) key
 	Client     *http.Client
 	DASH       *DASHSource // optional split-track DASH stream bridged to HLS
 	SABR       *SABRSource // optional YouTube SABR stream bridged to HLS
@@ -260,6 +261,7 @@ type idleDeadline struct {
 	mu      sync.Mutex
 	timer   *time.Timer
 	done    bool
+	stopped atomic.Bool
 	expired atomic.Bool
 }
 
@@ -281,6 +283,7 @@ func withIdleDeadline(parent context.Context, idle, maxTotal time.Duration) (con
 		})
 	}
 	stop := func() {
+		d.stopped.Store(true)
 		d.mu.Lock()
 		d.done = true
 		if d.timer != nil {
@@ -293,7 +296,7 @@ func withIdleDeadline(parent context.Context, idle, maxTotal time.Duration) (con
 }
 
 func (d *idleDeadline) bump() {
-	if d == nil || d.idle <= 0 {
+	if d == nil || d.idle <= 0 || d.stopped.Load() {
 		return
 	}
 	d.mu.Lock()
@@ -996,6 +999,35 @@ func queryNamesMP3(rawURL string) bool {
 	return mt == "audio_mpeg" || mt == "audio/mpeg"
 }
 
+func preflightSources(primary string, fallbacks []string, allowPrivate bool) []string {
+	out := make([]string, 0, 1+len(fallbacks))
+	seen := map[string]bool{}
+	add := func(raw string, checkPrivate bool) {
+		raw = strings.TrimSpace(raw)
+		if raw == "" || seen[raw] {
+			return
+		}
+		u, err := url.Parse(raw)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+			return
+		}
+		if checkPrivate && !allowPrivate && isPrivateOrLocalHost(strings.ToLower(u.Hostname())) {
+			return
+		}
+		seen[raw] = true
+		out = append(out, raw)
+	}
+	add(primary, false)
+	for _, fb := range fallbacks {
+		add(fb, true)
+	}
+	return out
+}
+
+func isRetryablePreflightStatus(code int) bool {
+	return code == http.StatusForbidden || code == http.StatusNotFound || code == http.StatusGone || code >= 500
+}
+
 func urlExt(rawURL, fallback string) string {
 	u, err := url.Parse(rawURL)
 	if err != nil {
@@ -1281,29 +1313,64 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 		fallbackExt = ".m3u8"
 	}
 	ext := urlExt(source, fallbackExt)
+	cands := preflightSources(source, opts.FallbackSources, sourcePrivate)
+	setRouteSource := func(cand string) {
+		source = cand
+		ext = urlExt(cand, fallbackExt)
+		route.originSource = cand
+		route.setSource(cand)
+		if u, perr := url.Parse(cand); perr == nil {
+			h := strings.ToLower(u.Hostname())
+			route.sourceHost = h
+			route.sourcePrivate = isPrivateOrLocalHost(h)
+		}
+	}
 
 	if len(opts.DecryptKey) == 16 {
 		keyCopy := append([]byte(nil), opts.DecryptKey...)
-		probeCtx, probeDL, stopProbe := withIdleDeadline(ctx, cencPreflightIdle, cencPreflightMax)
-		defer stopProbe()
-		cencClient := client
-		if vod && !opts.SourceReader && os.Getenv("MYDOUYIN_NO_HEAD_CACHE") != "1" {
-			route.vodCache = defaultVODCache.newRoute(0)
-			route.vodCache.onBytes = route.noteBytes
-			cencClient = wrapClientWithVODCache(client, route.vodCache)
-		} else {
-			cencClient = wrapClientWithProgress(client, nil, route.noteBytes)
+		var (
+			probeCtx   context.Context
+			stopProbe  func()
+			cencClient *http.Client
+			plan       *cencPlan
+			lastErr    error
+		)
+		for _, cand := range cands {
+			setRouteSource(cand)
+			pCtx, pDL, pStop := withIdleDeadline(ctx, cencPreflightIdle, cencPreflightMax)
+			candClient := client
+			if vod && !opts.SourceReader && os.Getenv("MYDOUYIN_NO_HEAD_CACHE") != "1" {
+				route.vodCache = defaultVODCache.newRoute(0)
+				route.vodCache.onBytes = route.noteBytes
+				candClient = wrapClientWithVODCache(client, route.vodCache)
+			} else {
+				candClient = wrapClientWithProgress(client, nil, route.noteBytes)
+			}
+			probeClient := wrapClientWithProgress(candClient, pDL.bump, func(int) {
+				pDL.bump()
+			})
+			p, perr := newCENCPlan(pCtx, probeClient, cand, hdrs, keyCopy)
+			if perr == nil {
+				plan = p
+				probeCtx = pCtx
+				stopProbe = pStop
+				cencClient = candClient
+				break
+			}
+			lastErr = pDL.mapErr(perr)
+			pStop()
+			route.vodCache.Close()
+			route.vodCache = nil
+			if ctx.Err() != nil {
+				break
+			}
 		}
-		probeClient := wrapClientWithProgress(cencClient, probeDL.bump, func(int) {
-			probeDL.bump()
-		})
-		plan, perr := newCENCPlan(probeCtx, probeClient, source, hdrs, keyCopy)
-		if perr != nil {
-			perr = probeDL.mapErr(perr)
+		if plan == nil {
 			route.vodCache.Close()
 			routeCancel()
-			return "", nil, perr
+			return "", nil, lastErr
 		}
+		defer stopProbe()
 		plan.client = cencClient
 		route.plan = plan
 		if ext == ".m3u8" || ext == "" {
@@ -1325,42 +1392,82 @@ func (p *streamProxy) registerAt(ctx context.Context, host, source string, opts 
 	} else {
 		// Preflight check: verify the stream is reachable before starting the native
 		// player, and cache the initial HLS playlist so the player's first GET is free.
-		probeCtx, probeDL, stopProbe := withIdleDeadline(ctx, vodPreflightIdle, vodPreflightMax)
-		defer stopProbe()
-		// The request lives with the route, so that a VOD's body can outlast
-		// the preflight (headRest); until detached, the probe's deadline ends it.
-		reqCtx, reqCancel := context.WithCancel(routeCtx)
-		detach := context.AfterFunc(probeCtx, reqCancel)
-		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, source, nil)
-		if err != nil {
-			routeCancel()
-			return "", nil, err
-		}
-		for k, v := range hdrs {
-			req.Header.Set(k, v)
-		}
-		wantManifest := ext == ".m3u8" || ext == ".mpd"
-		// Native live playback sniffs this response and keeps reading it
-		// after detecting TS or FLV. A one-byte range prevents both.
-		if !wantManifest {
-			if vod {
-				req.Header.Set("Range", "bytes=0-")
-			} else if route.passthrough {
-				req.Header.Set("Range", "bytes=0-0")
+		var (
+			probeCtx     context.Context
+			probeDL      *idleDeadline
+			stopProbe    func()
+			detach       func() bool
+			resp         *http.Response
+			wantManifest bool
+			lastErr      error
+		)
+		for _, cand := range cands {
+			candExt := urlExt(cand, fallbackExt)
+			candWantManifest := candExt == ".m3u8" || candExt == ".mpd"
+			pCtx, pDL, pStop := withIdleDeadline(ctx, vodPreflightIdle, vodPreflightMax)
+			probeClient := wrapClientWithProgress(client, pDL.bump, func(int) {
+				pDL.bump()
+			})
+			// The request lives with the route, so that a VOD's body can outlast
+			// the preflight (headRest); until detached, the probe's deadline ends it.
+			rCtx, rCancel := context.WithCancel(routeCtx)
+			rDetach := context.AfterFunc(pCtx, rCancel)
+			req, rerr := http.NewRequestWithContext(rCtx, http.MethodGet, cand, nil)
+			if rerr != nil {
+				rDetach()
+				rCancel()
+				pStop()
+				lastErr = rerr
+				continue
 			}
+			for k, v := range hdrs {
+				req.Header.Set(k, v)
+			}
+			// Native live playback sniffs this response and keeps reading it
+			// after detecting TS or FLV. A one-byte range prevents both.
+			if !candWantManifest {
+				if vod {
+					req.Header.Set("Range", "bytes=0-")
+				} else if route.passthrough {
+					req.Header.Set("Range", "bytes=0-0")
+				}
+			}
+			r, ferr := fetch(probeClient, req)
+			if ferr != nil {
+				lastErr = pDL.mapErr(ferr)
+				rDetach()
+				rCancel()
+				pStop()
+				if ctx.Err() != nil {
+					break
+				}
+				continue
+			}
+			pDL.bump()
+			if r.StatusCode < 200 || r.StatusCode >= 300 {
+				status := r.StatusCode
+				r.Body.Close()
+				rDetach()
+				rCancel()
+				pStop()
+				lastErr = fmt.Errorf("media: HTTP %d", status)
+				if !isRetryablePreflightStatus(status) || ctx.Err() != nil {
+					break
+				}
+				continue
+			}
+			setRouteSource(cand)
+			wantManifest = candWantManifest
+			probeCtx, probeDL, stopProbe = pCtx, pDL, pStop
+			detach = rDetach
+			resp = r
+			break
 		}
-		resp, err := fetch(client, req)
-		if err != nil {
-			err = probeDL.mapErr(err)
+		if resp == nil {
 			routeCancel()
-			return "", nil, err
+			return "", nil, lastErr
 		}
-		probeDL.bump()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			resp.Body.Close()
-			routeCancel()
-			return "", nil, fmt.Errorf("media: HTTP %d", resp.StatusCode)
-		}
+		defer stopProbe()
 		br := bufio.NewReaderSize(resp.Body, 64<<10)
 		resp.Body = struct {
 			io.Reader

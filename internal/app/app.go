@@ -3562,7 +3562,7 @@ var qualityRank = map[string]int{"4K": 5, "2K": 4, "1080P": 3, "720P": 2, "540P"
 // else the best below it, as 1080P for 4K where the video has none, else
 // Douyin's pick (智能), which has no name. The bar shows its name.
 func videoQuality(v dy.Video, quality string) dy.Quality {
-	pick := dy.Quality{URL: v.PlayURL}
+	pick := dy.Quality{URL: v.PlayURL, BackupURLs: v.PlayBackupURLs}
 	if quality == "" || quality == "智能" {
 		return pick
 	}
@@ -3760,7 +3760,9 @@ func (a *app) build(ctx context.Context, v dy.Video, quality string, resume time
 		}
 		return players{}, lastErr
 	}
-	url, opts := videoQuality(v, quality).URL, a.vodOptions(v)
+	vq := videoQuality(v, quality)
+	url, opts := vq.URL, a.vodOptions(v)
+	opts.FallbackSources = vq.BackupURLs
 	// A native player shows AVPlayerLayer, TikTok's too: a stream opened
 	// with pixels for it would keep a BGRA pool it never reads.
 	var stream *media.Live

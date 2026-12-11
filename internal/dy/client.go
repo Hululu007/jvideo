@@ -133,7 +133,8 @@ type Video struct {
 	AuthorHandle     string // uniqueId / @handle (TikTok profile fallback)
 	AuthorFollow     int    // 0: not following, 1: following, 2: mutual
 	Size             int64
-	PlayURL          string // carries audio; the bit_rate gears named adapt_* are video-only
+	PlayURL          string   // carries audio; the bit_rate gears named adapt_* are video-only
+	PlayBackupURLs   []string // backup HTTP(S) CDN addresses for PlayURL, tried on preflight failure
 	W, H             int
 	Duration         time.Duration
 	Likes, Comments  int
@@ -299,9 +300,10 @@ type SubtitleTrack struct {
 // because Douyin only serves UHD gears in H.265, and only on a machine that
 // decodes HEVC (#127).
 type Quality struct {
-	Name string
-	URL  string
-	Size int64
+	Name       string
+	URL        string
+	Size       int64
+	BackupURLs []string
 }
 
 // login holds the formatted cookie header and tokens extracted from cookies.json.
@@ -365,6 +367,7 @@ type Live struct {
 	Ended          bool
 	Streams        []LiveStream // finest first
 	Viewers        string       // as Douyin says it, 41 or 1.2万
+	FetchedAt      time.Time    // when the stream URLs were parsed or refreshed
 }
 
 type rawStreamURL struct {
@@ -730,7 +733,8 @@ func decodeRoom(raw []byte, onAir bool) (v Video, ok bool) {
 		AuthorUID: r.Owner.ID, AuthorFollow: r.Owner.Follow.Status,
 		Cover: r.Cover.first(), Poster: r.Cover.first(), Avatar: r.Owner.Avatar.first(), Qualities: qualities,
 		Live: &Live{RoomID: r.ID, WebRID: r.Owner.WebRID, OwnerID: r.Owner.ID,
-			HLS: hls, H264HLS: h264, DefaultQuality: defaultQuality, Streams: streams, Viewers: r.Stats.Viewers}}, true
+			HLS: hls, H264HLS: h264, DefaultQuality: defaultQuality, Streams: streams, Viewers: r.Stats.Viewers,
+			FetchedAt: time.Now()}}, true
 }
 
 func liveH264(streamData string) string {
@@ -1210,12 +1214,31 @@ func playURL(top addr, gears []struct {
 	}
 	for _, cl := range qualityClasses {
 		if a, ok := h264ByClass[cl.name]; ok {
-			qs = append(qs, Quality{cl.name, find(a), a.Size})
+			pu := find(a)
+			qs = append(qs, Quality{Name: cl.name, URL: pu, Size: a.Size, BackupURLs: playBackupURLs(a, pu)})
 		} else if a, ok := h265ByClass[cl.name]; ok {
-			qs = append(qs, Quality{cl.name, find(a), a.Size})
+			pu := find(a)
+			qs = append(qs, Quality{Name: cl.name, URL: pu, Size: a.Size, BackupURLs: playBackupURLs(a, pu)})
 		}
 	}
 	return find(best), best, qs
+}
+
+func playBackupURLs(a addr, primary string) []string {
+	var out []string
+	seen := map[string]bool{strings.TrimSpace(primary): true}
+	for _, raw := range a.URLs {
+		u := strings.TrimSpace(raw)
+		if u == "" || seen[u] {
+			continue
+		}
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			continue
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+	return out
 }
 
 type aweme struct {
@@ -1447,7 +1470,7 @@ func videos(list []aweme) []Video {
 		if play == "" {
 			continue
 		}
-		v.PlayURL, v.W, v.H, v.Size, v.Qualities = play, pa.W, pa.H, pa.Size, qs
+		v.PlayURL, v.PlayBackupURLs, v.W, v.H, v.Size, v.Qualities = play, playBackupURLs(pa, play), pa.W, pa.H, pa.Size, qs
 		v.Duration = time.Duration(a.Video.Duration) * time.Millisecond
 		v.Loudness = parseVideoMetaLoudness(a.Video.Meta)
 		out = append(out, v)
