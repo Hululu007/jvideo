@@ -2106,7 +2106,11 @@ func (a *app) biliRenderPlayer(c *ui.Context, b *biliApp, bp *biliPlayer) {
 			return
 		}
 		ui.Row(c.Key("bili-player-row")).Grow(1).MinHeight(0).Padding(4, 14, 12, 14).Gap(14).AlignItems(ui.Stretch).Children(func() {
-			immMain()
+			// Full-height stage; the danmaku composer lives in the auto-hiding
+			// bottom control bar (#547).
+			ui.Column(c.Key("bili-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
+				a.biliStage(c, b, bp, false)
+			})
 			// Right sidebar: 详情 / 选集 / 评论 / 推荐 / 弹幕 on one tab line (#295).
 			if bp.drawerOpen {
 				a.biliDrawer(c, b, bp, a.biliDrawerSideW(winW), true)
@@ -2431,8 +2435,11 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			bp.chaptersOpen = false
 		}
 		bp.clearWas = clear
+		inlineDM := !attachFooter
 		pinned := bp.paused || bp.dragging || bp.errMsg != "" || pipActive ||
-			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.chaptersOpen || bp.coinOpen || bp.favOpen || overBar || overOverlay ||
+			bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.chaptersOpen || bp.coinOpen || bp.favOpen ||
+			(inlineDM && (c.Focused(bp.dmInputBox) || bp.dmSending)) ||
+			overBar || overOverlay ||
 			bp.sponsor.menuOpen || bp.sponsor.hovered || bp.accel.menuOpen
 		wantControls, hideIn := bp.hud.want(now, px, py, over, pinned)
 		if bw == nil {
@@ -2538,7 +2545,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			c.After(controlsHideAfter)
 		}
 
-		a.biliControls(c, bp, at, dur, bounds.W, alpha, wantControls)
+		a.biliControls(c, bp, at, dur, bounds.W, alpha, wantControls, inlineDM)
 		if !clear && bp.pl.vp != nil { // 清屏 shows no bars (#330)
 			a.miniProgress(c, "bili-mini-progress", bp.at, dur, !bp.paused, alpha, pal.accent)
 		}
@@ -2699,7 +2706,7 @@ func (a *app) biliStageStatusOverlay(c *ui.Context, bp *biliPlayer) {
 	}
 }
 
-func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration, w, alpha float32, active bool) {
+func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration, w, alpha float32, active, inlineDM bool) {
 	if alpha <= 0.01 && !active {
 		return
 	}
@@ -2722,18 +2729,27 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 	if inMain {
 		fit = a.fitFor(c, bp.pl.vp, w, base, a.drawerPanel(&bp.drawerOpen, a.biliDrawerSideW(winW)))
 	}
-	// 收起栏 / 展开栏 only in 网页全屏 and 全屏 (#296): elsewhere the
-	// panel's × closes it and the bar under the video opens it again.
-	show := fitBar(w-fit.width(), base, []float32{
-		biliBarDrawer: onOff(theater, float32(61), 0), biliBarPip: onOff(portrait || !inMain, float32(0), 36), biliBarPortrait: onOff(portrait || !inMain, float32(0), 36),
+	// 收起栏 / 展开栏 in 网页全屏 and 全屏 (#296); without a footer below the
+	// stage (#547), show 展开侧栏 once the right panel is closed.
+	var drawerW float32
+	switch {
+	case theater:
+		drawerW = 61
+	case inlineDM && !bp.drawerOpen:
+		drawerW = 76
+	}
+	show, dmInputW := biliBarFit(w-fit.width(), base, [biliBarItems]float32{
+		biliBarDrawer: drawerW, biliBarPip: onOff(portrait || !inMain, float32(0), 36), biliBarPortrait: onOff(portrait || !inMain, float32(0), 36),
 		biliBarNav: onOff(hasMulti, float32(70), 0), biliBarChapters: onOff(hasChapters, chapterBarNeed(w), 0), biliBarSplit: onOff(portrait || !inMain, float32(0), 36), biliBarDownload: onOff(portrait, float32(0), 36), biliBarExt: onOff(portrait, float32(0), 36),
 		biliBarDanmaku: 36, biliBarQuality: 82,
-		biliBarSpeed: 49, biliBarSubtitle: 49, biliBarDanmakuSet: 34, biliBarClear: 73,
-		biliBarSponsor: onOff(strings.TrimSpace(a.sponsor.server) != "", float32(49), 0),
-		biliBarAccel:   onOff(bp.pb.DASH != nil, float32(49), 0),
-		biliBarStealth: onOff(portrait || !inMain, float32(0), 36),
-		biliBarRotate:  onOff(inMain && !portrait && a.canShowRotateButton(), float32(rotationButtonSize+4), 0),
-	})
+		biliBarSpeed: 49, biliBarSubtitle: 49, biliBarDanmakuSet: 34,
+		biliBarDanmakuInput: onOff(inlineDM, float32(biliDMInputMinW+4), 0),
+		biliBarClear:        73,
+		biliBarSponsor:      onOff(strings.TrimSpace(a.sponsor.server) != "", float32(49), 0),
+		biliBarAccel:        onOff(bp.pb.DASH != nil, float32(49), 0),
+		biliBarStealth:      onOff(portrait || !inMain, float32(0), 36),
+		biliBarRotate:       onOff(inMain && !portrait && a.canShowRotateButton(), float32(rotationButtonSize+4), 0),
+	}, inlineDM)
 	col := ui.Column(c.Key("bili-controls")).Absolute().Left(0).Right(0).Bottom(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
 		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.65), 180)
@@ -2787,6 +2803,9 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 				a.danmakuSettingsButton(c, "bili-dm-set", &bp.dmSettingsOpen, func() {
 					bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.subtitleOpen, bp.chaptersOpen, bp.coinOpen = false, false, false, false, false, false
 				})
+			}
+			if show[biliBarDanmakuInput] {
+				a.biliInlineDanmakuInput(c, bp, dmInputW)
 			}
 			if hasChapters && show[biliBarChapters] {
 				a.biliChaptersMenu(c, bp, shown, w)
@@ -2863,8 +2882,44 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			}
 			if theater && show[biliBarDrawer] && chip(c.Key("bili-drawer-toggle"), onOff(bp.drawerOpen, "收起栏", "展开栏"), bp.drawerOpen).Label(tl("切换侧栏")).Clicked() {
 				bp.drawerOpen = !bp.drawerOpen
+			} else if inlineDM && !theater && !bp.drawerOpen && show[biliBarDrawer] && chip(c.Key("bili-open-sidebar"), "展开侧栏", true).Label(tl("展开侧栏")).Clicked() {
+				bp.drawerOpen = true
 			}
 		})
+	})
+}
+
+// biliInlineDanmakuInput renders a compact dark-translucent danmaku composer
+// directly inside the floating bottom control bar when no standalone footer
+// sits below the stage (#547).
+func (a *app) biliInlineDanmakuInput(c *ui.Context, bp *biliPlayer, width float32) {
+	focused := c.Focused(bp.dmInputBox)
+	bg := onOff(focused, ui.RGBA(20, 22, 30, 0.72), ui.RGBA(255, 255, 255, 0.14))
+	bd := onOff(focused, pal.accent.Alpha(0.75), ui.RGBA(255, 255, 255, 0.16))
+	ui.Row(c.Key("bili-bar-dm-input-wrap")).Width(width).Height(30).Radius(8).Clip().
+		Background(bg).Border(1, bd).AlignItems(ui.Center).Children(func() {
+		in := ui.TextInputBase(c.Key("bili-dm-input"), &bp.dmDraft).Bind(&bp.dmInputBox).Grow(1).Shrink(1).MinWidth(0).
+			Padding(0, 8, 0, 10).Placeholder(tl("发一条友好的弹幕吧")).
+			PlaceholderColor(ui.RGBA(255, 255, 255, 0.52)).TextColor(white).CaretColor(pal.accent).
+			FontSize(12).Label(tl("弹幕输入框"))
+		if in.Submitted() {
+			a.biliSendDanmaku(bp)
+		}
+		disabled := bp.dmSending || strings.TrimSpace(bp.dmDraft) == ""
+		sendBtn := ui.ButtonBase(c.Key("bili-dm-send")).Height(30).PaddingX(10).Shrink(0).Center().
+			FocusRing(false).Disabled(disabled).Label(tl("发送弹幕"))
+		if disabled {
+			sendBtn.Background(ui.RGBA(255, 255, 255, 0.10))
+		} else {
+			sendBtn.Background(onOff(sendBtn.Hovered(), pal.accent.Alpha(0.88), pal.accent))
+		}
+		sendBtn.Children(func() {
+			ui.Text(c, tl(onOff(bp.dmSending, "…", "发送"))).FontSize(12).FontWeight(600).
+				TextColor(onOff(disabled, ui.RGBA(255, 255, 255, 0.5), white)).SingleLine()
+		})
+		if sendBtn.Clicked() {
+			a.biliSendDanmaku(bp)
+		}
 	})
 }
 
@@ -2886,16 +2941,52 @@ const (
 	biliBarSpeed
 	biliBarSubtitle
 	biliBarDanmakuSet
+	biliBarDanmakuInput // inline danmaku composer when no footer sits below the stage (#547)
 	biliBarClear
 	biliBarSponsor // 空降 (#278), once a server is set
 	biliBarStealth // 隐身模式 (#370)
 	biliBarRotate
+	biliBarItems
 )
 
 // biliBarBase is what the bar always shows, the time as long as an hour's
 // (measured 2026-11-29): padding, play, time, volume, the two fills, gaps, the
 // least room between.
 const biliBarBase = 20 + 32 + 110 + 33 + 32 + 32 + 5*4 + 8
+
+const (
+	biliDMInputMinW = 120
+	biliDMInputMaxW = 240
+)
+
+// biliBarFit picks which Bilibili control-bar items fit in w and how wide the
+// inline danmaku composer can expand into leftover space. When width is tight
+// the input shrinks down to biliDMInputMinW before hiding cleanly so narrower
+// trailing items can still fit.
+func biliBarFit(w, base float32, widths [biliBarItems]float32, inlineDM bool) (show [biliBarItems]bool, dmW float32) {
+	room := w - base
+	for i, iw := range widths {
+		if i == biliBarDanmakuInput && !inlineDM {
+			continue
+		}
+		if w > 0 && room < iw {
+			if i == biliBarDanmakuInput {
+				continue
+			}
+			break
+		}
+		room -= iw
+		show[i] = true
+	}
+	if show[biliBarDanmakuInput] {
+		if w <= 0 {
+			dmW = biliDMInputMaxW
+		} else {
+			dmW = min(float32(biliDMInputMaxW), float32(biliDMInputMinW)+max(0, room))
+		}
+	}
+	return show, dmW
+}
 
 func (a *app) biliProgress(c *ui.Context, bp *biliPlayer, at, dur time.Duration) {
 	bar := ui.Box(c.Key("bili-progress")).Height(18).Margin(0, 12).Cursor(ui.CursorPointer).Label(tl("进度"))

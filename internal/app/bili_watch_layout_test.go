@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -403,5 +404,341 @@ func TestBiliLiveBarDrawerToggleOnlyInTheater(t *testing.T) {
 	pt.Frame()
 	if len(lp.dm.lane) != 1 || !pt.HasText("深夜电台") {
 		t.Fatalf("live 小窗: %d comments, %q", len(lp.dm.lane), pt.Texts())
+	}
+}
+
+// #547: In immersive watch layout, the danmaku composer moves into the
+// floating bottom control bar (returning 46px height to the rounded stage and
+// auto-hiding when idle while pinning open on focus/hover), whereas classic
+// and comments-below layouts keep the standalone bili-dm-footer unchanged.
+func TestBiliImmersiveMergesDanmakuIntoFloatingBar(t *testing.T) {
+	t.Parallel()
+	var (
+		mu   sync.Mutex
+		sent []string
+	)
+	svc := &stubBiliService{
+		loggedIn: true,
+		account:  bili.Account{MID: 42, Name: "测试号"},
+		sendDanmakuFn: func(_ context.Context, aid, cid int64, _ time.Duration, msg string, _ uint32, _ int) (int64, error) {
+			mu.Lock()
+			sent = append(sent, msg)
+			id := int64(len(sent))
+			mu.Unlock()
+			return id, nil
+		},
+	}
+
+	a, tt := newBiliPlayingApp(t, svc)
+	waitUntil(t, a, tt, "stream ready", func() bool { return a.bili.player != nil && a.bili.player.pl.vp != nil })
+	a.setTheme("light")
+	bp := a.bili.player
+	bp.paused = true
+	bp.drawerOpen = true
+	tt.SetSize(1440, 900)
+
+	// 1. Classic layout keeps the standalone 46px bili-dm-footer below the stage.
+	a.biliWatchLayout = ""
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Access("弹幕开关"); !ok {
+		t.Fatalf("classic layout missing standalone bili-dm-footer toggle 弹幕开关: %q", tt.Texts())
+	}
+	hasLoadedText := func() bool {
+		for _, s := range tt.Texts() {
+			if strings.HasPrefix(s, "已装填 ") {
+				return true
+			}
+		}
+		return false
+	}
+	// Danmaku loads asynchronously after the stream is ready.
+	waitUntil(t, a, tt, "classic footer 已装填 danmaku counter", hasLoadedText)
+	classicPlay, okP := tt.Access("播放")
+	classicProg, okPr := tt.Access("进度")
+	classicDm, okDm := tt.Access("弹幕输入框")
+	if !okP || !okPr || !okDm {
+		t.Fatalf("classic controls missing: play=%v prog=%v dm=%v", okP, okPr, okDm)
+	}
+	if classicDm.Bounds.Y <= classicPlay.Bounds.Y+20 {
+		t.Fatalf("classic 弹幕输入框 (%+v) should sit in footer below player bar 播放 (%+v)", classicDm.Bounds, classicPlay.Bounds)
+	}
+
+	// 2. Comments-below layout also keeps the standalone bili-dm-footer even when immersive is selected.
+	a.biliWatchLayout = "immersive"
+	a.commentsBelow = true
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Access("弹幕开关"); !ok {
+		t.Fatalf("comments-below layout should keep standalone bili-dm-footer")
+	}
+	a.commentsBelow = false
+	tt.Frame()
+	tt.Frame()
+
+	// 3. Immersive layout removes bili-dm-footer, returns 46px to stage height,
+	// rounds all 4 stage corners, and places danmaku input + send inside bili-controls.
+	if _, ok := tt.Access("弹幕开关"); ok {
+		t.Fatalf("immersive layout should remove standalone bili-dm-footer")
+	}
+	if hasLoadedText() {
+		t.Fatalf("immersive layout should not render standalone footer 已装填 counter: %q", tt.Texts())
+	}
+	immPlay, okP := tt.Access("播放")
+	immProg, okPr := tt.Access("进度")
+	immDm, okDm := tt.Access("弹幕输入框")
+	immSend, okSend := tt.Access("发送弹幕")
+	immDmSet, okSet := tt.Access("弹幕设置")
+	if !okP || !okPr || !okDm || !okSend || !okSet {
+		t.Fatalf("immersive floating controls missing: play=%v prog=%v dm=%v send=%v set=%v", okP, okPr, okDm, okSend, okSet)
+	}
+	// bili-player-row has bottom padding 12; bili-controls is 18 (progress) + 44 (row) = 62px tall.
+	// Without the 46px footer, stage bottom reaches 900 - 12 = 888 instead of 842.
+	stageBottom := immProg.Bounds.Y + 62
+	if stageBottom < 884 || stageBottom > 892 {
+		t.Fatalf("immersive stage bottom = %v (prog=%+v), want ~888 (+46px reclaimed from footer)", stageBottom, immProg.Bounds)
+	}
+	if immProg.Bounds.Y <= classicProg.Bounds.Y+100 {
+		t.Fatalf("immersive stage should grow taller than classic: immProgY=%v classicProgY=%v", immProg.Bounds.Y, classicProg.Bounds.Y)
+	}
+	playMidY := immPlay.Bounds.Y + immPlay.Bounds.H/2
+	dmMidY := immDm.Bounds.Y + immDm.Bounds.H/2
+	sendMidY := immSend.Bounds.Y + immSend.Bounds.H/2
+	if dy := dmMidY - playMidY; dy < -4 || dy > 4 {
+		t.Fatalf("immersive 弹幕输入框 (%+v) should sit on the floating control bar row with 播放 (%+v)", immDm.Bounds, immPlay.Bounds)
+	}
+	if dy := sendMidY - playMidY; dy < -4 || dy > 4 {
+		t.Fatalf("immersive 发送弹幕 (%+v) should sit on the floating control bar row with 播放 (%+v)", immSend.Bounds, immPlay.Bounds)
+	}
+	if immDm.Bounds.X <= immDmSet.Bounds.X {
+		t.Fatalf("immersive 弹幕输入框 (%+v) should sit after 弹幕设置 (%+v)", immDm.Bounds, immDmSet.Bounds)
+	}
+	if !immSend.Disabled {
+		t.Fatalf("发送弹幕 should be disabled while draft is empty")
+	}
+
+	// Verify bottom-left corner of bili-stage is rounded in light mode (corner pixel is light bg, inward pixel is dark stage).
+	img := tt.Image()
+	if img == nil {
+		t.Fatal("expected rendered image")
+	}
+	cornerPx := img.RGBAAt(14, 887)
+	innerPx := img.RGBAAt(28, 882)
+	if cornerPx.R < 200 || cornerPx.G < 200 || cornerPx.B < 200 {
+		t.Fatalf("expected rounded bottom-left stage corner to show light bg at (14,887), got rgba(%d,%d,%d,%d)", cornerPx.R, cornerPx.G, cornerPx.B, cornerPx.A)
+	}
+	if innerPx.R > 120 || innerPx.G > 120 || innerPx.B > 120 {
+		t.Fatalf("expected dark stage/control-bar interior at (28,882), got rgba(%d,%d,%d,%d)", innerPx.R, innerPx.G, innerPx.B, innerPx.A)
+	}
+
+	// 4. Typing and sending danmaku from the floating control bar works via both button click and Enter.
+	if err := tt.Click("弹幕输入框"); err != nil {
+		t.Fatalf("click 弹幕输入框: %v", err)
+	}
+	tt.Type("沉浸弹幕测试")
+	tt.Frame()
+	if sendNode, ok := tt.Access("发送弹幕"); !ok || sendNode.Disabled {
+		t.Fatalf("发送弹幕 should enable once text is entered: ok=%v node=%+v", ok, sendNode)
+	}
+	if err := tt.Click("发送弹幕"); err != nil {
+		t.Fatalf("click 发送弹幕: %v", err)
+	}
+	waitUntil(t, a, tt, "first danmaku sent", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sent) == 1 && !bp.dmSending && bp.dmDraft == ""
+	})
+	if err := tt.Click("弹幕输入框"); err != nil {
+		t.Fatalf("refocus 弹幕输入框: %v", err)
+	}
+	tt.Type("回车发送")
+	tt.Key(0, ui.KeyEnter)
+	waitUntil(t, a, tt, "second danmaku sent via Enter", func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(sent) == 2 && !bp.dmSending && bp.dmDraft == ""
+	})
+	mu.Lock()
+	gotSent := append([]string(nil), sent...)
+	mu.Unlock()
+	if len(gotSent) != 2 || gotSent[0] != "沉浸弹幕测试" || gotSent[1] != "回车发送" {
+		t.Fatalf("sent danmaku = %q, want [沉浸弹幕测试 回车发送]", gotSent)
+	}
+
+	// 5. While playing, hovering or focusing the danmaku input pins the floating bar open;
+	// once blurred and pointer moves away/idles, the bar auto-hides completely.
+	bp.paused = false
+	tt.Frame()
+	// Focus is on 弹幕输入框; move pointer out of the stage onto the right drawer and advance well past hide timeout.
+	tt.Move(1300, 300)
+	tt.Frame()
+	tt.Advance(controlsHideAfter + 2*time.Second)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Access("弹幕输入框"); !ok {
+		t.Fatalf("focused 弹幕输入框 failed to pin floating control bar open after idle")
+	}
+
+	// Blur 弹幕输入框 by focusing the top search box while pointer is outside the stage.
+	if err := tt.Click("搜索"); err != nil {
+		t.Fatalf("blur danmaku input via 搜索: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(controlsHideAfter + 500*time.Millisecond)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Access("弹幕输入框"); ok {
+		t.Fatalf("floating danmaku input did not auto-hide after blur and idle")
+	}
+	if _, ok := tt.Access("暂停"); ok {
+		t.Fatalf("floating control bar did not auto-hide after blur and idle")
+	}
+
+	// Moving pointer onto the stage wakes up the floating bar again, and hovering over the danmaku bar pins it open.
+	tt.Move(400, 400)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	wokenDm, ok := tt.Access("弹幕输入框")
+	if !ok {
+		t.Fatalf("pointer move over stage did not wake floating danmaku input")
+	}
+	tt.Move(wokenDm.Bounds.X+wokenDm.Bounds.W/2, wokenDm.Bounds.Y+wokenDm.Bounds.H/2)
+	tt.Frame()
+	tt.Advance(controlsHideAfter + 2*time.Second)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Access("弹幕输入框"); !ok {
+		t.Fatalf("hovering over 弹幕输入框 failed to keep floating bar pinned open")
+	}
+}
+
+// #547: Collapsing the right drawer in immersive mode leaves a working 展开侧栏
+// trigger in the floating control bar (waking on pointer move after auto-hide),
+// and biliBarFit shrinks or hides the inline danmaku input on narrow windows so
+// essential controls never overflow or clip.
+func TestBiliImmersiveCollapsedDrawerReopenAndNarrowFit(t *testing.T) {
+	t.Parallel()
+	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	waitUntil(t, a, tt, "stream ready", func() bool { return a.bili.player != nil && a.bili.player.pl.vp != nil })
+	bp := a.bili.player
+	a.biliWatchLayout = "immersive"
+	bp.drawerOpen = true
+	bp.paused = false
+	tt.SetSize(1280, 800)
+	tt.Frame()
+	tt.Frame()
+
+	// Collapse drawer via its × button.
+	if err := tt.Click("收起侧栏"); err != nil {
+		t.Fatalf("click 收起侧栏: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	if bp.drawerOpen {
+		t.Fatal("expected drawer closed after 收起侧栏")
+	}
+
+	// Let the floating bar auto-hide while playing, then wake it via pointer motion
+	// and reopen the drawer with 展开侧栏.
+	tt.Move(640, 24) // top bar, outside stage
+	tt.Frame()
+	tt.Advance(controlsHideAfter + 500*time.Millisecond)
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Access("展开侧栏"); ok {
+		t.Fatal("展开侧栏 should auto-hide with floating controls while idle")
+	}
+	tt.Move(640, 400)
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("展开侧栏"); err != nil {
+		t.Fatalf("reopen sidebar via 展开侧栏: %v", err)
+	}
+	tt.Frame()
+	if !bp.drawerOpen {
+		t.Fatal("展开侧栏 did not reopen immersive sidebar")
+	}
+	if _, ok := tt.Access("收起侧栏"); !ok {
+		t.Fatal("reopened sidebar missing 收起侧栏")
+	}
+
+	// Measure inline danmaku shrinking and hiding across window widths without clipping essential controls.
+	bp.paused = true
+	assertInsideStage := func(stageRight float32, labels ...string) {
+		t.Helper()
+		for _, label := range labels {
+			ai, ok := tt.Access(label)
+			if !ok {
+				t.Fatalf("control %q missing (stageRight=%v): %q", label, stageRight, tt.Texts())
+			}
+			if ai.Bounds.X+ai.Bounds.W > stageRight+0.5 {
+				t.Fatalf("control %q at %+v overflows stageRight=%v", label, ai.Bounds, stageRight)
+			}
+		}
+	}
+
+	// Wide (1920x900, drawer open): full danmaku input + all essential controls fit.
+	tt.SetSize(1920, 900)
+	tt.Frame()
+	tt.Frame()
+	wideDm, ok := tt.Access("弹幕输入框")
+	if !ok {
+		t.Fatal("弹幕输入框 missing at 1920x900")
+	}
+	assertInsideStage(1920-14-sideW(1920)-14, "播放", "清晰度：720P", "音量", "网页全屏", "全屏", "发送弹幕")
+
+	// Medium (1280x800, drawer open): danmaku input shrinks cleanly while staying usable and within stage.
+	tt.SetSize(1280, 800)
+	tt.Frame()
+	tt.Frame()
+	medDm, ok := tt.Access("弹幕输入框")
+	if !ok {
+		t.Fatal("弹幕输入框 missing at 1280x800")
+	}
+	if medDm.Bounds.W >= wideDm.Bounds.W {
+		t.Fatalf("expected 弹幕输入框 to shrink at 1280x800: medW=%v wideW=%v", medDm.Bounds.W, wideDm.Bounds.W)
+	}
+	assertInsideStage(1280-14-sideW(1280)-14, "播放", "清晰度：720P", "音量", "网页全屏", "全屏", "发送弹幕")
+
+	// Narrow (960x620, drawer open -> ~578px stage): danmaku input hides cleanly while essential controls stay inside stage.
+	tt.SetSize(960, 620)
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Access("弹幕输入框"); ok {
+		t.Fatal("弹幕输入框 should hide cleanly when stage width (~578px) cannot fit it alongside essential controls")
+	}
+	assertInsideStage(960-14-sideW(960)-14, "播放", "清晰度：720P", "音量", "网页全屏", "全屏")
+
+	// Narrow (960x620, drawer closed -> ~932px stage): full stage reclaims room for both 弹幕输入框 and 展开侧栏.
+	bp.drawerOpen = false
+	tt.Frame()
+	tt.Frame()
+	assertInsideStage(960-14, "播放", "弹幕输入框", "发送弹幕", "清晰度：720P", "音量", "网页全屏", "全屏", "展开侧栏")
+
+	// Ultra-narrow non-theater (460x620, leaving auto-theater by hand): 弹幕输入框 hides cleanly
+	// while 展开侧栏 and core controls stay inside the stage and still reopen the sidebar.
+	tt.SetSize(460, 620)
+	tt.Frame()
+	if a.theater {
+		a.toggleTheater()
+	}
+	tt.Frame()
+	tt.Frame()
+	if _, ok := tt.Access("弹幕输入框"); ok {
+		t.Fatal("弹幕输入框 should stay hidden at 460px width")
+	}
+	assertInsideStage(460-14, "播放", "音量", "网页全屏", "全屏", "展开侧栏")
+	if err := tt.Click("展开侧栏"); err != nil {
+		t.Fatalf("narrow 展开侧栏 click: %v", err)
+	}
+	tt.Frame()
+	if !bp.drawerOpen {
+		t.Fatal("narrow 展开侧栏 did not reopen sidebar")
 	}
 }
