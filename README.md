@@ -35,6 +35,10 @@
     <td><img src="website/assets/bilibili.webp" alt="B 站番剧页"><br><b>哔哩哔哩</b></td>
     <td><img src="website/assets/netease.webp" alt="网易云双语歌词"><br><b>网易云音乐</b></td>
   </tr>
+  <tr>
+    <td><img src="website/assets/fanqie.webp" alt="番茄小说书城页"><br><b>番茄小说 · 书城</b></td>
+    <td><img src="website/assets/fanqie-reader.webp" alt="番茄小说双页阅读与段评"><br><b>番茄小说 · 双页阅读</b></td>
+  </tr>
 </table>
 
 <p align="center">
@@ -53,7 +57,7 @@
   </tr>
 </table>
 
-<p align="center"><sub>0.2.1 真实界面，未登录状态。截图中的内容归各自权利人所有。</sub></p>
+<p align="center"><sub>真实界面，未登录状态。截图中的内容归各自权利人所有。</sub></p>
 
 ## 下载安装
 
