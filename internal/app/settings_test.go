@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -957,5 +958,55 @@ func TestSettingsKeysSearchFilter(t *testing.T) {
 	tt.Frame()
 	if !tt.HasText("没有匹配的快捷键") {
 		t.Fatalf("expected empty state for non-matching query: %q", tt.Texts())
+	}
+}
+
+// #504: keys this version does not know (written by a newer one) survive a
+// save, and cleared omitempty fields are not brought back.
+func TestSettingsPreserveUnknownFieldsOnSave(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	initial := `{
+  "autoNext": true,
+  "danmaku": true,
+  "volume": 0.8,
+  "playbackSpeed": 1,
+  "autoUpdate": true,
+  "closeToTray": true,
+  "futureFeatureFlag": true,
+  "futureNumeric": 42,
+  "futureNested": {
+    "endpoint": "https://example.test/v2",
+    "tags": ["alpha", "beta"]
+  }
+}`
+	if err := os.WriteFile(file, []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := defaultSettings
+	s.Volume = 0.55
+	s.CloseToTray = false
+	if err := writeSettings(file, &s); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatalf("unmarshal saved settings: %v\n%s", err, raw)
+	}
+	if got["volume"] != 0.55 {
+		t.Fatalf("volume = %v, want 0.55", got["volume"])
+	}
+	if _, exists := got["closeToTray"]; exists {
+		t.Fatalf("cleared omitempty field closeToTray was resurrected: %v", got["closeToTray"])
+	}
+	if got["futureFeatureFlag"] != true || got["futureNumeric"] != float64(42) {
+		t.Fatalf("unknown scalars lost: %s", raw)
+	}
+	nested, ok := got["futureNested"].(map[string]any)
+	if !ok || nested["endpoint"] != "https://example.test/v2" {
+		t.Fatalf("futureNested = %#v, want preserved object", got["futureNested"])
 	}
 }

@@ -8,9 +8,11 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -535,8 +537,79 @@ func (s settings) clone() settings {
 	return s
 }
 
+// knownSettingsJSONKeys caches the JSON object field names defined on settings
+// so unknown keys from newer app versions can be preserved on save without
+// reviving cleared omitempty fields (#504).
+var knownSettingsJSONKeys = sync.OnceValue(func() map[string]struct{} {
+	t := reflect.TypeFor[settings]()
+	keys := make(map[string]struct{}, t.NumField())
+	for i := range t.NumField() {
+		f := t.Field(i)
+		if !f.IsExported() {
+			continue
+		}
+		tag := f.Tag.Get("json")
+		if tag == "-" {
+			continue
+		}
+		name, _, _ := strings.Cut(tag, ",")
+		if name == "" {
+			name = f.Name
+		}
+		keys[name] = struct{}{}
+	}
+	return keys
+})
+
+func extractUnknownSettingsFields(raw []byte) map[string]json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	var all map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &all); err != nil || len(all) == 0 {
+		return nil
+	}
+	known := knownSettingsJSONKeys()
+	var unknown map[string]json.RawMessage
+	for k, v := range all {
+		if _, ok := known[k]; ok {
+			continue
+		}
+		if unknown == nil {
+			unknown = make(map[string]json.RawMessage)
+		}
+		unknown[k] = slices.Clone(v)
+	}
+	return unknown
+}
+
+// writeSettings saves s over file, keeping the keys a newer (or older)
+// version wrote there that this one does not know (#504).
 func writeSettings(file string, s *settings) error {
-	b, err := json.MarshalIndent(s, "", "  ")
+	var unknown map[string]json.RawMessage
+	if existing, err := os.ReadFile(file); err == nil {
+		unknown = extractUnknownSettingsFields(existing)
+	}
+	var (
+		b   []byte
+		err error
+	)
+	if len(unknown) == 0 {
+		b, err = json.MarshalIndent(s, "", "  ")
+	} else {
+		rawKnown, mErr := json.Marshal(s)
+		if mErr != nil {
+			return mErr
+		}
+		merged := make(map[string]json.RawMessage, len(unknown)+32)
+		if uErr := json.Unmarshal(rawKnown, &merged); uErr != nil {
+			return uErr
+		}
+		for k, v := range unknown {
+			merged[k] = v
+		}
+		b, err = json.MarshalIndent(merged, "", "  ")
+	}
 	if err != nil {
 		return err
 	}
