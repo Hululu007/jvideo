@@ -83,7 +83,6 @@ func serveAuthorTimeline(pinned, chrono []timelinePost) http.HandlerFunc {
 // the playing video lands in the middle with both directions open, and leaves
 // the grid untouched (after a single request) when the video is not found.
 func TestWorksPlayingJumpsToVideo(t *testing.T) {
-	t.Parallel()
 	created := time.Unix(1786357800, 0)
 	from := fmt.Sprint(created.UnixMilli() + 1000)
 
@@ -482,7 +481,6 @@ func TestWorksPlayingStepKeepsScrollSynced(t *testing.T) {
 // creator's full timeline in both directions all the way to pinned/newest and
 // oldest without jumping back to top.
 func TestWorksPlayingJumpCentersAndScrollsUpAndDown(t *testing.T) {
-	t.Parallel()
 	baseSec := int64(1790000000)
 	pinned := []timelinePost{
 		{id: "pin0", sec: baseSec - 500*86400, pinned: true},
@@ -600,7 +598,6 @@ func TestWorksPlayingJumpCentersAndScrollsUpAndDown(t *testing.T) {
 // true newest/pinned work (even after closing the sheet), and stepping DOWN
 // continues all the way to the true oldest work.
 func TestWorksPlayingJumpStepUpAndDownToTrueEnds(t *testing.T) {
-	t.Parallel()
 	baseSec := int64(1790000000)
 	pinned := []timelinePost{{id: "pin0", sec: baseSec - 500*86400, pinned: true}}
 	chrono := make([]timelinePost, 40)
@@ -679,7 +676,6 @@ func TestWorksPlayingJumpStepUpAndDownToTrueEnds(t *testing.T) {
 // closing TA的作品 while the fetch is in flight cancels the pending step so
 // the underlying feed never advances by mistake.
 func TestWorksPlayingStepUpAtZeroWaitsForNewerBatch(t *testing.T) {
-	t.Parallel()
 	baseSec := int64(1790000000)
 	chrono := make([]timelinePost, 30)
 	for i := range chrono {
