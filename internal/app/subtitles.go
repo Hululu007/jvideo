@@ -64,7 +64,7 @@ func (a *app) slotAISubSource(s *slot) aisub.StreamSource {
 	}
 	rawURL := s.v.PlayURL
 	var opts media.StreamOptions
-	if a.aiSub.on || a.aiSub.autoEnable && a.aiSub.cfg.Ready() {
+	if a.aiSub.wantsAI(a.slotAISubKey(s), false) && a.aiSub.cfg.Ready() {
 		if s.v.Live != nil {
 			opts = a.liveOptions()
 		} else {
@@ -102,13 +102,12 @@ func (a *app) subtitleMenu(c *ui.Context, s *slot) {
 			a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false
 		}
 	}
-	key := a.slotAISubKey(s)
 	barMenu(c, "subtitle-menu", b, &a.subtitleOpen, 184, func() {
 		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
 			a.subtitleOpen = false
-			a.setAISubEnabled(false, key)
+			a.setAISubEnabled(false)
 		}
-		a.aiSubMenuItems(c, "dy-sub", key, func() { a.subtitleOpen = false }, nil)
+		a.aiSubMenuItems(c, "dy-sub", func() { a.subtitleOpen = false }, nil)
 		a.subtitleSizeRow(c, "subtitle-size")
 	})
 }

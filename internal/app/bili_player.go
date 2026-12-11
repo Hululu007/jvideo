@@ -2392,7 +2392,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			a.biliSponsorOverlay(c, bp, at, wantControls)
 			a.biliResumeHintOverlay(c, bp, wantControls)
 			subBottom := onOff(wantControls, float32(78), 28)
-			hasNative := bp.activeSubIdx >= 0 && len(bp.subCues) > 0
+			hasNative := bp.activeSubIdx >= 0 && (bp.subLoading || len(bp.subCues) > 0)
 			if !a.syncAndDrawAISubtitle(c, "bili", bp.aiSubSource(), at, bp.paused, hasNative, subBottom, bounds.H) {
 				a.biliSubtitleOverlay(c, bp, at, wantControls, bounds.H)
 			}

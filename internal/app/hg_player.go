@@ -2688,13 +2688,12 @@ func (a *app) hgSubtitleMenu(c *ui.Context, hp *hgPlayer) {
 			hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
 		}
 	}
-	key := hp.aiSubKey()
 	barMenu(c, "hg-subtitle-menu", b, &hp.subtitleOpen, 184, func() {
 		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
 			hp.subtitleOpen = false
-			a.setAISubEnabled(false, key)
+			a.setAISubEnabled(false)
 		}
-		a.aiSubMenuItems(c, "hg-sub", key, func() { hp.subtitleOpen = false }, nil)
+		a.aiSubMenuItems(c, "hg-sub", func() { hp.subtitleOpen = false }, nil)
 		a.subtitleSizeRow(c, "hg-sub-size")
 	})
 }
