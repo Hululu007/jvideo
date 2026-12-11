@@ -123,16 +123,18 @@ type hgPlayer struct {
 	listGen     int
 	fromStart   bool // the list, once loaded, plays from its first episode, not where history left off
 
-	pb            hg.Playback
-	quality       string
-	pl            players
-	loading       bool
-	cancel        context.CancelFunc
-	loadGen       int
-	errInfo       hg.ErrorInfo
-	autoRetried   bool
-	nextRendition int  // zero after the last encode; mirrors share an encode
-	readerRetry   *int // candidate to reopen if Media Engine reports a codec error
+	pb             hg.Playback
+	quality        string
+	pl             players
+	holdPl         players // outgoing episode kept paused during same-series seamless switch until next opens
+	seamlessSwitch bool    // suppress cover flash during same-series episode cut-over (#502)
+	loading        bool
+	cancel         context.CancelFunc
+	loadGen        int
+	errInfo        hg.ErrorInfo
+	autoRetried    bool
+	nextRendition  int  // zero after the last encode; mirrors share an encode
+	readerRetry    *int // candidate to reopen if Media Engine reports a codec error
 
 	paused        bool
 	resumePaused  bool
@@ -211,6 +213,24 @@ func (hp *hgPlayer) episodeNumber(idx int) int {
 	return idx + 1
 }
 
+func (hp *hgPlayer) displayVP() videoPlayer {
+	if hp == nil {
+		return nil
+	}
+	if hp.pl.vp != nil {
+		return hp.pl.vp
+	}
+	return hp.holdPl.vp
+}
+
+func (hp *hgPlayer) releaseHold() {
+	if hp == nil {
+		return
+	}
+	hp.holdPl.close()
+	hp.holdPl = players{}
+}
+
 func (hp *hgPlayer) releasePlayer() {
 	if hp == nil {
 		return
@@ -223,6 +243,8 @@ func (hp *hgPlayer) releasePlayer() {
 	hp.loadGen++
 	hp.pl.close()
 	hp.pl = players{}
+	hp.releaseHold()
+	hp.seamlessSwitch = false
 	hp.seeking = false
 	hp.endStallSince = time.Time{}
 }
@@ -837,7 +859,26 @@ func (a *app) hgPlayEpisode(idx int) {
 	if hp.pl.vp != nil && !hp.finished {
 		a.hgCheckpoint(true)
 	}
-	hp.releasePlayer()
+	// On same-series seamless transitions (no vertical cover slide active), keep
+	// the outgoing player paused on its last frame until the next episode opens,
+	// avoiding cover flash and vertical bounce (#502).
+	if a.slide == nil && hp.pl.vp != nil {
+		if hp.cancel != nil {
+			hp.cancel()
+			hp.cancel = nil
+		}
+		hp.pauseMedia()
+		hp.releaseHold()
+		hp.holdPl = hp.pl
+		hp.pl = players{}
+		hp.loading = false
+		hp.loadGen++
+		hp.seeking = false
+		hp.endStallSince = time.Time{}
+		hp.seamlessSwitch = true
+	} else {
+		hp.releasePlayer()
+	}
 
 	hp.epIdx = idx
 	hp.epGroup = idx / hgEpisodeGroupSize
@@ -1294,12 +1335,18 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 			cancel()
 			hp.pb, hp.nextRendition, hp.readerRetry = pb, nextRendition, readerRetry
 			if err != nil {
+				hp.releaseHold()
+				hp.seamlessSwitch = false
 				pl.close()
 				log.Printf("hongguo: play %s: %v", hp.series.ID, err)
 				hp.errInfo = hgClassifyPlaybackError(pb, err)
 				return
 			}
+			hp.releaseHold()
 			hp.pl = pl
+			if videoPictureReady(pl.vp) {
+				hp.seamlessSwitch = false
+			}
 			hp.errInfo = hg.ErrorInfo{}
 			hp.finished = false
 
@@ -1454,6 +1501,21 @@ func (a *app) hgTogglePlay() {
 	a.syncFollowAway()
 }
 
+// hgPlayEpisodeSeamless cuts directly to episodes[idx] in the same series
+// without a vertical slide animation (#502).
+func (a *app) hgPlayEpisodeSeamless(idx int) {
+	if a.hg == nil || a.hg.player == nil {
+		return
+	}
+	hp := a.hg.player
+	if idx < 0 || idx >= len(hp.episodes) {
+		return
+	}
+	a.slide = nil
+	hp.lastNav = time.Time{}
+	a.hgPlayEpisode(idx)
+}
+
 func (a *app) hgStepEpisode(delta int) {
 	if a.hg == nil || a.hg.player == nil || delta == 0 {
 		return
@@ -1527,7 +1589,7 @@ func (a *app) hgPickerKeys(c *ui.Context) {
 	c.OnShortcut(0, ui.KeyEnter, func() {
 		hp.picking = false
 		if hp.movePick(0); hp.pick != hp.epIdx {
-			a.hgPlayEpisode(hp.pick)
+			a.hgPlayEpisodeSeamless(hp.pick)
 		}
 	})
 	c.OnShortcut(0, ui.KeyEscape, func() { hp.drawerOpen, hp.picking = false, false })
@@ -1719,8 +1781,7 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 			nextIdx := hp.epIdx + 1
 			a.post(func() {
 				if a.hg == h && h.player == hp && hp.epIdx+1 == nextIdx {
-					hp.lastNav = time.Time{}
-					a.hgStepEpisode(1)
+					a.hgPlayEpisodeSeamless(nextIdx)
 				}
 			})
 		} else {
@@ -1962,7 +2023,7 @@ func (a *app) hgPlayerView(c *ui.Context, h *hgApp, p *hgPage) {
 func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 	radius := onOff(a.theater, float32(0), 12)
 	box := ui.Box(c.Key("hg-stage")).Grow(1).Radius(radius).Clip().Background(ui.RGB(0, 0, 0))
-	if nativePlayer(hp.pl.vp) && !a.pipOn {
+	if nativePlayer(hp.displayVP()) && !a.pipOn {
 		box.Background(ui.Color{})
 	}
 
@@ -2001,14 +2062,18 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		a.contextMenu(picture, func(m *ui.Menu) { a.hgStageContextMenu(m, hp) })
 
 		picture.Children(func() {
-			if hp.pl.vp != nil && a.pipOn { // playing in 小窗 (#150): a player shows in one place at a time
+			displayVP := hp.displayVP()
+			if displayVP != nil && a.pipOn { // playing in 小窗 (#150): a player shows in one place at a time
 				a.inPip(c, h.img.get(hp.coverOf(hp.epIdx)))
 				return
 			}
-			if hp.pl.vp != nil {
-				a.mainVideo.video(c, hp.pl.vp, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
+			if displayVP != nil {
+				a.mainVideo.video(c, displayVP, false, ui.Element{}, radius).Fill().Fit(ui.Contain)
 			}
-			if !videoPictureReady(hp.pl.vp) {
+			if videoPictureReady(hp.pl.vp) {
+				hp.seamlessSwitch = false
+			}
+			if !videoPictureReady(displayVP) && !hp.seamlessSwitch {
 				a.hgPlaybackCover(c, h, hp.coverOf(hp.epIdx))
 			}
 			a.slideIn(c, epKey, hp.coverOf(hp.epIdx), h.img, bounds.H, ui.Element{})
@@ -2329,15 +2394,13 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				if hp.epIdx <= 0 {
 					prev.Disabled(true)
 				} else if prev.Clicked() {
-					hp.lastNav = time.Time{}
-					a.hgStepEpisode(-1)
+					a.hgPlayEpisodeSeamless(hp.epIdx - 1)
 				}
 				next := iconButton(c.Key("hg-next-ep"), iconNext, 15, onOff(hp.epIdx+1 < len(hp.episodes), white, vid.faint), "下一集")
 				if hp.epIdx+1 >= len(hp.episodes) {
 					next.Disabled(true)
 				} else if next.Clicked() {
-					hp.lastNav = time.Time{}
-					a.hgStepEpisode(1)
+					a.hgPlayEpisodeSeamless(hp.epIdx + 1)
 				}
 			}
 
@@ -2965,7 +3028,7 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 						ui.Text(c, tl(epLabel)).FontSize(13).FontWeight(onOff(active || watched, 700, 500)).TextColor(tc).SingleLine()
 					})
 					if eb.Clicked() {
-						a.hgPlayEpisode(i)
+						a.hgPlayEpisodeSeamless(i)
 					}
 				}
 			})

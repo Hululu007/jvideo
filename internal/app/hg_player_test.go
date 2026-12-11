@@ -2741,3 +2741,100 @@ func TestHGPlayerByteVC2OnlyShowsHonestBannerAndExternalHandoff(t *testing.T) {
 		t.Fatalf("async bytevc2 error banner wrong: texts=%q", tt.Texts())
 	}
 }
+
+// #502: auto-advancing at EOF and clicking toolbar prev/next switch episodes
+// within the same series seamlessly without vertical slide animation or cover
+// flash, keeping the outgoing player held paused until the next episode opens.
+func TestHGPlayerAutoNextAndNavButtonsAreSeamlessWithoutSlide(t *testing.T) {
+	t.Parallel()
+	gateEp2 := make(chan struct{})
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			if epID == "ep-2" {
+				<-gateEp2
+			}
+			return hg.Playback{
+				EpisodeID: epID,
+				Duration:  60 * time.Second,
+				ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 60*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	a.hg.img.m["red"] = solidCover(red)
+	a.hg.img.m["blue"] = solidCover(blue)
+
+	series := hg.Series{ID: "ser-seamless", Title: "无缝连播剧", EpisodeCount: 2}
+	eps := []hg.Episode{
+		{ID: "ep-1", Index: 1, Duration: 60 * time.Second, CoverURL: "red"},
+		{ID: "ep-2", Index: 2, Duration: 60 * time.Second, CoverURL: "blue"},
+	}
+	a.hgOpenPlayer(series, eps, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "ep-1 ready", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+
+	mu.Lock()
+	vp1 := (*opened)[0].player
+	mu.Unlock()
+
+	// Trigger EOF auto-next while ep-2 is still loading.
+	vp1.setErr(io.EOF)
+	tt.Frame()
+	waitUntil(t, a, tt, "ep-2 started loading", func() bool {
+		return a.hg.player.epIdx == 1 && a.hg.player.loading
+	})
+
+	if a.slide != nil {
+		t.Fatalf("EOF auto-next triggered vertical slide animation: %+v", a.slide)
+	}
+	if a.hg.player.holdPl.vp != vp1 {
+		t.Fatalf("expected outgoing vp1 held during seamless load, got holdPl.vp=%v", a.hg.player.holdPl.vp)
+	}
+	vp1.mu.Lock()
+	vp1ClosedWhileLoading, vp1PlayingWhileLoading := vp1.closed, vp1.playing
+	vp1.mu.Unlock()
+	if vp1ClosedWhileLoading || vp1PlayingWhileLoading {
+		t.Fatalf("outgoing player during load: closed=%v playing=%v; want paused and held", vp1ClosedWhileLoading, vp1PlayingWhileLoading)
+	}
+	// Render mid-transition frame: neither red nor blue cover should flash over the held video.
+	tt.Frame()
+	if px := tt.Image().RGBAAt(300, 300); isRed(px) || isBlue(px) {
+		t.Fatalf("seamless auto-next flashed cover pixel %v while ep-2 loaded", px)
+	}
+
+	// Let ep-2 finish opening -> outgoing vp1 must now be closed and cleared.
+	close(gateEp2)
+	waitUntil(t, a, tt, "ep-2 playing", func() bool {
+		return a.hg.player.epIdx == 1 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	if a.slide != nil {
+		t.Fatalf("slide appeared after ep-2 opened: %+v", a.slide)
+	}
+	if a.hg.player.holdPl.vp != nil {
+		t.Fatalf("holdPl was not released after ep-2 opened")
+	}
+	vp1.mu.Lock()
+	vp1ClosedAfter := vp1.closed
+	vp1.mu.Unlock()
+	if !vp1ClosedAfter {
+		t.Fatal("outgoing vp1 was not closed after ep-2 opened")
+	}
+
+	// Clicking 上一集 button also switches seamlessly without triggering a vertical slide.
+	if err := tt.Click("上一集"); err != nil {
+		t.Fatalf("click 上一集: %v", err)
+	}
+	tt.Frame()
+	if a.slide != nil {
+		t.Fatalf("clicking 上一集 triggered vertical slide animation: %+v", a.slide)
+	}
+	waitUntil(t, a, tt, "back to ep-1", func() bool {
+		return a.hg.player.epIdx == 0 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+}
