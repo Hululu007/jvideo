@@ -697,6 +697,8 @@ type app struct {
 	hgSignerURLFocused   bool
 	hgSignerTokenFocused bool
 	settingsWasOpen      bool // as of the last frame, so the dialog knows it opened or closed
+	biliSavedAcct        savedAccountHint
+	neteaseSavedAcct     savedAccountHint
 	hgResetBusy          bool
 	hevc                 hevcFix                                              // the one-click HEVC Video Extension install, Windows only
 	installHEVCExt       func(context.Context, bool, func(int)) (bool, error) // test hook; nil means media.InstallHEVC
@@ -1642,6 +1644,7 @@ func (a *app) applyVolume(v float64, muted bool) {
 	a.hgApplyVolume(a.sound(modeHongguo))
 	a.biliApplyVolume(a.sound(modeBili))
 	a.neteaseApplyVolume(g, muted)
+	a.fqApplyVolume(g, muted)
 }
 
 // setLoudnessNorm turns 音量均衡 on or off for every stream, open or not.
@@ -4059,6 +4062,8 @@ func (a *app) syncAwake() {
 		on, display = vp != nil && vp.Playing(), true
 	case a.neteasePlaying():
 		on, display = true, false
+	case a.fqTTSPlaying():
+		on, display = true, false
 	}
 	if sp, ok := a.sidePlayback(); !on && ok && sp.vp != nil && sp.vp.Playing() { // 分屏's side plays on
 		on, display = true, true
@@ -4879,6 +4884,7 @@ func Run() error {
 			a.biliClose()
 			a.neteaseClose()
 			a.fqClose()
+			a.cancelUpdate()
 			a.cancelAllActiveTransfers()
 			a.keepWatched()
 			if a.hub != nil {
@@ -4921,6 +4927,9 @@ func Run() error {
 		case modeNetease:
 			a.ensureNetease()
 			a.neteaseEnsureActiveLoaded()
+		case modeFanqie:
+			a.ensureFQ()
+			a.fqEnsureActiveLoaded()
 		default:
 			a.startDouyinServices()
 		}

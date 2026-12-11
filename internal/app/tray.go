@@ -274,6 +274,8 @@ func (a *app) playToggle() func() {
 		}
 	case a.neteasePlaying():
 		return a.neteaseTogglePlay
+	case a.fqTTSPlaying():
+		return a.fq.tts.engine.Toggle
 	}
 	return nil
 }
@@ -302,8 +304,10 @@ func (a *app) mainPlayControl() (toggle func(), playing bool) {
 	if a.neteaseHasTrack() {
 		return a.neteaseTogglePlay, a.neteasePlaying()
 	}
-	if a.fq != nil && a.fq.tts.engine != nil && a.fq.tts.state.Active {
-		return a.fq.tts.engine.Toggle, !a.fq.tts.state.Paused
+	if a.fq != nil && a.fq.tts.engine != nil {
+		if st := a.fq.tts.engine.State(); st.Active {
+			return a.fq.tts.engine.Toggle, !st.Paused
+		}
 	}
 	return nil, false
 }
@@ -428,7 +432,7 @@ const blurSettle = 150 * time.Millisecond
 func (a *app) blurPipBlocked() bool {
 	if a.portrait || a.pickingDownloadDir || a.settingsOpen || a.closePromptOpen ||
 		a.upd.modalOpen() || a.picViewer.open || a.hubUI.open || a.dl.open ||
-		a.hgModalOpen() || a.biliModalOpen() {
+		a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.fqModalOpen() {
 		return true
 	}
 	if a.isShortVideo() && (a.loginOpen || a.dlConfirm != nil || a.group.open || a.relations.open || (a.liveChat != nil && a.liveChat.gifts.open)) {
@@ -661,6 +665,9 @@ func (a *app) closeIdleHTTPConnections() {
 			ic.CloseIdleConnections()
 		}
 	}
+	if a.fq != nil && a.fq.imgHTTP != nil {
+		a.fq.imgHTTP.CloseIdleConnections()
+	}
 	if tr, ok := http.DefaultTransport.(*http.Transport); ok && tr != nil {
 		tr.CloseIdleConnections()
 	}
@@ -723,6 +730,7 @@ func (a *app) hibernateForTray() {
 	}
 	a.biliSuspend()
 	a.neteaseHibernate()
+	a.fqSuspend()
 
 	a.mainVideo.hide()
 	a.mainVideo.player = nil
@@ -762,6 +770,9 @@ func (a *app) hibernateForTray() {
 	}
 	if a.netease != nil && a.netease.img != nil {
 		a.netease.img.clear()
+	}
+	if a.fq != nil && a.fq.img != nil {
+		a.fq.img.clear()
 	}
 	a.clearDanmakuCanvases()
 	clear(a.dmBadges)

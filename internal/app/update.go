@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -44,8 +45,10 @@ type updates struct {
 	dismissed       bool // user clicked 稍后再说 for the current found version
 	busy            bool // downloading and installing found
 	progress        float64
-	err             string            // why installing failed
-	lastSeenVersion string            // persisted in settings.json to detect upgrades once
+	err             string             // why installing failed
+	installCancel   context.CancelFunc // cancels an in-flight download
+	installGen      uint64             // distinguishes active download from canceled/older ones
+	lastSeenVersion string             // persisted in settings.json to detect upgrades once
 	whatsNewOpen    bool              // post-upgrade release notes dialog is open
 	whatsNewRelease *changelogRelease // version notes shown in whatsNewDialog
 }
@@ -196,23 +199,42 @@ func (a *app) installUpdate() {
 		return
 	}
 	u.busy, u.progress, u.err, u.dismissed = true, 0, "", false
+	u.installGen++
+	gen := u.installGen
+	ctx, cancel := context.WithCancel(context.Background())
+	u.installCancel = cancel
 	go func() {
+		defer cancel()
 		// No deadline over the whole install: on a slow network a download
 		// that keeps arriving may take longer than any fixed one (#286).
 		// releaseUpdater gives up on headers that do not come and on a body
 		// that stops arriving.
 		shown := -1
-		err := r.install(context.Background(), func(done, total int64) {
+		err := r.install(ctx, func(done, total int64) {
 			if total <= 0 {
 				return
 			}
 			if pct := int(done * 100 / total); pct != shown { // a frame a percent, not a chunk
 				shown = pct
-				a.post(func() { u.progress = float64(pct) / 100 })
+				a.post(func() {
+					if u.installGen != gen || !u.busy {
+						return
+					}
+					u.progress = float64(pct) / 100
+				})
 			}
 		})
 		a.post(func() {
+			if u.installGen != gen {
+				return
+			}
+			u.installCancel = nil
 			u.busy = false
+			if errors.Is(err, context.Canceled) {
+				u.progress = 0
+				u.err = ""
+				return
+			}
 			if err != nil {
 				u.err = "更新没装上：" + err.Error()
 				return
@@ -220,6 +242,23 @@ func (a *app) installUpdate() {
 			a.quitForUpdate()
 		})
 	}()
+}
+
+// cancelUpdate aborts an in-flight update download cleanly and returns the
+// dialog to its idle state so the user can retry later.
+func (a *app) cancelUpdate() {
+	u := &a.upd
+	if !u.busy || u.progress >= 1 {
+		return
+	}
+	u.installGen++
+	if u.installCancel != nil {
+		u.installCancel()
+		u.installCancel = nil
+	}
+	u.busy = false
+	u.progress = 0
+	u.err = ""
 }
 
 // quitForUpdate exits the running Jvideo process cleanly (bypassing close-to-tray)
@@ -359,6 +398,14 @@ func (a *app) updateDialog(c *ui.Context) {
 				if later.Clicked() {
 					u.dialogOpen = false
 					u.dismissed = true
+				}
+			} else if u.progress < 1 {
+				cancelBtn := ui.ButtonBase(c.Key("update-cancel")).Height(32).PaddingX(14).Radius(8).Center().FocusRing(false).Label(tl("取消下载"))
+				cancelBtn.Background(onOff(cancelBtn.Hovered(), pal.hover, ui.Color{})).Children(func() {
+					ui.Text(c, tl("取消下载")).FontSize(13).TextColor(pal.muted)
+				})
+				if cancelBtn.Clicked() {
+					a.cancelUpdate()
 				}
 			}
 			btnText := "更新并重启"
