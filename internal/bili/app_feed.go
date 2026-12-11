@@ -96,7 +96,7 @@ func (c *Client) AppRecommend(ctx context.Context, idx int, pull bool) ([]Video,
 		"appkey":   appFeedKey,
 		"build":    "8000300",
 		"c_locale": "zh_CN",
-		"column":   "2",
+		"column":   "1", // single-column large cards carry the UP avatar; two-column small ones don't
 		"flush":    flush,
 		"fnval":    "464",
 		"fnver":    "0",
