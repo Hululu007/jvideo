@@ -57,9 +57,12 @@ type hgEndReporter interface {
 	Ended() bool
 }
 
-// hgStageHUD tracks auto-hide state for the Hongguo player overlays and cursor.
+// hgStageHUD tracks auto-hide state for a player's overlays and cursor. They
+// show as the player opens, then only the pointer wakes them: a new episode,
+// part or room keeps hidden bars hidden, in the window as in 全屏 (#330,
+// #357, #524).
 type hgStageHUD struct {
-	key            string
+	opened         bool
 	activeAt       time.Time
 	pointerX       float32
 	pointerY       float32
@@ -67,15 +70,10 @@ type hgStageHUD struct {
 	overlayHovered bool
 }
 
-// want tracks overlay auto-hide and keeps 清屏 across episode switches (#247, #330):
-// with clear on, a new episode does not wake the controls until the pointer moves.
-// Hongguo passes it for 全屏 too (#357).
-func (h *hgStageHUD) want(key string, now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
-	if h.key != key {
-		h.key = key
-		if !clear {
-			h.activeAt = now
-		}
+func (h *hgStageHUD) want(now time.Time, px, py float32, over, pinned bool) (show bool, hideIn time.Duration) {
+	if !h.opened {
+		h.opened = true
+		h.activeAt = now
 	}
 	switch {
 	case over && (!h.wasOver || px != h.pointerX || py != h.pointerY):
@@ -2038,16 +2036,12 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		px, py, over := box.PointerPosition()
 		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
 		overOverlay := over && !a.clear && hp.hud.overlayHovered
-		// 清屏 and 全屏 keep the next episode picture-only: no bars woken
-		// by it, none pinned while it loads, as the cover and status overlay
-		// say it is loading (#330, #357).
-		quiet := a.clear || a.fullScreen()
-		pinned := hp.paused || hp.dragging || (!quiet && (hp.loading || hp.listLoading)) ||
+		pinned := hp.paused || hp.dragging ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
 			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay
 		epKey := hp.epKey(hp.epIdx)
-		wantControls, hideIn := hp.hud.want(epKey, now, px, py, over, pinned, quiet)
+		wantControls, hideIn := hp.hud.want(now, px, py, over, pinned)
 		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
