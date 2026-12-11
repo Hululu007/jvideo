@@ -200,6 +200,7 @@ type page struct {
 	msg          string
 	paused       bool       // playback state while another page is open
 	authorID     string     // an author's works, where is_top is meaningful
+	worksFeed    *sheetFeed // TA的作品 feed backing this page, for bidirectional newer-works paging (#567)
 	covers       coverShape // the shape of the covers Douyin serves this list, which its cards take
 
 	restart func() dy.Pager[dy.Video] // a root's list from the top, as refresh takes it; nil goes on with next
@@ -2224,10 +2225,31 @@ type sheetFeed struct {
 
 	// TA的作品's 正在播放 pressed: the video playing is looked for until it
 	// shows (locatePlaying), and how many pages that has fetched.
-	seeking   bool
-	seekPages int
-	recenter  int  // the row to centre again once the page after it loads, or 0
-	located   bool // 正在播放 located the video in TA的作品: player up/down steps this feed (#499)
+	seeking    bool
+	seekPages  int
+	recenterID string // video ID to centre again once an adjacent page loads, or ""
+	located    bool   // 正在播放 located the video in TA的作品: player up/down steps this feed (#499)
+
+	// TA的作品's upward (newer) pagination after jumpWorks: prepends contiguous
+	// batches above items until the author's newest works and pinned posts are
+	// reached (#567).
+	gen            int
+	headItems      []dy.Video // initial prefix loaded from max_cursor=0, stitched back at the top
+	prev           func() ([]dy.Video, bool, error)
+	prevBusy       bool
+	prevDone       bool
+	prevUseHead    bool
+	prevMsg        string
+	prevWaitLayout bool // skip reading stale Visible() for one frame after ScrollTo or prepend
+	justJumped     bool // jumpWorks just landed; recenter once if viewport still hits row 0
+	prevAutoBatch  int  // consecutive top-edge auto-loads without leaving rows 0..1
+	stepUp         bool // pending player Up step waiting for newer works to prepend
+	stepUpPage     *page
+	stepUpFrom     string
+}
+
+func (f *sheetFeed) canLoadNewer() bool {
+	return f != nil && f.prev != nil && !f.prevDone
 }
 
 // feed is the videos of tab t, made empty the first time.
@@ -2507,6 +2529,187 @@ func (a *app) feedPager(sh *sheet, t sheetTab, start int64) dy.Pager[dy.Video] {
 	return nil
 }
 
+// newerWorksPager pages upward from afterMs toward newer videos of sh's author
+// on Douyin; nil without a client.
+func (a *app) newerWorksPager(sh *sheet, afterMs, ceilMs, hintSpanMs int64) func() ([]dy.Video, bool, error) {
+	if a.c == nil || sh == nil || sh.v.AuthorID == "" {
+		return nil
+	}
+	if sh.v.AuthorID == a.me.ID {
+		return a.c.MyPostsNewer(sh.v.AuthorID, afterMs, ceilMs, hintSpanMs)
+	}
+	return a.c.PostsNewer(sh.v.AuthorID, afterMs, ceilMs, hintSpanMs)
+}
+
+const worksPreloadNewer = 4
+
+// worksHeadBounds returns the oldest non-pinned publish time (ms) and total
+// non-pinned span (ms) of an initial max_cursor=0 author works prefix.
+func worksHeadBounds(items []dy.Video) (oldestMs, spanMs int64) {
+	var newestMs int64
+	for _, v := range items {
+		if v.Pinned || v.Created.IsZero() {
+			continue
+		}
+		ms := v.Created.UnixMilli()
+		if newestMs == 0 || ms > newestMs {
+			newestMs = ms
+		}
+		if oldestMs == 0 || ms < oldestMs {
+			oldestMs = ms
+		}
+	}
+	if newestMs > oldestMs {
+		spanMs = newestMs - oldestMs
+	}
+	return oldestMs, spanMs
+}
+
+// mergeNewerWorks prepends newer before older, omitting any ID already in older
+// or repeated within newer while preserving order.
+func mergeNewerWorks(newer, older []dy.Video) []dy.Video {
+	if len(newer) == 0 {
+		return older
+	}
+	seen := make(map[string]bool, len(older)+len(newer))
+	for _, v := range older {
+		if v.ID != "" {
+			seen[v.ID] = true
+		}
+	}
+	fresh := make([]dy.Video, 0, len(newer))
+	for _, v := range newer {
+		if v.ID != "" {
+			if seen[v.ID] {
+				continue
+			}
+			seen[v.ID] = true
+		}
+		fresh = append(fresh, v)
+	}
+	if len(fresh) == 0 {
+		return older
+	}
+	out := make([]dy.Video, 0, len(fresh)+len(older))
+	out = append(out, fresh...)
+	out = append(out, older...)
+	return out
+}
+
+// moreNewerWorks fetches the next contiguous batch of newer works above f's
+// jumped window and prepends it to f (and to f.page if one is playing it),
+// preserving scroll anchor and fulfilling any pending Up step at index 0.
+func (a *app) moreNewerWorks(f *sheetFeed) {
+	if f == nil || f.prev == nil || f.prevBusy || f.prevDone {
+		return
+	}
+	f.prevBusy, f.prevMsg = true, ""
+	prev, gen := f.prev, f.gen
+	go func() {
+		batch, more, err := prev()
+		a.post(func() {
+			if gen != f.gen {
+				return
+			}
+			f.prevBusy = false
+			if err != nil {
+				f.prevMsg = err.Error()
+				f.stepUp, f.stepUpPage, f.stepUpFrom = false, nil, ""
+				return
+			}
+			if !more {
+				f.prevDone = true
+				if f.prevUseHead {
+					batch = mergeNewerWorks(f.headItems, batch)
+					f.prevUseHead = false
+				}
+				f.startCursor = 0
+			}
+			added := a.prependWorks(f, batch)
+			if f.stepUp {
+				stepPage, stepFrom := f.stepUpPage, f.stepUpFrom
+				f.stepUp, f.stepUpPage, f.stepUpFrom = false, nil, ""
+				if added > 0 && len(a.pages) > 0 && a.cur() == stepPage {
+					cur := a.cur()
+					if cur.plays() && cur.idx >= 0 && cur.idx < len(cur.list) && cur.list[cur.idx].v.ID == stepFrom {
+						if cur == f.page {
+							if cur.idx > 0 {
+								a.moveVideo(cur, cur.idx-1, -1, time.Now())
+							}
+						} else {
+							a.stepLocatedWorks(cur, -1, time.Now())
+						}
+					}
+				}
+			}
+		})
+	}()
+}
+
+// prependWorks inserts unseen newer videos at the front of f (and f.page,
+// shifting f.page.idx so playback stays on the same video) while keeping the
+// TA的作品 grid anchored to the rows already in view.
+func (a *app) prependWorks(f *sheetFeed, batch []dy.Video) int {
+	vs, _, _, _ := f.videos()
+	existing := make(map[string]bool, len(vs))
+	for _, v := range vs {
+		if v.ID != "" {
+			existing[v.ID] = true
+		}
+	}
+	fresh := make([]dy.Video, 0, len(batch))
+	for _, v := range batch {
+		if v.ID != "" {
+			if existing[v.ID] {
+				continue
+			}
+			existing[v.ID] = true
+		}
+		fresh = append(fresh, v)
+	}
+	if len(fresh) == 0 {
+		return 0
+	}
+	first, last := f.list.Visible()
+	merged := make([]dy.Video, 0, len(fresh)+len(vs))
+	merged = append(merged, fresh...)
+	merged = append(merged, vs...)
+	f.items = merged
+	if p := f.page; p != nil {
+		slots := make([]*slot, len(fresh), len(fresh)+len(p.list))
+		author := strings.TrimPrefix(p.title, "@")
+		for i, v := range fresh {
+			if v.AuthorID == "" {
+				v.AuthorID = p.authorID
+			}
+			if v.Author == "" && author != "" {
+				v.Author = author
+			}
+			slots[i] = &slot{v: v}
+		}
+		hadItems := len(p.list) > 0
+		p.list = append(slots, p.list...)
+		if hadItems {
+			p.idx += len(fresh)
+		}
+	}
+	switch {
+	case f.recenterID != "":
+		if at := workIndex(f.items, f.recenterID); at >= 0 {
+			f.list.ScrollTo(1+at/3, ui.Center)
+		}
+		f.recenterID = ""
+	case last >= first && (first == 0 || len(fresh)%3 != 0):
+		oldIdx := 0
+		if first >= 1 {
+			oldIdx = 3 * (first - 1)
+		}
+		f.list.ScrollTo(1+(oldIdx+len(fresh))/3, ui.Start)
+	}
+	f.prevWaitLayout = true
+	return len(fresh)
+}
+
 // moreFeed loads the next page of tab t's videos, through the page playing
 // them once there is one.
 func (a *app) moreFeed(sh *sheet, t sheetTab) {
@@ -2573,24 +2776,26 @@ func (a *app) earlierEpisodes(sh *sheet) {
 // with more as it nears their end. 相关推荐 opens its page without the panel.
 func (a *app) playSheetVideo(sh *sheet, t sheetTab, i int) {
 	f := sh.feed(t)
+	f.stepUp, f.stepUpPage, f.stepUpFrom = false, nil, ""
 	if p := a.cur(); p == f.page && p.plays() && i < len(p.list) {
 		p.idx, p.emptyBatches, a.paused = i, 0, false
 		a.followSheet(p.list[i], sh)
 		a.fill()
 		return
 	}
+	vs, _, _, _ := f.videos()
 	p := &page{title: "相关推荐", idx: i, next: f.next, done: f.done || f.next == nil, fetching: f.busy}
 	if q := f.page; q != nil { // played before, from a page since left
 		p.next, p.done, p.fetching = q.next, q.done || q.next == nil, q.fetching
 	}
-	for _, v := range f.items {
+	for _, v := range vs {
 		p.list = append(p.list, &slot{v: v})
 	}
 	switch t {
 	case sheetTabMix:
 		p.title = mixTitle + sh.v.Mix.Name
 	case sheetTabAuthor:
-		p.title, p.authorID = "@"+sh.v.Author, sh.v.AuthorID
+		p.title, p.authorID, p.worksFeed = "@"+sh.v.Author, sh.v.AuthorID, f
 	}
 	a.open(p)
 	if t == sheetTabRelated {
@@ -2912,6 +3117,9 @@ func (a *app) autoStep(p *page) int { return onOff(a.reverseNext && p.ordered(),
 // hasAutoNext reports whether p has a video for 连播 to go to next.
 func (a *app) hasAutoNext(p *page) bool {
 	i := p.idx + a.autoStep(p)
+	if i < 0 && p.worksFeed != nil && p.worksFeed.page == p && p.worksFeed.canLoadNewer() {
+		return true
+	}
 	return i >= 0 && i < len(p.list)
 }
 
@@ -3220,6 +3428,9 @@ func (a *app) fill() {
 	}
 	if p.idx >= len(p.list)-2 || len(p.list)-p.idx <= ahead+2 {
 		a.more(p)
+	}
+	if f := p.worksFeed; f != nil && f.page == p && p.idx <= worksPreloadNewer && f.canLoadNewer() && f.prevMsg == "" {
+		a.moreNewerWorks(f)
 	}
 	a.sync()
 }
@@ -4181,14 +4392,21 @@ func (a *app) stepVideo(p *page, d int, now time.Time) {
 	i := p.idx + d
 	if p.plays() && i >= 0 && i < len(p.list) {
 		a.moveVideo(p, i, d, now)
+	} else if p.plays() && i < 0 {
+		if f := p.worksFeed; f != nil && f.page == p && f.canLoadNewer() {
+			if p.idx >= 0 && p.idx < len(p.list) {
+				f.stepUp, f.stepUpPage, f.stepUpFrom = true, p, p.list[p.idx].v.ID
+			}
+			a.moreNewerWorks(f)
+		}
 	} else if p.plays() && i >= len(p.list) && !p.done && !p.fetching && p.next != nil {
 		a.more(p)
 	}
 }
 
 // stepLocatedWorks continues up/down player navigation along TA的作品 after
-// 正在播放 locates the current video there (#499). Returns true when TA的作品
-// handled (or bounded) the step so the underlying feed does not advance.
+// 正在播放 locates the current video there (#499, #567). Returns true when
+// TA的作品 handled (or bounded) the step so the underlying feed does not advance.
 func (a *app) stepLocatedWorks(p *page, d int, now time.Time) bool {
 	sh := a.sheet
 	if d == 0 || sh == nil || sh.tab != sheetTabAuthor || sh.author == nil || !sh.author.located || !p.plays() {
@@ -4206,6 +4424,10 @@ func (a *app) stepLocatedWorks(p *page, d int, now time.Time) bool {
 	}
 	target := curIdx + d
 	if target < 0 {
+		if f.canLoadNewer() {
+			f.stepUp, f.stepUpPage, f.stepUpFrom = true, p, sh.v.ID
+			a.moreNewerWorks(f)
+		}
 		return true
 	}
 	if target >= len(vs) {
@@ -4214,6 +4436,7 @@ func (a *app) stepLocatedWorks(p *page, d int, now time.Time) bool {
 		}
 		return true
 	}
+	f.stepUp, f.stepUpPage, f.stepUpFrom = false, nil, ""
 	var fromPoster string
 	if p.idx >= 0 && p.idx < len(p.list) {
 		fromPoster = p.list[p.idx].v.Poster
@@ -4224,12 +4447,13 @@ func (a *app) stepLocatedWorks(p *page, d int, now time.Time) bool {
 		f.next = next
 	}
 	wp := &page{
-		title:    "@" + sh.v.Author,
-		authorID: sh.v.AuthorID,
-		idx:      target,
-		next:     next,
-		done:     f.done || next == nil,
-		fetching: f.busy,
+		title:     "@" + sh.v.Author,
+		authorID:  sh.v.AuthorID,
+		worksFeed: f,
+		idx:       target,
+		next:      next,
+		done:      f.done || next == nil,
+		fetching:  f.busy,
 	}
 	if q := f.page; q != nil {
 		wp.next, wp.done, wp.fetching = q.next, q.done || q.next == nil, q.fetching
@@ -4261,10 +4485,14 @@ func syncWorksScroll(f *sheetFeed, idx int) {
 	first, last := f.list.Visible()
 	if last < first || row < first || row > last {
 		f.list.ScrollTo(row, ui.Center)
+		f.prevWaitLayout = true
 	}
 }
 
 func (a *app) moveVideo(p *page, i, d int, now time.Time) {
+	if p.worksFeed != nil && p.worksFeed.page == p {
+		p.worksFeed.stepUp, p.worksFeed.stepUpPage, p.worksFeed.stepUpFrom = false, nil, ""
+	}
 	a.lastNav = now
 	a.chaptersOpen = false
 	a.scaleOpen = false
@@ -4447,7 +4675,7 @@ func (a *app) advanceAfterFrame(p *page, s *slot) {
 			return
 		}
 		d := a.autoStep(p)
-		if p.idx+d < 0 { // 倒序连播 at the top: the video plays again
+		if p.idx+d < 0 && (p.worksFeed == nil || p.worksFeed.page != p || !p.worksFeed.canLoadNewer()) { // 倒序连播 at the top: the video plays again
 			a.toast = "倒序连播已到第一个视频"
 			return
 		}

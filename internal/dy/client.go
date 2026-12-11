@@ -2080,6 +2080,21 @@ func (c *Client) MyPostsFrom(secUID string, cursor int64) Pager[Video] {
 	return c.posts(secUID, "", cursor)
 }
 
+// PostsNewer pages upward from afterMs (a publish time in ms) toward newer
+// videos, stopping at ceilMs (inclusive of its second when > 0) or at the
+// author's newest videos (including pinned posts when ceilMs == 0). Each call
+// returns a contiguous newest-first batch immediately newer than the previous
+// boundary and reports whether more newer videos may remain above it.
+// hintSpanMs hints the time span of one page around afterMs (0 uses a default).
+func (c *Client) PostsNewer(secUID string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
+	return c.postsNewer(secUID, "&publish_video_strategy_type=2", afterMs, ceilMs, hintSpanMs)
+}
+
+// MyPostsNewer is MyPosts paged upward from afterMs, as PostsNewer.
+func (c *Client) MyPostsNewer(secUID string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
+	return c.postsNewer(secUID, "", afterMs, ceilMs, hintSpanMs)
+}
+
 // MyPosts pages through the logged-in user's own videos, whose secUID it
 // takes: with the strategy the web page asks others' with, they come back
 // none (8 against 0 on 2026-11-16).
@@ -2099,6 +2114,210 @@ func (c *Client) posts(secUID, strategy string, cursor int64) Pager[Video] {
 		cursor = r.Cursor
 		return videos(r.List), r.HasMore != 0, nil
 	})
+}
+
+const (
+	newerPostsDefaultSpanSec = 14 * 24 * 3600 // 14 days when no cadence hint is available
+	newerPostsMinSpanSec     = 60
+	newerPostsMaxSpanSec     = 365 * 24 * 3600
+	newerPostsTargetBatch    = 12 // target ~4 grid rows per upward batch so one call fits has_more=0
+	newerPostsMinBatch       = 6  // top up sparse windows to at least 2 grid rows when possible
+	newerPostsMaxProbes      = 32 // bounds worst-case binary search across years to a 1-second window
+)
+
+// postsNewer walks Douyin's post timeline upward using bounded (min_cursor, max_cursor)
+// windows: /aweme/v1/web/aweme/post/ returns up to 18 videos strictly between
+// min_cursor/1000 and max_cursor/1000 in descending order, with has_more=0 once
+// every video in the window fits in one page (guaranteeing zero gap to min_cursor).
+func (c *Client) postsNewer(secUID, strategy string, afterMs, ceilMs, hintSpanMs int64) func() ([]Video, bool, error) {
+	afterSec := afterMs / 1000
+	loSec := afterSec
+	hasCeil := ceilMs > 0
+	ceilSec := c.now().Unix() + 86400
+	if hasCeil {
+		ceilSec = ceilMs/1000 + 1
+	}
+	spanSec := hintSpanMs / 1000
+	if spanSec <= 0 {
+		spanSec = newerPostsDefaultSpanSec
+	}
+	spanSec = max(newerPostsMinSpanSec, min(spanSec, newerPostsMaxSpanSec))
+
+	seen := make(map[string]bool)
+	done := false
+	escapedUID := url.QueryEscape(secUID)
+
+	fetchRange := func(minMs, maxMs int64) ([]Video, bool, int64, error) {
+		var r struct {
+			awemeList
+			HasMore int   `json:"has_more"`
+			Cursor  int64 `json:"max_cursor"`
+		}
+		var q string
+		if maxMs == 0 {
+			q = fmt.Sprintf("sec_user_id=%s&max_cursor=0&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=1&time_list_query=0&whale_cut_token=&cut_version=1%s", escapedUID, strategy)
+		} else {
+			q = fmt.Sprintf("sec_user_id=%s&max_cursor=%d&min_cursor=%d&count=18&locate_query=false&show_live_replay_strategy=1&need_time_list=0&time_list_query=0&whale_cut_token=&cut_version=1%s", escapedUID, maxMs, minMs, strategy)
+		}
+		if err := c.getJSON("/aweme/v1/web/aweme/post/", q, &r); err != nil {
+			return nil, false, 0, err
+		}
+		return videos(r.List), r.HasMore != 0, r.Cursor, nil
+	}
+
+	prependUnique := func(acc *[]Video, batch []Video) int {
+		var fresh []Video
+		for _, v := range batch {
+			if v.ID != "" && seen[v.ID] {
+				continue
+			}
+			if v.ID != "" {
+				seen[v.ID] = true
+			}
+			fresh = append(fresh, v)
+		}
+		if len(fresh) == 0 {
+			return 0
+		}
+		*acc = append(fresh, *acc...)
+		return len(fresh)
+	}
+
+	finishTop := func(acc *[]Video) error {
+		if hasCeil {
+			done = true
+			return nil
+		}
+		top, _, _, err := fetchRange(0, 0)
+		if err != nil {
+			return err
+		}
+		var keep []Video
+		for _, v := range top {
+			if v.Pinned || (!v.Created.IsZero() && v.Created.Unix() > afterSec) {
+				keep = append(keep, v)
+			}
+		}
+		prependUnique(acc, keep)
+		done = true
+		return nil
+	}
+
+	return func() ([]Video, bool, error) {
+		if done {
+			return nil, false, nil
+		}
+		var acc []Video
+		var upper, nextHi int64
+		probes := 0
+		for !done && probes < newerPostsMaxProbes {
+			if loSec >= ceilSec-1 {
+				if err := finishTop(&acc); err != nil {
+					if len(acc) > 0 {
+						return acc, true, nil
+					}
+					return nil, false, err
+				}
+				break
+			}
+			var hiSec int64
+			if upper > 0 {
+				hiSec = max(loSec+2, min(nextHi, upper))
+			} else {
+				hiSec = min(loSec+max(spanSec, 2), ceilSec)
+				if hiSec < loSec+2 {
+					hiSec = loSec + 2
+				}
+			}
+			vs, hasMore, rMax, err := fetchRange(loSec*1000, hiSec*1000)
+			probes++
+			if err != nil {
+				if len(acc) > 0 {
+					return acc, true, nil
+				}
+				return nil, false, err
+			}
+			if !hasMore || len(vs) == 0 {
+				n := prependUnique(&acc, vs)
+				window := hiSec - loSec
+				loSec = hiSec - 1
+				if n == 0 {
+					grow := min(max(spanSec, window)*4, newerPostsMaxSpanSec)
+					if upper > 0 && loSec < upper-1 {
+						nextHi = min(loSec+max(grow, 2), upper)
+					} else {
+						upper = 0
+						spanSec = max(newerPostsMinSpanSec, grow)
+					}
+				} else {
+					upper = 0
+					est := window * newerPostsTargetBatch / int64(n)
+					spanSec = max(newerPostsMinSpanSec, min(est, newerPostsMaxSpanSec))
+				}
+				if loSec >= ceilSec-1 {
+					continue
+				}
+				if len(acc) >= newerPostsMinBatch || (len(acc) > 0 && probes >= 4) {
+					break
+				}
+				continue
+			}
+
+			// More than one page lies in (loSec, hiSec): narrow below the oldest
+			// item returned so the next probe converges on items contiguous with loSec.
+			oldestMs := rMax
+			if oldestMs <= 0 || oldestMs >= hiSec*1000 {
+				oldestMs = vs[len(vs)-1].Created.UnixMilli()
+			}
+			oldestSec := oldestMs / 1000
+			if oldestSec <= loSec+1 || hiSec <= loSec+2 {
+				// >18 videos share a single second (or the server ignored narrowing):
+				// drain downward inside (loSec, hiSec) within the remaining probe budget.
+				sameSec := append([]Video(nil), vs...)
+				cur := rMax
+				for hasMore && probes < newerPostsMaxProbes && cur > 0 && cur < hiSec*1000 {
+					moreVS, hm, nextC, err := fetchRange(loSec*1000, cur)
+					probes++
+					if err != nil || len(moreVS) == 0 {
+						break
+					}
+					sameSec = append(sameSec, moreVS...)
+					if !hm || nextC <= 0 || nextC >= cur {
+						break
+					}
+					cur, hasMore = nextC, hm
+				}
+				prependUnique(&acc, sameSec)
+				loSec = hiSec - 1
+				upper = 0
+				if loSec < ceilSec-1 && len(acc) >= newerPostsMinBatch {
+					break
+				}
+				continue
+			}
+
+			pageSpan := hiSec - oldestSec
+			cand := loSec + (oldestSec-loSec)/2
+			if pageSpan > 0 {
+				if est := loSec + max(pageSpan*newerPostsTargetBatch/int64(len(vs)), 2); est < cand {
+					cand = est
+				}
+			}
+			cand = max(loSec+2, min(cand, oldestSec))
+			if cand >= hiSec {
+				cand = max(loSec+2, loSec+(hiSec-loSec)/2)
+			}
+			upper = oldestSec
+			nextHi = cand
+			spanSec = max(newerPostsMinSpanSec, cand-loSec)
+		}
+		if !done && loSec >= ceilSec-1 {
+			if err := finishTop(&acc); err != nil && len(acc) == 0 {
+				return nil, false, err
+			}
+		}
+		return acc, !done, nil
+	}
 }
 
 // User is an account in a list such as the ones a user follows.

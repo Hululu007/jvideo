@@ -4823,9 +4823,12 @@ func subLine(c *ui.Context, lead string, likes int) {
 	})
 }
 
+type workRowKey string
+
 // worksTab is TA的作品: the author atop it (worksHead), then their videos'
-// covers three to a row, the one playing marked, a press playing it. The
-// next page is asked for as the grid scrolls near its end.
+// covers three to a row, the one playing marked, a press playing it. Older
+// pages load near the bottom, and after jumpWorks newer pages load near the
+// top while keeping the rows in view anchored (#567).
 func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 	const pad, gap = 12, 4
 	a.loadAuthorProfile(sh)
@@ -4833,12 +4836,19 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 	vs, busy, done, msg := f.videos()
 	end := 1 + (len(vs)+2)/3
 	w := float32(int((panelW - 2*pad - 2*gap) / 3))
-	f.list.KeepOffset = true
+	f.list.KeepOffset = false
 	f.list.Key = func(row int) any {
-		if row == end {
+		switch row {
+		case 0:
+			return "head"
+		case end:
 			return "foot"
+		default:
+			if i := 3 * (row - 1); i >= 0 && i < len(vs) && vs[i].ID != "" {
+				return workRowKey(vs[i].ID)
+			}
+			return row
 		}
-		return row
 	}
 	f.list.NearEnd = 2
 	f.list.EndReached = func(last int) {
@@ -4847,6 +4857,26 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 		}
 	}
 	a.locatePlaying(sh, f, vs, busy, done, msg)
+	if f.prevWaitLayout {
+		f.prevWaitLayout = false
+	} else if len(vs) > 0 {
+		first, last := f.list.Visible()
+		if last >= first {
+			justJumped := f.justJumped
+			f.justJumped = false
+			if first <= 1 && f.canLoadNewer() && !f.prevBusy && f.prevMsg == "" {
+				if f.prevAutoBatch < 2 {
+					if justJumped && sh.v.ID != "" {
+						f.recenterID = sh.v.ID
+					}
+					f.prevAutoBatch++
+					a.moreNewerWorks(f)
+				}
+			} else if first > 1 {
+				f.prevAutoBatch = 0
+			}
+		}
+	}
 	ui.Column(c).Grow(1).MinHeight(0).Children(func() {
 		listFoot(c)
 		ui.List(c.Key(sheetTabAuthor), &f.list, end+1, func(row int) {
@@ -4854,8 +4884,8 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 			case 0:
 				ui.Column(c).Children(func() {
 					a.worksHead(c, sh, f.profile)
-					if f.startCursor > 0 {
-						a.worksNewerBar(c, sh, f)
+					if f.canLoadNewer() {
+						a.worksNewerBar(c, f)
 					}
 				})
 			case end:
@@ -4880,7 +4910,7 @@ func (a *app) worksTab(c *ui.Context, sh *sheet, panelW float32) {
 // scrolled away, or further down than the pages loaded. A press brings the
 // grid to it (locatePlaying), loading the pages before it first.
 func (a *app) worksPlayingPill(c *ui.Context, sh *sheet, f *sheetFeed, vs []dy.Video) {
-	if sh.v.ID == "" || sh.v.Live != nil || f.recenter > 0 || len(vs) == 0 {
+	if sh.v.ID == "" || sh.v.Live != nil || f.recenterID != "" || len(vs) == 0 {
 		return
 	}
 	first, last := f.list.Visible()
@@ -4906,50 +4936,107 @@ func (a *app) worksPlayingPill(c *ui.Context, sh *sheet, f *sheetFeed, vs []dy.V
 	})
 }
 
-// jumpWorks makes TA的作品 begin at the video playing, on Douyin, where one
-// page asked from its publish time reaches it (PostsFrom): paging down to
-// it from the newest took 15 s for one 324 videos back (17 pages). The grid
-// then goes on to older videos as it scrolls; worksNewerBar, atop it, goes
-// back to the newest. Not found, the grid stays as it was, and a page
-// playing it keeps it.
+// jumpWorks locates the video playing inside TA的作品 on Douyin in one jump
+// from its publish time (PostsFrom), then fetches one contiguous batch of newer
+// works above it (PostsNewer) so the grid centers the playing video with both
+// newer and older works around it and can scroll/step seamlessly in either
+// direction all the way to the true newest or oldest work (#294, #567). Not
+// found, the grid stays as it was, and a page playing it keeps it.
 func (a *app) jumpWorks(sh *sheet, f *sheetFeed) {
 	id := sh.v.ID
 	start := sh.v.Created.UnixMilli() + 1000 // the cursor is exclusive: the video itself comes first
-	next := a.feedPager(sh, sheetTabAuthor, start)
+	olderNext := a.feedPager(sh, sheetTabAuthor, start)
+	if f.startCursor == 0 && len(f.headItems) == 0 {
+		if cur, _, _, _ := f.videos(); len(cur) > 0 {
+			f.headItems = append([]dy.Video(nil), cur...)
+		}
+	}
+	headItems := append([]dy.Video(nil), f.headItems...)
+	headCeilMs, headSpanMs := worksHeadBounds(headItems)
 	f.busy = true
 	go func() {
-		vs, err := next()
+		older, err := olderNext()
+		if err != nil || workIndex(older, id) < 0 {
+			a.post(func() {
+				f.busy, f.seeking, f.seekPages = false, false, 0
+				if err != nil {
+					a.toast = err.Error()
+				} else {
+					a.toast = "TA的作品里没找到正在播放的视频"
+				}
+			})
+			return
+		}
+		afterMs := sh.v.Created.UnixMilli()
+		if len(older) > 0 && !older[0].Created.IsZero() {
+			afterMs = older[0].Created.UnixMilli()
+		}
+		_, spanMs := worksHeadBounds(older)
+		if spanMs <= 0 {
+			spanMs = headSpanMs
+		}
+		ceilMs := int64(0)
+		useHead := headCeilMs > 0 && afterMs <= headCeilMs
+		if useHead {
+			ceilMs = headCeilMs
+		}
+		prev := a.newerWorksPager(sh, afterMs, ceilMs, spanMs)
+		var newer []dy.Video
+		prevMore := false
+		if prev != nil {
+			var prevErr error
+			newer, prevMore, prevErr = prev()
+			if prevErr != nil {
+				// Keep the located older page and leave prev ready to retry on upward scroll/step.
+				newer, prevMore = nil, true
+			} else if !prevMore && useHead {
+				newer = mergeNewerWorks(headItems, newer)
+			}
+		}
+		combined := mergeNewerWorks(newer, older)
 		a.post(func() {
 			f.busy, f.seeking, f.seekPages = false, false, 0
-			switch {
-			case err != nil:
-				a.toast = err.Error()
-				return
-			case workIndex(vs, id) < 0:
-				a.toast = "TA的作品里没找到正在播放的视频"
-				return
-			}
+			f.gen++
 			// A page playing the old list keeps it and its own pager.
-			f.page, f.items, f.next, f.done, f.msg = nil, vs, next, false, ""
-			f.startCursor, f.recenter, f.located = start, 0, true
-			f.list.ScrollTo(0, ui.Start)
+			f.page, f.items, f.next, f.done, f.msg = nil, combined, olderNext, false, ""
+			f.prev, f.prevBusy, f.prevDone, f.prevMsg = prev, false, !prevMore, ""
+			f.prevUseHead = useHead && prevMore
+			f.prevAutoBatch = 0
+			f.stepUp, f.stepUpPage, f.stepUpFrom = false, nil, ""
+			if prevMore {
+				f.startCursor = start
+			} else {
+				f.startCursor = 0
+			}
+			f.recenterID, f.located = "", true
+			at := workIndex(f.items, id)
+			row := 1 + max(at, 0)/3
+			f.list.ScrollTo(row, ui.Center)
+			f.prevWaitLayout = true
+			f.justJumped = f.canLoadNewer()
 		})
 	}()
 }
 
-// worksNewerBar, atop TA的作品 begun at the video playing (jumpWorks), goes
-// back to the author's newest videos.
-func (a *app) worksNewerBar(c *ui.Context, sh *sheet, f *sheetFeed) {
-	ui.Row(c).Padding(0, 12, 8, 12).Children(func() {
-		b := ui.ButtonBase(c.Key("works-newer")).Grow(1).Height(30).Radius(8).AlignItems(ui.Center).Justify(ui.Center).
-			Background(pal.press).FocusRing(false).Cursor(ui.CursorPointer).Label(tl("↑ 回到最新作品"))
-		b.Children(func() {
-			ui.Text(c, tl("↑ 回到最新作品")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).SingleLine()
-		})
-		if b.Clicked() && !f.busy {
-			f.page, f.items, f.next, f.done, f.msg, f.startCursor, f.located = nil, nil, nil, false, "", 0, false
-			f.list.ScrollTo(0, ui.Start)
-			a.moreFeed(sh, sheetTabAuthor)
+// worksNewerBar sits below worksHead while newer works remain above a jumped
+// TA的作品 window: it shows loading progress, retry on error, or a manual More
+// trigger symmetric with feedFoot.
+func (a *app) worksNewerBar(c *ui.Context, f *sheetFeed) {
+	ui.Row(c).Padding(0, 12, 8, 12).Gap(8).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+		switch {
+		case f.prevBusy:
+			ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint)
+		case f.prevMsg != "":
+			ui.Text(c, tl(f.prevMsg)).FontSize(12).TextColor(pal.faint).SingleLine().Shrink(1).MinWidth(0)
+			if ui.Button(c.Key("works-newer-retry"), tl("重试")).Clicked() {
+				f.prevAutoBatch = 0
+				a.moreNewerWorks(f)
+			}
+		default:
+			if ui.Button(c.Key("works-newer-more"), tl("更多")).Clicked() {
+				f.prevAutoBatch = 0
+				a.moreNewerWorks(f)
+			}
 		}
 	})
 }
@@ -4970,15 +5057,21 @@ const worksSeekPages = 30
 
 // locatePlaying, once 正在播放 is pressed, brings TA的作品 to the video
 // playing, centred. Loaded already, it scrolls to it; on Douyin it is
-// otherwise reached in one page (jumpWorks), newer than where a jump began
-// as well, as the next episode of a series is. Found on the page just loaded,
-// its row is near the grid's end, which a list cannot centre, so it is centred
-// again with the next page. It gives up at the end of the author's videos, on
-// an error, or after worksSeekPages, and says so.
+// otherwise reached via jumpWorks with both newer and older neighbors.
+// Found near an unloaded edge, it fetches the adjacent page and centres again
+// once loaded. It gives up at the end of the author's videos, on an error, or
+// after worksSeekPages, and says so.
 func (a *app) locatePlaying(sh *sheet, f *sheetFeed, vs []dy.Video, busy, done bool, msg string) {
-	if f.recenter > 0 && !busy && (3*f.recenter+3 < len(vs) || done) {
-		f.list.ScrollTo(f.recenter, ui.Center)
-		f.recenter = 0
+	if f.recenterID != "" && !busy && !f.prevBusy {
+		if at := workIndex(vs, f.recenterID); at >= 0 {
+			if (at+6 < len(vs) || done) && (at >= 6 || !f.canLoadNewer()) {
+				f.list.ScrollTo(1+at/3, ui.Center)
+				f.prevWaitLayout = true
+				f.recenterID = ""
+			}
+		} else {
+			f.recenterID = ""
+		}
 	}
 	if !f.seeking {
 		return
@@ -4986,9 +5079,14 @@ func (a *app) locatePlaying(sh *sheet, f *sheetFeed, vs []dy.Video, busy, done b
 	if at := workIndex(vs, sh.v.ID); at >= 0 {
 		row := 1 + at/3 // row 0 is the author (worksHead)
 		f.list.ScrollTo(row, ui.Center)
+		f.prevWaitLayout = true
 		if at+6 >= len(vs) && !done {
-			f.recenter = row
+			f.recenterID = sh.v.ID
 			a.moreFeed(sh, sheetTabAuthor)
+		}
+		if at < 6 && f.canLoadNewer() {
+			f.recenterID = sh.v.ID
+			a.moreNewerWorks(f)
 		}
 		f.seeking, f.seekPages, f.located = false, 0, true
 		return
