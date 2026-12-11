@@ -387,12 +387,25 @@ func hgReadCloudHistory(ctx context.Context, api hgAccountAPI) ([]hg.CloudProgre
 }
 
 func (au *hgAuth) setCloudHistory(items []hg.CloudProgress) {
-	au.hist, au.histLoaded = items, true
-	au.trackRev++
 	au.histBy = make(map[string]hg.CloudProgress, len(items))
+	dedup := make([]hg.CloudProgress, 0, len(items))
+	at := make(map[string]int, len(items))
 	for _, p := range items {
-		au.histBy[p.Series.ID] = p
+		if p.Series.ID == "" {
+			continue
+		}
+		if i, ok := at[p.Series.ID]; !ok {
+			at[p.Series.ID] = len(dedup)
+			dedup = append(dedup, p)
+			au.histBy[p.Series.ID] = p
+		} else {
+			best := hg.MergeCloudProgressRecords(dedup[i], p)
+			dedup[i] = best
+			au.histBy[p.Series.ID] = best
+		}
 	}
+	au.hist, au.histLoaded = dedup, true
+	au.trackRev++
 }
 
 func errText(err error) string {
@@ -511,7 +524,10 @@ func hgMergedProgress(h *hgApp, seriesID string) (hg.WatchEntry, bool) {
 	if e.EpisodeCount == 0 {
 		e.EpisodeCount = cloud.EpisodeCount
 	}
-	e.EpisodeID, e.EpisodeIndex, e.Position, e.UpdatedAt = cloud.EpisodeID, cloud.EpisodeIndex, cloud.Position, cloud.UpdatedAt
+	e.EpisodeID, e.EpisodeIndex, e.Position = cloud.EpisodeID, cloud.EpisodeIndex, cloud.Position
+	if !cloud.UpdatedAt.IsZero() {
+		e.UpdatedAt = cloud.UpdatedAt
+	}
 	e.Positions = maps.Clone(local.Positions)
 	if cloud.EpisodeID != "" {
 		if e.Positions == nil {
@@ -647,6 +663,9 @@ func hgMergedHistory(h *hgApp) []hgTrackEntry {
 				e, _ := hgMergedProgress(h, p.Series.ID)
 				out[i].EpisodeID, out[i].EpisodeIndex, out[i].Position, out[i].UpdatedAt = e.EpisodeID, e.EpisodeIndex, e.Position, e.UpdatedAt
 				out[i].Duration, out[i].Finished = e.Duration, e.Finished
+				if out[i].EpisodeCount == 0 {
+					out[i].EpisodeCount = cmp.Or(e.EpisodeCount, p.EpisodeCount)
+				}
 			} else {
 				i = len(out)
 				at[p.Series.ID] = i

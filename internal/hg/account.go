@@ -342,9 +342,12 @@ func parseCloudProgress(row map[string]any) (CloudProgress, bool) {
 	if bookType == BookTypeSingle {
 		idx, count = max(idx, 1), max(count, 1)
 	}
-	vid := stringField(row, "vid")
-	if vid == "0" {
-		vid = ""
+	vid := ""
+	for _, key := range []string{"vid", "item_id_str", "item_id"} {
+		if v := stringField(row, key); v != "" && v != "0" {
+			vid = v
+			break
+		}
 	}
 	return CloudProgress{
 		Series: Series{
@@ -357,7 +360,15 @@ func parseCloudProgress(row map[string]any) (CloudProgress, bool) {
 		EpisodeIndex: max(idx, 0),
 		Position:     time.Duration(max(jsonInt(row, "current_play_position"), 0)) * time.Millisecond,
 		Duration:     time.Duration(max(jsonInt(row, "duration"), 0)) * time.Millisecond,
-		UpdatedAt:    parseTimestamp(jsonInt(row, "read_timestamp_ms")),
+		UpdatedAt: parseTimestamp(firstPositive(
+			jsonInt(row, "read_timestamp_ms"),
+			jsonInt(row, "update_timestamp_ms"),
+			jsonInt(row, "read_timestamp"),
+			jsonInt(row, "read_time"),
+			jsonInt(row, "last_read_time"),
+			jsonInt(row, "update_time"),
+			jsonInt(row, "modify_time"),
+		)),
 		EpisodeCount: count,
 		BookType:     bookType,
 	}, true
