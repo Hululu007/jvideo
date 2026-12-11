@@ -17,6 +17,7 @@ import (
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/fq"
 	"douyin/internal/hg"
 )
 
@@ -538,13 +539,23 @@ func hgMergedProgress(h *hgApp, seriesID string) (hg.WatchEntry, bool) {
 	return e, true
 }
 
-// hgTrackEntry is one card of 追剧's 我的追剧 or 最近观看: what this device
-// and the signed-in account know of a series, merged. Neither side's store
-// changes; the merge is redone each frame.
+// hgTrackEntry is one card of 追剧's 我的追剧 or 最近观看: what this device,
+// the signed-in Hongguo account, and (for 我的追剧) Fanqie's cloud video shelf
+// know of a series, merged for display only.
 type hgTrackEntry struct {
 	hg.WatchEntry
 	AlbumID          string
+	ContentType      int
 	InLocal, InCloud bool
+	InFanqie         bool
+}
+
+func (e hgTrackEntry) InHongguo() bool {
+	return e.InLocal || e.InCloud
+}
+
+func (e hgTrackEntry) FanqieOnly() bool {
+	return e.InFanqie && !e.InLocal && !e.InCloud
 }
 
 func (e *hgTrackEntry) fill(s hg.Series) {
@@ -554,10 +565,64 @@ func (e *hgTrackEntry) fill(s hg.Series) {
 	if e.EpisodeCount == 0 {
 		e.EpisodeCount = s.EpisodeCount
 	}
+	if e.ContentType == 0 {
+		e.ContentType = s.ContentType
+	}
 }
 
 func (e hgTrackEntry) series() hg.Series {
-	return hg.Series{ID: e.SeriesID, Title: e.Title, CoverURL: e.CoverURL, AlbumID: e.AlbumID, EpisodeCount: e.EpisodeCount}
+	return hg.Series{
+		ID:           e.SeriesID,
+		Title:        e.Title,
+		CoverURL:     e.CoverURL,
+		AlbumID:      e.AlbumID,
+		EpisodeCount: e.EpisodeCount,
+		ContentType:  e.ContentType,
+	}
+}
+
+const (
+	hgFavSourceAll = iota
+	hgFavSourceHongguo
+	hgFavSourceFanqie
+)
+
+var hgFavSourcePills = [3]string{"全部", "红果", "番茄"}
+
+func hgFavSourceBadge(e hgTrackEntry, showHongguo bool) (string, ui.Color) {
+	switch {
+	case e.InHongguo() && e.InFanqie:
+		return "两端", ui.Hex("#fa541c")
+	case e.InFanqie:
+		return "番茄", ui.Hex("#fa541c")
+	case showHongguo && e.InHongguo():
+		return "红果", pal.accent
+	default:
+		return "", ui.Color{}
+	}
+}
+
+func hgFilterFavoritesBySource(entries []hgTrackEntry, sourceFilter int) []hgTrackEntry {
+	switch sourceFilter {
+	case hgFavSourceHongguo:
+		out := make([]hgTrackEntry, 0, len(entries))
+		for _, e := range entries {
+			if e.InHongguo() {
+				out = append(out, e)
+			}
+		}
+		return out
+	case hgFavSourceFanqie:
+		out := make([]hgTrackEntry, 0, len(entries))
+		for _, e := range entries {
+			if e.InFanqie {
+				out = append(out, e)
+			}
+		}
+		return out
+	default:
+		return entries
+	}
 }
 
 // hgFinishTail is how near the end of a known duration a single episode's
@@ -609,6 +674,12 @@ func hgSortTrack(out []hgTrackEntry) {
 // hgMergedFavorites is 我的追剧: this device's favorites and, signed in, the
 // account's shelf, each with where it resumes.
 func hgMergedFavorites(h *hgApp) []hgTrackEntry {
+	return hgMergedFavoritesWithFanqie(h, nil)
+}
+
+// hgMergedFavoritesWithFanqie merges Hongguo local/cloud favorites with
+// read-only Fanqie cloud video favorites for display in 我的追剧 (#542).
+func hgMergedFavoritesWithFanqie(h *hgApp, fqFavs []fq.CloudVideoFavorite) []hgTrackEntry {
 	var out []hgTrackEntry
 	at := map[string]int{}
 	if h.hist != nil {
@@ -635,8 +706,60 @@ func hgMergedFavorites(h *hgApp) []hgTrackEntry {
 			}
 		}
 	}
+	for _, vf := range fqFavs {
+		id := strings.TrimSpace(vf.SeriesID)
+		if id == "" {
+			continue
+		}
+		i, ok := at[id]
+		if !ok {
+			e, _ := hgMergedProgress(h, id)
+			e.SeriesID = id
+			i = len(out)
+			at[id] = i
+			out = append(out, hgTrackEntry{WatchEntry: e})
+		}
+		out[i].InFanqie = true
+		out[i].fill(hg.Series{
+			ID:           id,
+			Title:        vf.Title,
+			CoverURL:     vf.CoverURL,
+			Abstract:     vf.Abstract,
+			EpisodeCount: vf.EpisodeCount,
+			ContentType:  vf.ContentType,
+		})
+		ts := vf.UpdatedAt
+		if vf.CollectedAt.After(ts) {
+			ts = vf.CollectedAt
+		}
+		if ts.After(out[i].UpdatedAt) {
+			out[i].UpdatedAt = ts
+		}
+	}
 	hgSortTrack(out)
 	return out
+}
+
+// hgFanqieVideoFavorites lazily surfaces synced Fanqie cloud video favorites
+// for MyHongguo's 我的追剧 without initializing Fanqie (or touching Keychain)
+// for pure-Hongguo users whose Fanqie directory does not exist on disk.
+func (a *app) hgFanqieVideoFavorites() []fq.CloudVideoFavorite {
+	if a.fq == nil {
+		dir := a.fqDir()
+		if dir == "" {
+			return nil
+		}
+		if _, err := os.Stat(dir); err != nil {
+			return nil
+		}
+		a.ensureFQ()
+	}
+	if a.fq == nil {
+		return nil
+	}
+	a.fqMaybeAutoSyncShelf(false)
+	a.fqMaybeHydrateVideoFavorites(a.fq)
+	return a.fq.videoFavs
 }
 
 // hgMergedHistory is 最近观看: this device's history and, signed in, the
