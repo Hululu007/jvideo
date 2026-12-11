@@ -2,7 +2,9 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
+	"strings"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -11,6 +13,10 @@ import (
 	"douyin/internal/media"
 	"douyin/internal/netease"
 )
+
+// neteaseMaxAutoSkip caps consecutive automatic skips when VIP/copyright-gated
+// or broken tracks fail to load, preventing infinite loops on bad queues.
+const neteaseMaxAutoSkip = 5
 
 // neteaseAudioPlayer abstracts *media.Music so playback tests run headless.
 type neteaseAudioPlayer interface {
@@ -65,6 +71,7 @@ type neteasePlayer struct {
 	err        string
 	loadGen    int
 	loadCancel context.CancelFunc
+	skipStreak int // consecutive auto-skips on playback failure in the current run
 
 	// Progress scrubber state
 	dragging bool
@@ -99,7 +106,7 @@ func (a *app) neteaseHasTrack() bool {
 }
 
 func (a *app) neteasePlaying() bool {
-	if a.mode != modeNetease || a.netease == nil || a.netease.player == nil {
+	if a.netease == nil || a.netease.player == nil {
 		return false
 	}
 	p := a.netease.player
@@ -148,6 +155,18 @@ func (a *app) neteasePlayQueue(songs []netease.Song, idx int) {
 	p := n.player
 	p.queue = append([]netease.Song(nil), songs...)
 	p.queueIdx = idx
+	p.skipStreak = 0
+	a.neteaseLoadCurrent(0, true)
+}
+
+// neteasePlayQueueIndex switches playback directly to track idx in the current queue.
+func (a *app) neteasePlayQueueIndex(idx int) {
+	n := a.netease
+	if n == nil || n.player == nil || idx < 0 || idx >= len(n.player.queue) {
+		return
+	}
+	n.player.queueIdx = idx
+	n.player.skipStreak = 0
 	a.neteaseLoadCurrent(0, true)
 }
 
@@ -155,6 +174,7 @@ func (a *app) neteasePlayQueue(songs []netease.Song, idx int) {
 func (a *app) neteasePlaySong(song netease.Song) {
 	n := a.ensureNetease()
 	p := n.player
+	p.skipStreak = 0
 	for i, s := range p.queue {
 		if s.ID == song.ID && song.ID > 0 {
 			p.queueIdx = i
@@ -228,14 +248,16 @@ func (a *app) neteaseLoadCurrent(seekTo time.Duration, play bool) {
 		uCtx, uCancel := context.WithTimeout(ctx, neteaseRequestTimeout)
 		su, err := svc.SongURL(uCtx, song.ID, quality)
 		uCancel()
-		if err != nil {
+		if err != nil || strings.TrimSpace(su.URL) == "" {
+			errMsg := "该歌曲暂无可用音源（可能需要网易云会员或版权受限）"
+			if err != nil {
+				errMsg = err.Error()
+			}
 			a.post(func() {
 				if a.netease != n || p.loadGen != gen {
 					return
 				}
-				p.loading = false
-				p.err = err.Error()
-				a.toast = "播放失败：" + err.Error()
+				a.neteaseHandleLoadError(song, play, errMsg, false)
 			})
 			return
 		}
@@ -249,18 +271,17 @@ func (a *app) neteaseLoadCurrent(seekTo time.Duration, play bool) {
 				if a.netease != n || p.loadGen != gen {
 					return
 				}
-				p.loading = false
-				p.err = oerr.Error()
-				a.toast = "音频打开失败：" + oerr.Error()
+				a.neteaseHandleLoadError(song, play, oerr.Error(), true)
 			})
 			return
 		}
 		a.post(func() {
-			if a.netease != n || p.loadGen != gen || a.mode != modeNetease {
+			if a.netease != n || p.loadGen != gen {
 				ap.Close()
 				return
 			}
 			p.loading = false
+			p.skipStreak = 0
 			p.stream = su
 			p.audio = ap
 			ap.SetLoop(p.playMode == neteaseModeSingleLoop)
@@ -286,6 +307,46 @@ func (a *app) neteaseLoadCurrent(seekTo time.Duration, play bool) {
 			}
 		})
 	}()
+}
+
+// neteaseHandleLoadError records a playback load failure and, when actively
+// playing a multi-track queue outside single-loop mode, automatically skips to
+// the next track up to neteaseMaxAutoSkip consecutive failures.
+func (a *app) neteaseHandleLoadError(song netease.Song, play bool, errMsg string, openFailed bool) {
+	n := a.netease
+	if n == nil || n.player == nil {
+		return
+	}
+	p := n.player
+	p.loading = false
+	p.err = errMsg
+	p.paused = true
+
+	if play && p.playMode != neteaseModeSingleLoop && len(p.queue) > 1 {
+		maxSkips := min(neteaseMaxAutoSkip, len(p.queue)-1)
+		if p.skipStreak < maxSkips {
+			p.skipStreak++
+			if name := strings.TrimSpace(song.Name); name != "" {
+				a.toast = fmt.Sprintf("「%s」无法播放，已自动跳至下一首：%s", name, errMsg)
+			} else {
+				a.toast = "当前歌曲无法播放，已自动跳至下一首：" + errMsg
+			}
+			p.queueIdx = (p.queueIdx + 1) % len(p.queue)
+			a.neteaseLoadCurrent(0, true)
+			return
+		}
+	}
+	if p.skipStreak > 0 {
+		tried := p.skipStreak + 1
+		p.skipStreak = 0
+		a.toast = fmt.Sprintf("连续 %d 首歌曲无法播放，已停止：%s", tried, errMsg)
+		return
+	}
+	if openFailed {
+		a.toast = "音频打开失败：" + errMsg
+	} else {
+		a.toast = "播放失败：" + errMsg
+	}
 }
 
 func (a *app) neteaseFetchLyrics(songID int64) {
@@ -343,6 +404,7 @@ func (a *app) neteaseTogglePlay() {
 		if p.loading {
 			p.paused = !p.paused
 		} else {
+			p.skipStreak = 0
 			a.neteaseLoadCurrent(p.resume, true)
 		}
 		return
@@ -365,6 +427,7 @@ func (a *app) neteaseStepTrack(delta int) {
 		return
 	}
 	p := n.player
+	p.skipStreak = 0
 	count := len(p.queue)
 	if count == 1 {
 		if p.audio != nil {
@@ -472,6 +535,7 @@ func (a *app) neteaseRemoveFromQueue(idx int) {
 		if p.queueIdx >= len(p.queue) {
 			p.queueIdx = 0
 		}
+		p.skipStreak = 0
 		a.neteaseLoadCurrent(0, !wasPaused)
 	}
 }
@@ -484,6 +548,7 @@ func (a *app) neteaseClearQueue() {
 	a.neteaseReleaseAudio()
 	n.player.queue = nil
 	n.player.queueIdx = -1
+	n.player.skipStreak = 0
 	n.player.current = nil
 	n.player.lyrics = nil
 	n.player.lyricsGen++

@@ -118,6 +118,7 @@ type Playlist struct {
 	Subscribed   bool     `json:"subscribed,omitempty"`
 	SpecialType  int      `json:"special_type,omitempty"`
 	Tracks       []Song   `json:"tracks,omitempty"`
+	TrackIDs     []int64  `json:"track_ids,omitempty"`
 	TrackPreview []string `json:"track_preview,omitempty"`
 }
 
