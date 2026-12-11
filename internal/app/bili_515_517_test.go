@@ -247,20 +247,24 @@ func firstBrightYInBand(img *image.RGBA, x0, x1, y0, y1 int) int {
 	return -1
 }
 
-// #517: 排行榜, 观看历史, and 稍后再看 share an adaptive compact multi-column grid
-// that scales to 5+ columns on wide screens (2560px) while keeping cover badges,
-// watch progress, and 稍后再看's remove button working without opening the video.
+// #517, #565: 排行榜, 观看历史, and 稍后再看 share Home's 3/4/5 column density
+// switch (大卡 / 标准 / 紧凑 via a.biliGridDensity) instead of a separate
+// 6-column grid, while keeping cover badges, watch progress, and 稍后再看's
+// remove button working without opening the video.
 func TestBiliCompactGridMultiColumnAndActions(t *testing.T) {
 	t.Parallel()
 
-	if got := biliWideCols(500, biliFeedInset(500)); got != 1 {
-		t.Fatalf("biliWideCols(500) = %d, want 1", got)
-	}
-	if got := biliWideCols(1440, biliFeedInset(1440)); got < 4 {
-		t.Fatalf("biliWideCols(1440) = %d, want >= 4", got)
-	}
-	if got := biliWideCols(2560, biliFeedInset(2560)); got < 5 {
-		t.Fatalf("biliWideCols(2560) = %d, want >= 5", got)
+	for _, tc := range []struct {
+		density string
+		want    int
+	}{
+		{"", 3},
+		{"medium", 4},
+		{"compact", 5},
+	} {
+		if got, _ := biliGridLayout(2560, tc.density); got != tc.want {
+			t.Fatalf("biliGridLayout(2560, %q) = %d, want %d", tc.density, got, tc.want)
+		}
 	}
 
 	var (
@@ -324,53 +328,74 @@ func TestBiliCompactGridMultiColumnAndActions(t *testing.T) {
 	tt.Frame()
 	waitUntil(t, a, tt, "auth checked", func() bool { return a.bili.authChecked && a.bili.signedIn })
 
-	// 1. 排行榜 at 2560px places 6 cards across row 0 and wraps the 7th to row 1.
+	assertCols := func(prefix string, wantCols int) {
+		t.Helper()
+		first, ok0 := tt.Access(fmt.Sprintf("%s1", prefix))
+		lastInRow, okLast := tt.Access(fmt.Sprintf("%s%d", prefix, wantCols))
+		nextRow, okNext := tt.Access(fmt.Sprintf("%s%d", prefix, wantCols+1))
+		if !ok0 || !okLast || !okNext {
+			t.Fatalf("%s cards missing for %d cols: first=%v last=%v next=%v", prefix, wantCols, ok0, okLast, okNext)
+		}
+		if first.Bounds.Y != lastInRow.Bounds.Y {
+			t.Fatalf("%s expected cards 1..%d on row 1: #1=%+v #%d=%+v", prefix, wantCols, first.Bounds, wantCols, lastInRow.Bounds)
+		}
+		if nextRow.Bounds.Y <= first.Bounds.Y {
+			t.Fatalf("%s expected card %d wrapped onto row 2 (max %d cols): #1=%+v #%d=%+v", prefix, wantCols+1, wantCols, first.Bounds, wantCols+1, nextRow.Bounds)
+		}
+	}
+
+	// 1. 排行榜 defaults to 大卡 (3 cols), switches to 标准 (4) and 紧凑 (5, never 6) via the shared density bar.
 	a.biliSelectRoot(biliRootRank)
 	waitUntil(t, a, tt, "rank loaded", func() bool { return a.bili.rankList(0).loaded })
 	tt.Frame()
 	tt.Frame()
-	wantCols := biliWideCols(2560, biliFeedInset(2560))
-	if wantCols < 5 {
-		t.Fatalf("expected >= 5 columns at 2560px, got %d", wantCols)
-	}
-	first, ok0 := tt.Access("排行紧凑卡1")
-	lastInRow, okLast := tt.Access(fmt.Sprintf("排行紧凑卡%d", wantCols))
-	nextRow, okNext := tt.Access(fmt.Sprintf("排行紧凑卡%d", wantCols+1))
-	if !ok0 || !okLast || !okNext {
-		t.Fatalf("rank compact cards missing: first=%v last=%v next=%v", ok0, okLast, okNext)
-	}
-	if first.Bounds.Y != lastInRow.Bounds.Y {
-		t.Fatalf("expected cards 1..%d on same row: #1=%+v #%d=%+v", wantCols, first.Bounds, wantCols, lastInRow.Bounds)
-	}
-	if nextRow.Bounds.Y <= first.Bounds.Y {
-		t.Fatalf("expected card %d wrapped onto row 2: #1=%+v #%d=%+v", wantCols+1, first.Bounds, wantCols+1, nextRow.Bounds)
-	}
+	assertCols("排行紧凑卡", 3)
 
-	// 2. 观看历史 at 2560px shares the same multi-column compact grid and keeps progress text.
+	if err := tt.Click("标准视图"); err != nil {
+		t.Fatalf("click 标准视图 on rank: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	assertCols("排行紧凑卡", 4)
+
+	if err := tt.Click("紧凑视图"); err != nil {
+		t.Fatalf("click 紧凑视图 on rank: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	assertCols("排行紧凑卡", 5)
+
+	// 2. 观看历史 follows the same shared 紧凑 (5 cols) density and keeps progress text.
 	a.biliOpenMineTab(biliMineTabHistory)
 	waitUntil(t, a, tt, "history loaded", func() bool { return a.bili.mine.history.loaded })
 	tt.Frame()
 	tt.Frame()
-	h1, okH1 := tt.Access("历史紧凑卡1")
-	h5, okH5 := tt.Access("历史紧凑卡5")
-	if !okH1 || !okH5 || h1.Bounds.Y != h5.Bounds.Y {
-		t.Fatalf("expected >=5 history cards on first row at 2560px: h1=%+v(%v) h5=%+v(%v)", h1.Bounds, okH1, h5.Bounds, okH5)
-	}
+	assertCols("历史紧凑卡", 5)
 	if !tt.HasText("看到 04:00") {
 		t.Fatalf("expected history progress text shown: %q", tt.Texts())
 	}
 
-	// 3. 稍后再看 at 2560px shares the multi-column compact grid; clicking 移除
-	// removes the video without opening the player, while clicking a card opens it.
+	// Switching to 标准视图 in Mine updates 观看历史 to 4 cols and syncs to 稍后再看.
+	if err := tt.Click("标准视图"); err != nil {
+		t.Fatalf("click 标准视图 on mine: %v", err)
+	}
+	tt.Frame()
+	tt.Frame()
+	assertCols("历史紧凑卡", 4)
+
+	// 3. 稍后再看 syncs to 4 cols, switches to 3 cols on 大卡视图, and keeps 移除/打开 working.
 	a.biliOpenMineTab(biliMineTabWatchLater)
 	waitUntil(t, a, tt, "watch later loaded", func() bool { return a.bili.mine.watchLaterLoaded })
 	tt.Frame()
 	tt.Frame()
-	w1, okW1 := tt.Access("稍后紧凑卡1")
-	w5, okW5 := tt.Access("稍后紧凑卡5")
-	if !okW1 || !okW5 || w1.Bounds.Y != w5.Bounds.Y {
-		t.Fatalf("expected >=5 watch-later cards on first row at 2560px: w1=%+v(%v) w5=%+v(%v)", w1.Bounds, okW1, w5.Bounds, okW5)
+	assertCols("稍后紧凑卡", 4)
+	if err := tt.Click("大卡视图"); err != nil {
+		t.Fatalf("click 大卡视图 on watch later: %v", err)
 	}
+	tt.Frame()
+	tt.Frame()
+	assertCols("稍后紧凑卡", 3)
+
 	if err := tt.Click("从稍后再看移除"); err != nil {
 		t.Fatalf("click 从稍后再看移除: %v", err)
 	}

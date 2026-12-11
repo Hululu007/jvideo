@@ -1938,9 +1938,9 @@ func (a *app) settingsBody(c *ui.Context) {
 			if res := a.resolveCurrentUIFont(); res.missing {
 				fontDesc = "当前系统未安装所选字体，已回退到系统默认字体；安装字体并重启后即可生效"
 			} else if a.uiFont == "" && res.matched != "" {
-				fontDesc = fmt.Sprintf("默认自动优先已安装的优选字体（当前：%s）；如需使用系统字体请选「跟随系统」", res.matched)
+				fontDesc = fmt.Sprintf(tl("默认自动优先已安装的优选字体（当前：%s）；如需使用系统字体请选「跟随系统」"), res.matched)
 			} else if res.matched != "" {
-				fontDesc = fmt.Sprintf("优化文字显示清晰度，当前已匹配系统字体：%s", res.matched)
+				fontDesc = fmt.Sprintf(tl("优化文字显示清晰度，当前已匹配系统字体：%s"), res.matched)
 			}
 			row("界面字体", fontDesc, func() {
 				labels := make([]string, 0, len(uiFontPresets)+1)
@@ -1961,7 +1961,7 @@ func (a *app) settingsBody(c *ui.Context) {
 								a.setUIFont(p.value)
 								if p.value != "" {
 									if res := a.resolveCurrentUIFont(); res.missing {
-										a.toast = fmt.Sprintf("系统未安装「%s」，已回退到系统默认字体", p.label)
+										a.toast = fmt.Sprintf(tl("系统未安装「%s」，已回退到系统默认字体"), tl(p.label))
 									}
 								}
 								break

@@ -223,9 +223,12 @@ type page struct {
 }
 
 // stageHUD tracks auto-hide state for the video stage overlays (controls,
-// caption, rail) and cursor.
+// caption, rail, top back button) and cursor. Overlays show once when the
+// stage first opens (unless 清屏 is active); after that, switching videos does
+// not wake the HUD in 沉浸播放 so manual switches and auto-next stay
+// unobstructed until the pointer moves or the HUD is pinned (#247, #544).
 type stageHUD struct {
-	slot           *slot
+	opened         bool
 	activeAt       time.Time
 	pointerX       float32
 	pointerY       float32
@@ -233,13 +236,11 @@ type stageHUD struct {
 	overlayHovered bool
 }
 
-// want updates stage pointer activity for s and reports whether the HUD should
-// be visible and how long until it should auto-hide. In clear screen mode (#247),
-// switching videos does not wake the bottom controls bar so browsing stays
-// picture-only until the user moves the pointer or hovers the bar.
-func (h *stageHUD) want(s *slot, now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
-	if h.slot != s {
-		h.slot = s
+// want updates stage pointer activity and reports whether the HUD should be
+// visible and how long until it should auto-hide.
+func (h *stageHUD) want(now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
+	if !h.opened {
+		h.opened = true
 		if !clear {
 			h.activeAt = now
 		}
@@ -4344,7 +4345,22 @@ func (a *app) release(s *slot) {
 			s.resume = s.seekTarget
 		}
 	}
-	s.players.close()
+	if sp, ok := s.vp.(*streamPlayer); ok && a.mainVideo.retire(sp) {
+		if s.live != nil && s.live != sp.live {
+			s.live.Close()
+		}
+		if s.ap != nil {
+			s.ap.Close()
+		}
+		if s.music != nil {
+			s.music.Close()
+		}
+		if s.file != nil {
+			s.file.Close()
+		}
+	} else {
+		s.players.close()
+	}
 	s.players = players{}
 	s.clock.stop(a.clockNow())
 	if a.clip != nil && a.clip.s == s {
@@ -5304,6 +5320,7 @@ func Run() error {
 				a.ext.release()
 				a.ext.release = nil
 			}
+			a.mainVideo.hide()
 			a.closeAISubSession()
 			a.setPip(false)
 		})

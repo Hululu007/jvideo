@@ -1774,7 +1774,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 	if a.mode == modeDouyin {
 		box.Transition(ui.ElementTransition{Width: true, Duration: videoSheetMotion.Duration, Ease: smoothstep})
 	}
-	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativePlayer(p.list[p.idx].vp) || nativePlayer(a.clipPlayer(p.list[p.idx]))) {
+	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativeVideoReady(p.list[p.idx].vp) || nativeVideoReady(a.clipPlayer(p.list[p.idx]))) {
 		box.Background(ui.Color{})
 	}
 	box.HandleInput(func(ev ui.InputEvent) bool {
@@ -1850,7 +1850,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			a.qualityOpen || a.speedOpen || a.volumeOpen || a.subtitleOpen || a.dmSettingsOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen ||
 			a.collectFolders != nil && a.collectFolders.open || a.lv.catOpen ||
 			c.Focused(a.dmBox) || overBar || overOverlay
-		wantControls, hideIn := a.stageHUD.want(s, now, px, py, over, pinned, a.clear)
+		wantControls, hideIn := a.stageHUD.want(now, px, py, over, pinned, a.clear)
 		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
@@ -1896,7 +1896,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 					}
 				})
 			}
-			a.slideIn(c, s, s.v.Poster, a.img, bounds.H, incoming)
+			a.slideInFit(c, s, s.v.Poster, a.img, bounds.H, incoming, a.dyScale.fit())
 			if a.paused && s.opened() {
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
 					ui.Icon(c, iconPlay).Size(60, 60).TextColor(white).Opacity(0.85)
@@ -1984,11 +1984,16 @@ func (a *app) stage(c *ui.Context, p *page) {
 			c.After(500 * time.Millisecond) // the time moves on
 		}
 		// 网页全屏 draws no top bar: the stage's top edge moves the window, as
-		// in the other players; the caption and rail above it keep their clicks.
+		// in the other players; the top back button, caption and rail above it
+		// keep their clicks.
 		if a.theater && !a.fullScreen() {
 			ui.Box(c.Key("theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 		overlayHovered := albumNavHovered
+		// 小竖屏 draws its own top bar with a back button; 网页全屏 gets one here (#549).
+		if a.theater && !a.portrait && !a.clear && a.stageTopOverlay(c, alpha, wantControls) {
+			overlayHovered = true
+		}
 		if a.portrait && !a.clear {
 			title := "@" + s.v.Author
 			badge := onOff(s.v.Live != nil, "直播中", "")
@@ -2045,6 +2050,34 @@ func (a *app) startMutedPill(c *ui.Context) {
 	})
 }
 
+// stageTopOverlay draws the top-left 退出网页全屏 back button over the
+// short-video stage in 网页全屏 (#549), matching biliStageTopOverlay. It fades
+// with the stage HUD, clears the OS window buttons, and keeps the HUD pinned
+// while hovered.
+func (a *app) stageTopOverlay(c *ui.Context, alpha float32, active bool) bool {
+	if alpha <= 0.01 && !active {
+		return false
+	}
+	padL, padR := a.windowButtonsInset(c, 16)
+	row := ui.Row(c.Key("stage-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
+		AlignItems(ui.Center).Opacity(alpha).PassThrough().
+		Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
+	hovered := false
+	row.Children(func() {
+		back := iconButton(c.Key("theater-back"), iconBack, 18, white, "退出网页全屏")
+		if !active {
+			back.PassThrough()
+		}
+		if active && back.Hovered() {
+			hovered = true
+		}
+		if back.Clicked() {
+			a.setFullScreen(false)
+		}
+	})
+	return hovered
+}
+
 func (a *app) playbackCover(c *ui.Context, bmp *ui.Bitmap, fit ui.Fit) {
 	// Keep the cover above the native layer until that layer can display a frame.
 	ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGB(0, 0, 0)).PassThrough().Children(func() {
@@ -2069,6 +2102,12 @@ const slideTime = 320 * time.Millisecond
 // slideIn moves the outgoing cover and incoming picture together. Stages
 // without a movable picture use their cover for the incoming page too.
 func (a *app) slideIn(c *ui.Context, to any, cover string, img *images, h float32, incoming ui.Element) {
+	a.slideInFit(c, to, cover, img, h, incoming, ui.Contain)
+}
+
+// slideInFit is slideIn drawing the covers with fit, matching the playback
+// cover under it so the handoff does not jump between fits (#558).
+func (a *app) slideInFit(c *ui.Context, to any, cover string, img *images, h float32, incoming ui.Element, fit ui.Fit) {
 	sl := a.slide
 	if sl == nil || h <= 0 {
 		return
@@ -2096,7 +2135,7 @@ func (a *app) slideIn(c *ui.Context, to any, cover string, img *images, h float3
 		drawCover := func(url string, top float32) {
 			page := ui.Box(c).Absolute().Left(0).Right(0).Top(top).Height(h).Background(ui.RGB(0, 0, 0))
 			if bmp := img.get(url); bmp != nil {
-				page.Children(func() { ui.Image(c, bmp).Fill().Fit(ui.Contain) })
+				page.Children(func() { ui.Image(c, bmp).Fill().Fit(fit) })
 			}
 		}
 		drawCover(sl.from, y-off)
