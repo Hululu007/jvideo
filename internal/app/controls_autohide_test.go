@@ -223,11 +223,17 @@ func TestControlsAutoHideAndHoverReveal(t *testing.T) {
 	tt.Frame()
 	assertVisible("paused", "第一条测试视频")
 
-	// Switching videos reveals HUD for the timeout window, then auto-hides.
+	// #544: in 沉浸播放, switching videos once idle does not wake the HUD.
 	a.paused = false
 	a.step(1)
+	settle(0)
+	assertHidden("after video switch in immersive mode", "第二条测试视频", true)
+
+	// Moving pointer over the switched video reveals HUD with the new video's caption.
+	tt.Move(videoX+15, videoY)
+	tt.Advance(250 * time.Millisecond)
 	tt.Frame()
-	assertVisible("after video switch", "第二条测试视频")
+	assertVisible("pointer move after video switch", "第二条测试视频")
 	settle(controlsHideAfter + 300*time.Millisecond)
 	assertHidden("idle after video switch", "第二条测试视频", true)
 
@@ -339,4 +345,137 @@ func TestClearScreenPurePictureAndSetting(t *testing.T) {
 	if _, ok := tt2.Find("进度"); ok {
 		t.Fatal("pressing J on: controls bar should hide immediately")
 	}
+}
+
+// #544: in 沉浸播放 (autoHideHUD == true), manually switching videos via wheel
+// or keyboard and auto-next must not wake the bottom bar, caption, right rail,
+// or cursor once idle; pointer movement or pinning still wakes them, and
+// non-immersive mode keeps overlays visible across switches.
+func TestImmersiveVideoSwitchKeepsHUDHidden(t *testing.T) {
+	t.Parallel()
+	p := stub("推荐", 4)
+	descs := []string{"沉浸第一条", "沉浸第二条", "沉浸第三条", "沉浸第四条"}
+	for i, d := range descs {
+		p.list[i].v.Duration = 60 * time.Second
+		p.list[i].v.Desc = d
+	}
+	a := withRoots(&app{pages: []*page{p}, autoNext: true, autoHideHUD: true, posted: make(chan func(), 8)})
+	tt := newTester(a)
+
+	settle := func(d time.Duration) {
+		tt.Advance(d)
+		tt.Frame()
+		tt.Advance(250 * time.Millisecond)
+		tt.Frame()
+	}
+	assertHidden := func(ctx, desc string) {
+		t.Helper()
+		for _, name := range []string{"进度", "@作者", "听抖音"} {
+			if _, ok := tt.Find(name); ok {
+				t.Fatalf("%s: %s should stay hidden", ctx, name)
+			}
+		}
+		if tt.HasText(desc) {
+			t.Fatalf("%s: description %q should stay hidden", ctx, desc)
+		}
+		if got := tt.Cursor(); got != ui.CursorNone {
+			t.Fatalf("%s: cursor should stay hidden (CursorNone), got %v", ctx, got)
+		}
+	}
+	assertVisible := func(ctx, desc string) {
+		t.Helper()
+		for _, name := range []string{"进度", "@作者", "听抖音"} {
+			if _, ok := tt.Find(name); !ok {
+				t.Fatalf("%s: %s should be visible", ctx, name)
+			}
+		}
+		if !tt.HasText(desc) {
+			t.Fatalf("%s: description %q should be visible", ctx, desc)
+		}
+		if tt.Cursor() == ui.CursorNone {
+			t.Fatalf("%s: cursor should be visible", ctx)
+		}
+	}
+
+	tt.Frame()
+	bar, ok := tt.Find("进度")
+	if !ok {
+		t.Fatal("controls should show on initial load")
+	}
+	videoX, videoY := bar.X+bar.W/2, bar.Y-200
+	tt.Move(videoX, videoY)
+	settle(controlsHideAfter + 300*time.Millisecond)
+	assertHidden("idle before switch", descs[0])
+
+	// Manual mouse wheel switch keeps HUD hidden without flashing.
+	tt.Wheel(videoX, videoY, 0, 120)
+	tt.Frame()
+	if p.idx != 1 {
+		t.Fatalf("wheel switch: idx=%d, want 1", p.idx)
+	}
+	assertHidden("immediately after wheel switch", descs[1])
+	settle(100 * time.Millisecond)
+	assertHidden("settled after wheel switch", descs[1])
+
+	// Manual keyboard Down and Up switches keep HUD hidden without flashing.
+	a.lastNav = time.Time{}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if p.idx != 2 {
+		t.Fatalf("Down key switch: idx=%d, want 2", p.idx)
+	}
+	assertHidden("immediately after Down key switch", descs[2])
+	a.lastNav = time.Time{}
+	tt.Key(0, ui.KeyUp)
+	tt.Frame()
+	if p.idx != 1 {
+		t.Fatalf("Up key switch: idx=%d, want 1", p.idx)
+	}
+	assertHidden("immediately after Up key switch", descs[1])
+	a.lastNav = time.Time{}
+	tt.Key(0, ui.KeyDown)
+	tt.Frame()
+	if p.idx != 2 {
+		t.Fatalf("second Down key switch: idx=%d, want 2", p.idx)
+	}
+	assertHidden("immediately after second Down key switch", descs[2])
+
+	// Auto-next via playback loop keeps HUD hidden without flashing.
+	s2 := p.list[2]
+	ready(t, s2)
+	vp := s2.vp
+	t.Cleanup(func() { vp.Close() })
+	s2.resume = 9 * time.Second
+	tt.Frame()
+	s2.resume = 200 * time.Millisecond
+	tt.Frame()
+	select {
+	case advance := <-a.posted:
+		advance()
+	default:
+		t.Fatal("auto-next did not queue advance after video looped")
+	}
+	tt.Frame()
+	if p.idx != 3 {
+		t.Fatalf("auto-next switch: idx=%d, want 3", p.idx)
+	}
+	assertHidden("immediately after auto-next", descs[3])
+	settle(100 * time.Millisecond)
+	assertHidden("settled after auto-next", descs[3])
+
+	// Moving pointer wakes controls, caption, rail, and cursor.
+	tt.Move(videoX+20, videoY)
+	tt.Advance(250 * time.Millisecond)
+	tt.Frame()
+	assertVisible("pointer move after switches", descs[3])
+
+	// Non-immersive mode (autoHideHUD == false) keeps overlays visible across switches.
+	a.autoHideHUD = false
+	a.lastNav = time.Time{}
+	a.step(-1)
+	settle(controlsHideAfter + 500*time.Millisecond)
+	if p.idx != 2 {
+		t.Fatalf("non-immersive switch: idx=%d, want 2", p.idx)
+	}
+	assertVisible("non-immersive after switch", descs[2])
 }
