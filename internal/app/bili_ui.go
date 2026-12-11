@@ -935,9 +935,10 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 	if spec.framed {
 		spec.coverRadius = 6
 	}
+	items := l.items
 	nCardRows := 0
-	if len(l.items) > 0 {
-		nCardRows = (len(l.items) + cols - 1) / cols
+	if len(items) > 0 {
+		nCardRows = (len(items) + cols - 1) / cols
 	}
 	totalRows := nCardRows + 1
 	l.list.KeepOffset = true
@@ -962,7 +963,7 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 				switch {
 				case l.loading:
 					text = "载入中…"
-				case l.loaded && len(l.items) == 0:
+				case l.loaded && len(items) == 0:
 					text = emptyText
 				case l.loaded && !l.hasMore:
 					text = "没有更多了"
@@ -978,8 +979,8 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 		ui.Row(c).Padding(0, inset+barGutter, spec.rowGap, inset).Gap(spec.gap).AlignItems(onOff(spec.framed, ui.Stretch, ui.Start)).Children(func() {
 			for j := range cols {
 				idx := start + j
-				if idx < len(l.items) {
-					v := l.items[idx]
+				if idx < len(items) {
+					v := items[idx]
 					var openFn func()
 					if l.onOpen != nil && v.Link == "" {
 						cardIdx, cardVideo := idx, v

@@ -336,6 +336,8 @@ type app struct {
 	sheet               *sheet  // the comments open beside the video, or nil
 	commentsW           float32 // 抖音右侧评论区拖左边缘调后的宽度；0 表示跟随窗口默认宽度 (#226)
 	biliDrawerW         float32 // B 站视频侧栏拖左边缘调后的宽度；0 表示跟随窗口默认宽度 (#349)
+	commentsDrag        sideDrag
+	biliDrawerDrag      sideDrag
 	group               groupPreview
 	picViewer           picViewer
 	liveChat            *liveRoomView
@@ -1948,7 +1950,7 @@ func (s *slot) pruneDanmaku(at, flightDur time.Duration) {
 	gone := at - flightDur - s.dm.linger
 	if i := sort.Search(len(s.danmaku), func(i int) bool { return s.danmaku[i].At >= gone }); i > 0 {
 		for _, d := range s.danmaku[:i] {
-			if s.dm.held[d] != nil { // flies behind its time: the layer lets go of it once gone
+			if s.dm.held[d] != nil || s.dm.hasStart(d) { // flies behind its time or rescaled: the layer lets go of it once gone
 				continue
 			}
 			delete(s.dm.lane, d)
@@ -3562,7 +3564,7 @@ var qualityRank = map[string]int{"4K": 5, "2K": 4, "1080P": 3, "720P": 2, "540P"
 // else the best below it, as 1080P for 4K where the video has none, else
 // Douyin's pick (智能), which has no name. The bar shows its name.
 func videoQuality(v dy.Video, quality string) dy.Quality {
-	pick := dy.Quality{URL: v.PlayURL}
+	pick := dy.Quality{URL: v.PlayURL, BackupURLs: v.PlayBackupURLs}
 	if quality == "" || quality == "智能" {
 		return pick
 	}
@@ -3760,7 +3762,9 @@ func (a *app) build(ctx context.Context, v dy.Video, quality string, resume time
 		}
 		return players{}, lastErr
 	}
-	url, opts := videoQuality(v, quality).URL, a.vodOptions(v)
+	vq := videoQuality(v, quality)
+	url, opts := vq.URL, a.vodOptions(v)
+	opts.FallbackSources = vq.BackupURLs
 	// A native player shows AVPlayerLayer, TikTok's too: a stream opened
 	// with pixels for it would keep a BGRA pool it never reads.
 	var stream *media.Live

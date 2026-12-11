@@ -3813,20 +3813,42 @@ func (a *app) commentsSideW(winW, room float32) float32 {
 // sideW's. It reports whether it is pressed, as the panel then follows the
 // pointer rather than slides.
 func (a *app) commentsResizer(c *ui.Context, panelW float32) bool {
-	return sideResizer(c, "comments-resizer", "评论区宽度分隔条", &a.commentsW, panelW)
+	return sideResizer(c, "comments-resizer", "评论区宽度分隔条", &a.commentsW, &a.commentsDrag, panelW)
+}
+
+// sideDrag is a press on a sideResizer: the panel's width as it began and
+// how far the pointer moved since, so that the edge stays under the pointer,
+// and comes back to it after it ran past commentsMinW or commentsMaxW.
+type sideDrag struct {
+	on            bool
+	startW, moved float32
 }
 
 // sideResizer is the strip along the left edge of a panel beside the video,
 // panelW wide, that the pointer drags to size it, its width kept in *w
-// between commentsMinW and commentsMaxW; a double click sets *w to 0, the
-// default's. It reports whether it is pressed.
-func sideResizer(c *ui.Context, key, label string, w *float32, panelW float32) bool {
+// between commentsMinW and commentsMaxW, measured from where the press began
+// (d); a double click sets *w to 0, the default's. It reports whether it is
+// pressed.
+func sideResizer(c *ui.Context, key, label string, w *float32, d *sideDrag, panelW float32) bool {
 	strip := ui.Box(c.Key(key)).Absolute().Left(0).Top(0).Bottom(0).Width(8).ZIndex(10).
 		Cursor(ui.CursorResizeEW).Label(tl(label))
 	if strip.DoubleClicked() {
 		*w = 0
-	} else if dx, _, ok := strip.Dragged(); ok && dx != 0 {
-		*w = min(max(panelW-dx, commentsMinW), commentsMaxW)
+	}
+	dx, _, ok := strip.Dragged()
+	if !ok {
+		if d.on && *w > panelW { // let go past the room the video leaves: keep what shows
+			*w = panelW
+		}
+		d.on = false
+		return strip.Pressed()
+	}
+	if !d.on {
+		*d = sideDrag{on: true, startW: panelW}
+	}
+	if dx != 0 {
+		d.moved += dx
+		*w = min(max(d.startW-d.moved, commentsMinW), commentsMaxW)
 	}
 	return strip.Pressed()
 }
