@@ -2335,14 +2335,15 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer) {
 	}
 
 	if hp.switchStalled {
-		msg := tl("本集加载较慢，画面还没出来")
-		if ep, ok := hp.currentEpisode(); ok && ep.Index > 0 {
-			msg = fmt.Sprintf(tl("第 %d 集加载较慢，画面还没出来"), ep.Index)
-		}
+		epNum := hp.episodeNumber(hp.epIdx)
 		ui.Column(c.Key("hg-switch-stall")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(24).Children(func() {
 			ui.Column(c).MaxWidth(420).Padding(18, 22).Gap(12).Radius(14).AlignItems(ui.Center).
 				Background(ui.RGBA(20, 22, 30, 0.9)).Border(1, ui.RGBA(255, 255, 255, 0.16)).Children(func() {
-				ui.Text(c, msg).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center)
+				if epNum > 0 {
+					ui.Text(c, fmt.Sprintf(tl("第 %d 集加载较慢，画面还没出来"), epNum)).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center)
+				} else {
+					ui.Text(c, tl("本集加载较慢，画面还没出来")).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center)
+				}
 				ui.Text(c, tl("可以重试，或从右侧选集换一集")).FontSize(12.5).TextColor(ui.RGBA(255, 255, 255, 0.72)).TextAlign(ui.Center)
 				if ui.Button(c.Key("hg-switch-retry"), tl("重试")).Clicked() {
 					a.hgRetryPlayback()
