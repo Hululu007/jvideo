@@ -135,7 +135,9 @@ func (p *streamPlayer) Close() {
 		p.layer = nil
 	}
 	p.bitmap = nil
-	p.live.Close()
+	if p.live != nil {
+		p.live.Close()
+	}
 }
 
 func (p *streamPlayer) enableNative() {

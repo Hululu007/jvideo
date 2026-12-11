@@ -4296,7 +4296,22 @@ func (a *app) release(s *slot) {
 			s.resume = s.seekTarget
 		}
 	}
-	s.players.close()
+	if sp, ok := s.vp.(*streamPlayer); ok && a.mainVideo.retire(sp) {
+		if s.live != nil && s.live != sp.live {
+			s.live.Close()
+		}
+		if s.ap != nil {
+			s.ap.Close()
+		}
+		if s.music != nil {
+			s.music.Close()
+		}
+		if s.file != nil {
+			s.file.Close()
+		}
+	} else {
+		s.players.close()
+	}
 	s.players = players{}
 	s.clock.stop(a.clockNow())
 	if a.clip != nil && a.clip.s == s {
@@ -5243,6 +5258,7 @@ func Run() error {
 				a.ext.release()
 				a.ext.release = nil
 			}
+			a.mainVideo.hide()
 			a.closeAISubSession()
 			a.setPip(false)
 		})

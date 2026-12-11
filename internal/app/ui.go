@@ -1773,7 +1773,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 	if a.mode == modeDouyin {
 		box.Transition(ui.ElementTransition{Width: true, Duration: videoSheetMotion.Duration, Ease: smoothstep})
 	}
-	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativePlayer(p.list[p.idx].vp) || nativePlayer(a.clipPlayer(p.list[p.idx]))) {
+	if p.idx < len(p.list) && !a.listen && !a.pipOn && (nativeVideoReady(p.list[p.idx].vp) || nativeVideoReady(a.clipPlayer(p.list[p.idx]))) {
 		box.Background(ui.Color{})
 	}
 	box.HandleInput(func(ev ui.InputEvent) bool {
@@ -1895,7 +1895,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 					}
 				})
 			}
-			a.slideIn(c, s, s.v.Poster, a.img, bounds.H, incoming)
+			a.slideInFit(c, s, s.v.Poster, a.img, bounds.H, incoming, a.dyScale.fit())
 			if a.paused && s.opened() {
 				ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Children(func() {
 					ui.Icon(c, iconPlay).Size(60, 60).TextColor(white).Opacity(0.85)
@@ -2101,6 +2101,12 @@ const slideTime = 320 * time.Millisecond
 // slideIn moves the outgoing cover and incoming picture together. Stages
 // without a movable picture use their cover for the incoming page too.
 func (a *app) slideIn(c *ui.Context, to any, cover string, img *images, h float32, incoming ui.Element) {
+	a.slideInFit(c, to, cover, img, h, incoming, ui.Contain)
+}
+
+// slideInFit is slideIn drawing the covers with fit, matching the playback
+// cover under it so the handoff does not jump between fits (#558).
+func (a *app) slideInFit(c *ui.Context, to any, cover string, img *images, h float32, incoming ui.Element, fit ui.Fit) {
 	sl := a.slide
 	if sl == nil || h <= 0 {
 		return
@@ -2128,7 +2134,7 @@ func (a *app) slideIn(c *ui.Context, to any, cover string, img *images, h float3
 		drawCover := func(url string, top float32) {
 			page := ui.Box(c).Absolute().Left(0).Right(0).Top(top).Height(h).Background(ui.RGB(0, 0, 0))
 			if bmp := img.get(url); bmp != nil {
-				page.Children(func() { ui.Image(c, bmp).Fill().Fit(ui.Contain) })
+				page.Children(func() { ui.Image(c, bmp).Fill().Fit(fit) })
 			}
 		}
 		drawCover(sl.from, y-off)
