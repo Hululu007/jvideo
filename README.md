@@ -38,6 +38,11 @@
 </table>
 
 <p align="center">
+  <img src="website/assets/fanqie.webp" alt="番茄小说：双页阅读、目录书签、段评与听书"><br>
+  <b>番茄小说</b>（v0.6.0 新增：双页阅读、段评章评、听书与云书架同步）
+</p>
+
+<p align="center">
   <img src="website/assets/search.webp" alt="跨平台搜索：红果、B 站、网易云的结果分组显示"><br>
   <b>搜一次，各个平台一起找</b>
 </p>
@@ -53,7 +58,7 @@
   </tr>
 </table>
 
-<p align="center"><sub>0.2.1 真实界面，未登录状态。截图中的内容归各自权利人所有。</sub></p>
+<p align="center"><sub>抖音 / 红果 / B 站 / 网易云等为实机界面（未登录状态），番茄小说为界面示意。截图中的内容归各自权利人所有。</sub></p>
 
 ## 下载安装
 
