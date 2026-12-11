@@ -4542,7 +4542,7 @@ func (a *app) jumpWorks(sh *sheet, f *sheetFeed) {
 			}
 			// A page playing the old list keeps it and its own pager.
 			f.page, f.items, f.next, f.done, f.msg = nil, vs, next, false, ""
-			f.startCursor, f.recenter = start, 0
+			f.startCursor, f.recenter, f.located = start, 0, true
 			f.list.ScrollTo(0, ui.Start)
 		})
 	}()
@@ -4558,7 +4558,7 @@ func (a *app) worksNewerBar(c *ui.Context, sh *sheet, f *sheetFeed) {
 			ui.Text(c, tl("↑ 回到最新作品")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).SingleLine()
 		})
 		if b.Clicked() && !f.busy {
-			f.page, f.items, f.next, f.done, f.msg, f.startCursor = nil, nil, nil, false, "", 0
+			f.page, f.items, f.next, f.done, f.msg, f.startCursor, f.located = nil, nil, nil, false, "", 0, false
 			f.list.ScrollTo(0, ui.Start)
 			a.moreFeed(sh, sheetTabAuthor)
 		}
@@ -4601,7 +4601,7 @@ func (a *app) locatePlaying(sh *sheet, f *sheetFeed, vs []dy.Video, busy, done b
 			f.recenter = row
 			a.moreFeed(sh, sheetTabAuthor)
 		}
-		f.seeking, f.seekPages = false, 0
+		f.seeking, f.seekPages, f.located = false, 0, true
 		return
 	}
 	if busy || f.busy { // f.busy: a jump on its way, while a page plays the grid
