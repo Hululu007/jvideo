@@ -1340,12 +1340,12 @@ var (
 )
 
 // verifyPassport, for a write Douyin held for the account's identity
-// verification (dy.ErrVerifyPassport, #260), shows douyinHome over the
-// window and has it send the held write again: on that answer Douyin's SDK
-// brings its 短信 / 扫码 verification up over the page, and once the user is
-// through the write goes once more. landed runs with Douyin's answer when
-// it took the write; nothing else sends it again, so it lands at most once.
-// It tells whether err was such a write.
+// verification (dy.ErrVerifyPassport, #260, #555), shows douyinHome over the
+// window, triggers Douyin's bundled passport verification SDK with the
+// gateway's x-tt-verify-passport-decision payload so its 短信 / 扫码 overlay
+// appears on the page, and resends the held write once verification passes.
+// landed runs with Douyin's answer when it took the write; nothing else sends
+// it again, so it lands at most once. It tells whether err was such a write.
 func (a *app) verifyPassport(err error, landed func([]byte)) bool {
 	var pe *dy.PassportError
 	if !errors.As(err, &pe) {
@@ -1394,27 +1394,82 @@ func (a *app) verifyPassport(err error, landed func([]byte)) bool {
 	return true
 }
 
-// passPassport sends pe's write from the laid-out page until Douyin takes
-// it: held again, it waits for Douyin's verification to come up over the
-// page and go, then sends it once more, three times at most.
+// passPassport runs Douyin's passport verification UI on the laid-out page
+// using pe.Decision, then resends pe's write until Douyin accepts it (three
+// rounds at most). If Douyin's bundled verification dispatcher cannot be found,
+// it falls back to resending and watching the page DOM for verification UI.
 func (a *app) passPassport(ctx context.Context, pe *dy.PassportError) ([]byte, error) {
 	if _, err := a.web.Eval(ctx, `while (!(innerWidth > 0 && innerHeight > 0)) await new Promise(r => setTimeout(r, 100));
 while (document.readyState !== "complete") await new Promise(r => setTimeout(r, 100));
 return true;`); err != nil {
 		return nil, err
 	}
-	for round := 1; ; round++ {
-		b, err := pe.Resend(ctx)
-		if !errors.Is(err, dy.ErrVerifyPassport) || round == 3 {
+	return runPassportVerifyLoop(
+		ctx,
+		pe,
+		a.web.runPassportVerify,
+		func(ctx context.Context, cur *dy.PassportError) ([]byte, error) {
+			return cur.Resend(ctx)
+		},
+		func(ctx context.Context) bool {
+			return a.web.waitCaptcha(ctx, true, passportWaitTimeout)
+		},
+		func(ctx context.Context) bool {
+			return a.web.waitCaptcha(ctx, false, 0)
+		},
+	)
+}
+
+func runPassportVerifyLoop(
+	ctx context.Context,
+	pe *dy.PassportError,
+	trigger func(context.Context, string) (passportVerifyResult, error),
+	resend func(context.Context, *dy.PassportError) ([]byte, error),
+	waitShown func(context.Context) bool,
+	waitGone func(context.Context) bool,
+) ([]byte, error) {
+	cur := pe
+	sdkUnavailable := false
+	for round := 1; round <= 3; round++ {
+		if cur != nil && cur.Decision != "" && !sdkUnavailable && trigger != nil {
+			res, err := trigger(ctx, cur.Decision)
+			if err != nil {
+				return nil, err
+			}
+			switch res.State {
+			case passportVerifyPassed:
+				b, err := resend(ctx, cur)
+				var next *dy.PassportError
+				if !errors.As(err, &next) || round == 3 {
+					return b, err
+				}
+				cur = next
+				continue
+			case passportVerifyFailed:
+				return nil, errors.New("验证未通过或已取消")
+			default:
+				sdkUnavailable = true
+			}
+		}
+
+		b, err := resend(ctx, cur)
+		var next *dy.PassportError
+		if !errors.As(err, &next) || round == 3 {
 			return b, err
 		}
-		if !a.web.waitCaptcha(ctx, true, passportWaitTimeout) {
+		if (cur == nil || cur.Decision == "") && next.Decision != "" && !sdkUnavailable && trigger != nil {
+			cur = next
+			continue
+		}
+		if !waitShown(ctx) {
 			return nil, errors.New("抖音的身份验证没有出现，可在抖音 App 里完成验证后再试")
 		}
-		if !a.web.waitCaptcha(ctx, false, 0) {
+		if !waitGone(ctx) {
 			return nil, ctx.Err()
 		}
+		cur = next
 	}
+	return nil, dy.ErrVerifyPassport
 }
 
 // waitCaptcha waits, up to within (none: as long as ctx), until the page

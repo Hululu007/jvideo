@@ -218,12 +218,14 @@ var (
 	ErrVerifyPassport = errors.New("抖音要求先完成身份验证（短信或扫码）")
 )
 
-// PassportError is ErrVerifyPassport with the write it held, which Resend
-// sends again once the verification is up in a page the user sees.
+// PassportError is ErrVerifyPassport with the write it held and Douyin's raw
+// x-tt-verify-passport-decision header, which drives the passport verification
+// UI on a visible Douyin page before Resend sends the write again.
 type PassportError struct {
-	Scene string // the endpoint Douyin verifies for, as its decision names it
-	c     *Client
-	js    string
+	Scene    string // the endpoint Douyin verifies for, as its decision names it
+	Decision string // raw x-tt-verify-passport-decision JSON header
+	c        *Client
+	js       string
 }
 
 func (e *PassportError) Error() string        { return ErrVerifyPassport.Error() }
@@ -289,7 +291,7 @@ func (r writeReply) outcome() ([]byte, error) {
 		} `json:"event_params"`
 	}
 	if r.Passport != "" && json.Unmarshal([]byte(r.Passport), &d) == nil && d.Flow == "verify" {
-		return nil, &PassportError{Scene: d.Event.Scene}
+		return nil, &PassportError{Scene: d.Event.Scene, Decision: r.Passport}
 	}
 	return nil, errRetry
 }
