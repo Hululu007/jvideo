@@ -156,3 +156,7 @@ go test ./internal/...
 ## 开源许可
 
 本项目是个人开源项目，以 [Apache License 2.0](LICENSE) 发布，与抖音、红果短剧、哔哩哔哩、网易云音乐、番茄小说没有隶属关系。
+
+## 致谢
+
+特别感谢 [MyDouyin](https://github.com/margbug01/MyDouyin) 项目及原作者 [@margbug01](https://github.com/margbug01)。Jvideo 基于 MyDouyin 演进而来，其原生客户端架构、播放引擎与多平台适配工作为本项目奠定了重要基础，衷心感谢原作者的开源贡献与持续维护。
