@@ -2838,3 +2838,106 @@ func TestHGPlayerAutoNextAndNavButtonsAreSeamlessWithoutSlide(t *testing.T) {
 		return a.hg.player.epIdx == 0 && a.hg.player.pl.vp != nil && !a.hg.player.loading
 	})
 }
+
+// An auto-advance whose next episode never shows a picture must not leave the
+// player frozen on the last frame with a grey, empty progress bar and hidden
+// controls: past hgSwitchStallAfter it drops the held frame, keeps the
+// controls up (下一集 included), and offers 重试, which reopens the episode.
+func TestHGPlayerStuckEpisodeSwitchOffersRetryAndKeepsControls(t *testing.T) {
+	t.Parallel()
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck) })
+	var (
+		gmu   sync.Mutex
+		first = true
+	)
+	svc := &playerStubHGService{
+		resolveFn: func(ctx context.Context, epID string) (hg.Playback, error) {
+			gmu.Lock()
+			block := epID == "ep-2" && first
+			if block {
+				first = false
+			}
+			gmu.Unlock()
+			if block { // the first open of ep-2 hangs, as on a stalled network
+				select {
+				case <-stuck:
+				case <-ctx.Done():
+				}
+				return hg.Playback{}, ctx.Err()
+			}
+			return hg.Playback{
+				EpisodeID: epID,
+				Duration:  60 * time.Second,
+				ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 60*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+
+	series := hg.Series{ID: "ser-stall", Title: "卡住换集剧", EpisodeCount: 3}
+	eps := []hg.Episode{
+		{ID: "ep-1", Index: 1, Duration: 60 * time.Second},
+		{ID: "ep-2", Index: 2, Duration: 60 * time.Second},
+		{ID: "ep-3", Index: 3, Duration: 60 * time.Second},
+	}
+	a.hgOpenPlayer(series, eps, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "ep-1 ready", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	mu.Lock()
+	vp1 := (*opened)[0].player
+	mu.Unlock()
+
+	vp1.setErr(io.EOF) // ep-1 ends: auto-advance to ep-2, whose open hangs
+	tt.Frame()
+	waitUntil(t, a, tt, "ep-2 loading", func() bool {
+		return a.hg.player.epIdx == 1 && a.hg.player.loading
+	})
+	hp := a.hg.player
+	if hp.holdPl.vp != vp1 || hp.switchStalled {
+		t.Fatalf("before the stall: held=%v stalled=%v, want ep-1 held and not stalled", hp.holdPl.vp == vp1, hp.switchStalled)
+	}
+	tt.Frame()
+	tt.Advance(hgSwitchStallAfter + time.Second)
+	tt.Frame()
+	tt.Frame()
+	if !hp.switchStalled {
+		t.Fatalf("switch not marked stalled after %v; texts=%q", hgSwitchStallAfter, tt.Texts())
+	}
+	if !tt.HasText("第 2 集加载较慢，画面还没出来") {
+		t.Fatalf("stalled switch shows no notice: %q", tt.Texts())
+	}
+	if hp.holdPl.vp != nil {
+		t.Fatal("stalled switch still holds ep-1's last frame")
+	}
+	vp1.mu.Lock()
+	closed := vp1.closed
+	vp1.mu.Unlock()
+	if !closed {
+		t.Fatal("ep-1's held player was not closed once the switch stalled")
+	}
+	if _, ok := tt.Access("下一集"); !ok {
+		t.Fatalf("controls hidden during a stalled switch: %q", tt.Texts())
+	}
+
+	before := svc.resolveCount("ep-2")
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("Click(重试): %v; texts=%q", err, tt.Texts())
+	}
+	waitUntil(t, a, tt, "ep-2 reopened by 重试", func() bool {
+		return a.hg.player.epIdx == 1 && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	if svc.resolveCount("ep-2") <= before {
+		t.Fatal("重试 did not resolve ep-2 again")
+	}
+	tt.Frame()
+	if hp.switchStalled || hp.switching || tt.HasText("第 2 集加载较慢，画面还没出来") {
+		t.Fatalf("notice stays after ep-2 opened: stalled=%v switching=%v texts=%q", hp.switchStalled, hp.switching, tt.Texts())
+	}
+}
