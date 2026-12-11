@@ -221,6 +221,14 @@ func (m *Music) SetLoudnessNorm(on bool) { m.l.SetLoudnessNorm(on) }
 func (m *Music) Position() time.Duration { return m.l.Position() }
 func (m *Music) Duration() time.Duration { return m.l.Duration() }
 
+// SetSpeed sets the playback rate while preserving pitch.
+func (m *Music) SetSpeed(speed float64) {
+	if speed <= 0 {
+		speed = 1
+	}
+	m.l.SetSpeed(speed)
+}
+
 // Seek moves playback to at, clamping to [0, Duration].
 func (m *Music) Seek(at time.Duration) {
 	if at < 0 {

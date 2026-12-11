@@ -206,3 +206,32 @@ func TestMusicSeekAndOnEnd(t *testing.T) {
 		t.Fatal("Ended() = true after Seek")
 	}
 }
+
+func TestMusicSetSpeed(t *testing.T) {
+	dir := t.TempDir()
+	writeToneWAV(t, filepath.Join(dir, "tone.wav"), 1.5)
+	srv := musicServer(t, dir)
+
+	m, err := OpenMusic(t.Context(), srv.URL+"/tone.wav", musicOpts, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+
+	ended := make(chan struct{}, 1)
+	m.SetLoop(false)
+	m.OnEnd(func() { ended <- struct{}{} })
+	m.SetMuted(true)
+	m.SetSpeed(2.0)
+	start := time.Now()
+	m.Play()
+
+	select {
+	case <-ended:
+	case <-time.After(2500 * time.Millisecond):
+		t.Fatalf("2x playback did not finish in time; pos=%v dur=%v", m.Position(), m.Duration())
+	}
+	if took := time.Since(start); took > 1350*time.Millisecond {
+		t.Fatalf("2x playback of 1.5s clip took %v, expected accelerated completion", took)
+	}
+}

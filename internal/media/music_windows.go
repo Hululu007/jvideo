@@ -201,6 +201,15 @@ func (m *Music) SetVolume(v float64) {
 
 func (m *Music) SetLoudnessNorm(on bool) { m.norm.Store(on) }
 
+// SetSpeed sets the playback rate while preserving pitch.
+func (m *Music) SetSpeed(speed float64) {
+	if math.IsNaN(speed) || math.IsInf(speed, 0) || speed <= 0 {
+		speed = 1
+	}
+	m.p.SetPreservesPitch(true)
+	m.p.SetSpeed(speed)
+}
+
 func (m *Music) Position() time.Duration { return m.p.Position() }
 func (m *Music) Duration() time.Duration { return m.p.Duration() }
 func (m *Music) Playing() bool           { return m.p.Playing() }

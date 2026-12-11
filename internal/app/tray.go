@@ -277,7 +277,7 @@ func (a *app) playToggle() func() {
 		return a.neteaseTogglePlay
 	}
 	if a.fqTTSPlaying() {
-		return a.fq.tts.engine.Toggle
+		return a.fqTTSToggle
 	}
 	return nil
 }
@@ -306,10 +306,8 @@ func (a *app) mainPlayControl() (toggle func(), playing bool) {
 	if a.neteaseHasTrack() {
 		return a.neteaseTogglePlay, a.neteasePlaying()
 	}
-	if a.fq != nil && a.fq.tts.engine != nil {
-		if st := a.fq.tts.engine.State(); st.Active {
-			return a.fq.tts.engine.Toggle, !st.Paused
-		}
+	if active, paused := a.fqTTSActiveState(); active {
+		return a.fqTTSToggle, !paused
 	}
 	return nil, false
 }
