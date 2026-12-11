@@ -11,6 +11,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -223,6 +224,165 @@ func TestPackOpenInstallUninstallRoundTrip(t *testing.T) {
 			t.Fatalf("installed file %s should be removed, stat error = %v", name, err)
 		}
 	}
+}
+
+// 删除用户数据 removes 便携数据模式's data (#479) through the real Uninstall:
+// only the folders Jvideo names, with or without portable.flag, never what
+// else is in data/, and nothing at all without the choice. A file it cannot
+// remove fails the uninstall before the app's files go, so a retry works.
+func TestUninstallRemovesPortableDataOnlyWithUserData(t *testing.T) {
+	setup := func(t *testing.T, extra ...string) string {
+		t.Helper()
+		dir := t.TempDir()
+		names := append([]string{ExeName, UninstallExeName,
+			"data/config/Jvideo/settings.json", "data/cache/Jvideo/WebView2/x",
+			"data/config/other-app.json", "data/other/keep.txt"}, extra...)
+		for _, name := range names {
+			p := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+	exists := func(dir, name string) bool {
+		_, err := os.Stat(filepath.Join(dir, filepath.FromSlash(name)))
+		return err == nil
+	}
+	uninstall := func(dir string, removeData bool) error {
+		plat := &fakePlatform{existing: ExistingInstall{Found: true, InstallDir: dir}}
+		return Uninstall(t.Context(), plat, UninstallOptions{InstallDir: dir, RemoveUserData: removeData}, nil)
+	}
+	unrelated := []string{"data/config/other-app.json", "data/other/keep.txt"}
+
+	t.Run("not chosen", func(t *testing.T) {
+		dir := setup(t, "portable.flag")
+		if err := uninstall(dir, false); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range append([]string{"portable.flag", "data/config/Jvideo/settings.json", "data/cache/Jvideo/WebView2/x"}, unrelated...) {
+			if !exists(dir, name) {
+				t.Fatalf("without 删除用户数据 %s should stay", name)
+			}
+		}
+	})
+	t.Run("chosen", func(t *testing.T) {
+		dir := setup(t, "portable.flag")
+		if err := uninstall(dir, true); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"portable.flag", "data/config/Jvideo", "data/cache/Jvideo", "data/cache"} {
+			if exists(dir, name) {
+				t.Fatalf("with 删除用户数据 %s should be removed", name)
+			}
+		}
+		for _, name := range unrelated {
+			if !exists(dir, name) {
+				t.Fatalf("%s is not Jvideo's and should stay", name)
+			}
+		}
+	})
+	t.Run("portable mode off before", func(t *testing.T) {
+		dir := setup(t) // no portable.flag: turned off, its data left behind
+		if err := uninstall(dir, true); err != nil {
+			t.Fatal(err)
+		}
+		if exists(dir, "data/config/Jvideo") || exists(dir, "data/cache/Jvideo") {
+			t.Fatal("Jvideo's portable data should go without the flag too")
+		}
+		for _, name := range unrelated {
+			if !exists(dir, name) {
+				t.Fatalf("%s is not Jvideo's and should stay", name)
+			}
+		}
+	})
+	t.Run("no Jvideo data, a data folder of its own", func(t *testing.T) {
+		dir := t.TempDir()
+		for _, name := range []string{ExeName, UninstallExeName, "data/config/other-app.json"} {
+			p := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := uninstall(dir, true); err != nil {
+			t.Fatal(err)
+		}
+		if !exists(dir, "data/config/other-app.json") {
+			t.Fatal("an unrelated data/config must stay")
+		}
+	})
+	t.Run("partial failure then retry", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs folder permissions that hold files")
+		}
+		dir := setup(t, "portable.flag", "data/config/Jvideo/held/file")
+		held := filepath.Join(dir, "data", "config", "Jvideo", "held")
+		if err := os.Chmod(held, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(held, 0o755) })
+		if err := uninstall(dir, true); err == nil {
+			t.Fatal("a held file should fail the uninstall")
+		}
+		if !exists(dir, ExeName) || !exists(dir, "portable.flag") {
+			t.Fatal("a failed portable cleanup must leave the app installed for a retry")
+		}
+		if err := os.Chmod(held, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := uninstall(dir, true); err != nil {
+			t.Fatalf("retry: %v", err)
+		}
+		if exists(dir, "portable.flag") || exists(dir, "data/config/Jvideo") || exists(dir, ExeName) {
+			t.Fatal("retry should finish the uninstall")
+		}
+		for _, name := range unrelated {
+			if !exists(dir, name) {
+				t.Fatalf("%s is not Jvideo's and should stay", name)
+			}
+		}
+	})
+	t.Run("symlinked portable parent stays untouched", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("creating symlinks requires elevated privilege on Windows")
+		}
+		outside := t.TempDir()
+		outFile := filepath.Join(outside, "Jvideo", "keep.txt")
+		if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(outFile, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		for _, name := range []string{ExeName, UninstallExeName, "portable.flag", "data/cache/Jvideo/web.dat"} {
+			p := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, "data", "config")); err != nil {
+			t.Fatal(err)
+		}
+		if err := uninstall(dir, true); err != nil {
+			t.Fatalf("uninstall with symlinked data/config: %v", err)
+		}
+		if _, err := os.Stat(outFile); err != nil {
+			t.Fatalf("external target of symlinked data/config was deleted: %v", err)
+		}
+		if exists(dir, "data/cache/Jvideo") || exists(dir, ExeName) {
+			t.Fatal("real Jvideo files inside install root should still be removed")
+		}
+	})
 }
 
 func TestUninstallLegacyInstallationKeepsUnlistedFiles(t *testing.T) {
@@ -841,5 +1001,53 @@ func TestRequiredResourcesAndInstallerResourceManager(t *testing.T) {
 	}
 	if len(plat3.ensured) != 0 || len(outcomes) != 0 {
 		t.Fatalf("SkipResources should skip EnsureResources, got ensured=%v outcomes=%+v", plat3.ensured, outcomes)
+	}
+}
+
+// A settings file the installer creates states the new-install 弹幕保存格式;
+// one it merges into keeps whatever it had, field or no field (#473).
+func TestWriteEnabledModesDanmakuFormatOnlyForNewFiles(t *testing.T) {
+	dir := t.TempDir()
+	read := func(p string) map[string]any {
+		t.Helper()
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc := map[string]any{}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+
+	fresh := filepath.Join(dir, "new", "settings.json")
+	if err := WriteEnabledModes(fresh, []string{"bili"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(fresh)["downloadDanmakuFormat"]; got != NewInstallDanmakuFormat {
+		t.Fatalf("new file: downloadDanmakuFormat = %v", got)
+	}
+
+	old := filepath.Join(dir, "old.json")
+	if err := os.WriteFile(old, []byte(`{"volume":0.5}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteEnabledModes(old, []string{"douyin"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := read(old)["downloadDanmakuFormat"]; ok {
+		t.Fatal("merging into an existing file added downloadDanmakuFormat")
+	}
+
+	chosen := filepath.Join(dir, "chosen.json")
+	if err := os.WriteFile(chosen, []byte(`{"downloadDanmakuFormat":"xml"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteEnabledModes(chosen, []string{"douyin"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := read(chosen)["downloadDanmakuFormat"]; got != "xml" {
+		t.Fatalf("existing choice overwritten: %v", got)
 	}
 }

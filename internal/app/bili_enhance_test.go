@@ -406,7 +406,8 @@ func TestBiliSinglePartAndMultiPartBatchDASHDownload(t *testing.T) {
 	tt.SetSize(1600, 960)
 	a.switchMode(modeBili)
 
-	// 1. Single-P video: clicking "下载" immediately muxes DASH fMP4 into Downloads/<净化标题>.mp4.
+	// 1. Single-P video: clicking "下载" opens the picker while 下载前确认 is on
+	// (#479), and 立即下载 there muxes DASH fMP4 into Downloads/<净化标题>.mp4.
 	a.biliOpenVideo(bili.Video{AID: 100, BVID: "BV1single001", CID: 1001, Title: "单P测试:4K样片?"})
 	waitUntil(t, a, tt, "single-P detail loaded", func() bool {
 		return a.bili.player != nil && a.bili.player.detailLoaded
@@ -414,6 +415,13 @@ func TestBiliSinglePartAndMultiPartBatchDASHDownload(t *testing.T) {
 	tt.Frame()
 	if err := tt.Click("下载"); err != nil {
 		t.Fatalf("click single-P 下载: %v", err)
+	}
+	tt.Frame()
+	if !a.bili.dlPickerOpen {
+		t.Fatal("single-P 下载 with 下载前确认 on should open the picker")
+	}
+	if err := tt.Click("立即下载"); err != nil {
+		t.Fatalf("click 立即下载: %v", err)
 	}
 	wantSingle := filepath.Join(dlRoot, "单P测试_4K样片_.mp4")
 	waitUntil(t, a, tt, "single-P fMP4 saved", func() bool {
@@ -687,6 +695,9 @@ func TestBiliDownloadCoverDanmakuAndSubtitleSidecarsAndSettings(t *testing.T) {
 	if got, err := os.ReadFile(filepath.Join(dlRoot, "单视频封面与字幕测试.xml")); err != nil || !strings.Contains(string(got), "名场面打卡") {
 		t.Fatalf("single video danmaku xml mismatch: err=%v got=%q", err, got)
 	}
+	if got, err := os.ReadFile(filepath.Join(dlRoot, "单视频封面与字幕测试.ass")); err != nil || !strings.Contains(string(got), "PlayResX: 1920") || !strings.Contains(string(got), "名场面打卡") {
+		t.Fatalf("single video danmaku ass mismatch: err=%v got=%q", err, got)
+	}
 	if got, err := os.ReadFile(filepath.Join(dlRoot, "单视频封面与字幕测试.zh-CN.srt")); err != nil || !strings.Contains(string(got), "00:00:01,500 --> 00:00:03,250") || !strings.Contains(string(got), "第一句字幕") {
 		t.Fatalf("single video subtitle srt mismatch: err=%v got=%q", err, got)
 	}
@@ -742,6 +753,7 @@ func TestBiliDownloadCoverDanmakuAndSubtitleSidecarsAndSettings(t *testing.T) {
 	for _, forbidden := range []string{
 		filepath.Join(dlRoot, "关闭侧车测试.jpg"),
 		filepath.Join(dlRoot, "关闭侧车测试.xml"),
+		filepath.Join(dlRoot, "关闭侧车测试.ass"),
 		filepath.Join(dlRoot, "关闭侧车测试.zh-CN.srt"),
 	} {
 		if onDiskFile(forbidden) {

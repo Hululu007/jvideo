@@ -65,15 +65,50 @@ type dyDownloads struct {
 	fails    int           // a batch's posts failed in a row
 	note     string        // how the last batch ended
 
-	saveCover      bool // persisted: 下载时保存封面 (#473)
-	saveDanmakuSub bool // persisted: 下载时保存字幕与弹幕 (#473)
+	saveCover      bool   // persisted: 下载时保存封面 (#473)
+	saveDanmakuSub bool   // persisted: 下载时保存字幕与弹幕 (#473)
+	danmakuFormat  string // persisted: 弹幕保存格式 "both", "ass", "xml" (#473)
+	convertingASS  bool   // batch XML -> ASS conversion running in background (#473)
 }
 
 func (a *app) downloadSidecarOpts() downloadSidecarOpts {
 	return downloadSidecarOpts{
 		SaveCover:      a.dl.saveCover,
 		SaveDanmakuSub: a.dl.saveDanmakuSub,
+		DanmakuFormat:  normalizeDanmakuFormat(a.dl.danmakuFormat),
 	}
+}
+
+// startBatchConvertDanmakuASS converts existing .xml danmaku files under the
+// current download directory into .ass files in a background goroutine (#473).
+func (a *app) startBatchConvertDanmakuASS() {
+	if a.dl.convertingASS {
+		return
+	}
+	dir, _, _, err := a.resolvedDownloadDir()
+	if err != nil {
+		a.toast = fmt.Sprintf("弹幕转换失败：%s", err.Error())
+		return
+	}
+	a.dl.convertingASS = true
+	go func() {
+		converted, skipped, err := convertDirDanmakuXMLToASS(dir)
+		a.post(func() {
+			a.dl.convertingASS = false
+			switch {
+			case err != nil && converted == 0:
+				a.toast = fmt.Sprintf("弹幕转换失败：%s", err.Error())
+			case converted > 0 && skipped > 0:
+				a.toast = fmt.Sprintf("已将 %d 个 XML 弹幕转换为 ASS（跳过 %d 个已存在）", converted, skipped)
+			case converted > 0:
+				a.toast = fmt.Sprintf("已将 %d 个 XML 弹幕转换为 ASS", converted)
+			case skipped > 0:
+				a.toast = fmt.Sprintf("当前下载目录的 %d 个 XML 弹幕均已有对应 ASS", skipped)
+			default:
+				a.toast = "当前下载目录没有待转换的 XML 弹幕"
+			}
+		})
+	}()
 }
 
 // A batch is 我的喜欢 or 我的收藏 downloaded whole (下载全部): one step at a
@@ -221,6 +256,65 @@ func (a *app) activeDownloadCount() int {
 		}
 	}
 	return n
+}
+
+// hasActiveDownloads reports whether any download job is running or queued
+// (#479), what the top bar's 下载列表 button marks.
+func (a *app) hasActiveDownloads() bool {
+	return a.dl.batch != nil || a.activeDownloadCount() > 0
+}
+
+// canPlayDownloaded reports whether 下载列表 offers 播放 for a completed j
+// (#479): a file still on disk, in a mode that is on to play it in.
+func (a *app) canPlayDownloaded(j *dyDownloadJob) bool {
+	if j == nil || !j.Completed || j.Album || !onDiskFile(j.Dst) {
+		return false
+	}
+	return a.isModeEnabled(onOff(j.Platform == platformBili, modeBili, modeDouyin))
+}
+
+// playDownloadedFile plays a completed download in Jvideo itself (#479). A
+// Bilibili download opens in the Bili 16:9 player with its local danmaku
+// (.xml / .ass) and .srt subtitles; 抖音's and 红果's, portrait, open on the
+// 本地 stage as a local file, counted and liked as the 本地 library's are.
+func (a *app) playDownloadedFile(j *dyDownloadJob) {
+	if j == nil || j.Album {
+		return
+	}
+	if !onDiskFile(j.Dst) {
+		a.toast = "本地文件不存在，可能已被移动或删除"
+		return
+	}
+	if j.Platform == platformBili {
+		a.biliPlayDownloadedJob(j)
+		return
+	}
+	a.playLocalDownloadedVideo(j.Dst, cmp.Or(j.Title, filepath.Base(j.Dst)), j.Author)
+}
+
+// playLocalDownloadedVideo plays a downloaded video file on Douyin's local
+// video stage (#479).
+func (a *app) playLocalDownloadedVideo(dst, title, author string) {
+	if !onDiskFile(dst) {
+		a.toast = "本地文件不存在，可能已被移动或删除"
+		return
+	}
+	a.dl.open = false
+	if !a.isShortVideo() {
+		a.switchMode(modeDouyin)
+		if !a.isShortVideo() || len(a.pages) == 0 {
+			return
+		}
+	}
+	f := localFile{path: dst}
+	if info, err := os.Stat(dst); err == nil {
+		f.size, f.mod = info.Size(), info.ModTime()
+	}
+	v := f.video(a.lv.store.Videos[dst], a.lv.files.playURL(dst))
+	v.Desc = cmp.Or(strings.TrimSpace(title), v.Desc)
+	v.Author = author
+	s := &slot{v: v}
+	a.open(&page{title: v.Desc, list: []*slot{s}, playing: true, done: true})
 }
 
 func (a *app) cancelAllDownloads() {
@@ -828,9 +922,14 @@ func (a *app) downloadsDialog(c *ui.Context) {
 								a.pumpBatch()
 							}
 						case j.Completed:
-							if ui.Button(c.Key(key+":reveal"), tl(revealLabel)).Clicked() {
-								a.openDownloadPath(j.Dst, true)
-							}
+							ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+								if a.canPlayDownloaded(j) && ui.Button(c.Key(key+":play"), tl("播放")).Clicked() {
+									a.playDownloadedFile(j)
+								}
+								if ui.Button(c.Key(key+":reveal"), tl(revealLabel)).Clicked() {
+									a.openDownloadPath(j.Dst, true)
+								}
+							})
 						default:
 							if ui.Button(c.Key(key+":retry"), tl("重试")).Clicked() {
 								a.retryDownloadJob(j, nil)
@@ -910,7 +1009,7 @@ func saveDySidecars(ctx context.Context, client dyClient, v dy.Video, dst string
 					Text:  d.Text,
 				})
 			}
-			writeDanmakuXMLSidecar(dst, 0, entries)
+			writeDanmakuSidecars(dst, 0, entries, opts.DanmakuFormat, v.H > v.W)
 		}
 	}
 }

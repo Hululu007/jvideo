@@ -692,6 +692,9 @@ func (a *app) biliSuspend() {
 				bp.resume = bp.currentPos()
 				a.biliReportProgress(bp, bp.resume, true)
 			}
+			if bp.paused {
+				bp.resumePaused = true
+			}
 			bp.releasePlayer()
 		}
 		if a.bili.live != nil {

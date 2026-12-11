@@ -506,7 +506,7 @@ func hgSaveEpisodeSidecars(ctx context.Context, svc hg.Service, seriesID, epID, 
 	}
 	if opts.SaveDanmakuSub && ctx.Err() == nil {
 		entries := hgFetchEpisodeDanmaku(ctx, svc, seriesID, epID)
-		writeDanmakuXMLSidecar(dst, 0, entries)
+		writeDanmakuSidecars(dst, 0, entries, opts.DanmakuFormat, true)
 	}
 }
 

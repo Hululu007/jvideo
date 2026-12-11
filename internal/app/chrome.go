@@ -73,6 +73,28 @@ func (a *app) themeButton(c *ui.Context) {
 	}
 }
 
+// topDownloadsButton opens 下载列表 from the top bar (#479), with a dot while
+// one runs, in the modes whose sidebar has no entry of its own for it: 抖音's
+// dock and 红果's sidebar already carry one with a count.
+func (a *app) topDownloadsButton(c *ui.Context) {
+	switch a.mode {
+	case modeBili, modeNetease, modeFanqie:
+	default:
+		return
+	}
+	ui.Box(c.Key("top-dl-wrap")).Children(func() {
+		active := a.hasActiveDownloads()
+		if iconButton(c.Key("top-downloads"), iconDownload, 16, onOff(active, pal.accent, pal.muted), "下载列表").Clicked() {
+			a.dl.open = true
+		}
+		if active {
+			ui.Box(c).Absolute().Top(5).Right(5).Size(7, 7).Radius(4).
+				Background(pal.accent).
+				HitTest(func(float32, float32, ui.Rect) bool { return false })
+		}
+	})
+}
+
 func (a *app) pinButton(c *ui.Context) ui.Element {
 	pinned := a.alwaysOnTop
 	label := onOff(pinned, "取消置顶", "窗口置顶")
@@ -90,7 +112,7 @@ func (a *app) pinButton(c *ui.Context) ui.Element {
 	a.contextMenu(b, func(m *ui.Menu) { // 透明度 at a click, the keys' steps (#15)
 		for _, v := range seeThroughSteps {
 			if m.Item(tl(seeThroughLabel(v))).Radio(a.seeThrough == v).Chosen() {
-				a.pickSeeThrough(v)
+				a.pinSeeThrough(v)
 			}
 		}
 	})
@@ -497,6 +519,7 @@ func (a *app) topRight(c *ui.Context) {
 	row.Children(func() {
 		if !horizSplit {
 			a.updatePill(c)
+			a.topDownloadsButton(c)
 			a.themeButton(c)
 			if a.pinButton(c).Clicked() {
 				a.toggleAlwaysOnTop()

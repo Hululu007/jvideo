@@ -229,6 +229,7 @@ type biliApp struct {
 	dlPickerOpen     bool
 	dlPickerSource   biliDownloadSourceKind
 	dlPickerSelected map[string]bool
+	dlPickerQN       int // the picker's quality choice; 0 follows playback (#479)
 
 	// Dynamic feed (followed uploaders)
 	dynamic *biliDynamicState

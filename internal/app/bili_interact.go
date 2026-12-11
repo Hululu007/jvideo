@@ -84,7 +84,14 @@ func (a *app) biliLoadPlayerInfo(bp *biliPlayer, cid int64) {
 
 func (a *app) biliSelectSubtitle(bp *biliPlayer, idx int) {
 	b := a.bili
-	if b == nil || b.svc == nil || bp == nil {
+	if b == nil || bp == nil {
+		return
+	}
+	if bp.localPath != "" {
+		a.biliSelectLocalSubtitle(bp, idx)
+		return
+	}
+	if b.svc == nil {
 		return
 	}
 	if idx < 0 || idx >= len(bp.subtitles) {
@@ -119,6 +126,22 @@ func (a *app) biliSelectSubtitle(bp *biliPlayer, idx int) {
 			bp.subCues = cues
 		})
 	}()
+}
+
+// biliSelectLocalSubtitle switches a local player's subtitle track to cues
+// read from its .srt sidecars when it opened (#479), without any request.
+func (a *app) biliSelectLocalSubtitle(bp *biliPlayer, idx int) {
+	bp.subGen++
+	bp.subLoading = false
+	if idx < 0 || idx >= len(bp.subtitles) || idx >= len(bp.localSubCues) {
+		bp.activeSubIdx = -1
+		bp.subCues = nil
+		a.toast = "字幕已关闭"
+		return
+	}
+	bp.activeSubIdx = idx
+	bp.subCues = bp.localSubCues[idx]
+	a.toast = "字幕：" + bp.subtitles[idx].Label
 }
 
 func (bp *biliPlayer) aiSubKey() string {
