@@ -112,6 +112,7 @@ var (
 type fqSavedPrefs struct {
 	fqCommentsLayout string
 	fqParaBubblesOff bool
+	hgTrackWaterfall bool // Hongguo track layout preference persisted across restarts (#509)
 }
 
 // fqLoadSettings takes the 番茄小说 reader settings from s.

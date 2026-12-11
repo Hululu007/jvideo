@@ -522,19 +522,21 @@ func hgMergedProgress(h *hgApp, seriesID string) (hg.WatchEntry, bool) {
 // changes; the merge is redone each frame.
 type hgTrackEntry struct {
 	hg.WatchEntry
+	AlbumID          string
 	InLocal, InCloud bool
 }
 
 func (e *hgTrackEntry) fill(s hg.Series) {
 	e.Title = hgFirstNonEmpty(e.Title, s.Title)
 	e.CoverURL = hgFirstNonEmpty(e.CoverURL, s.CoverURL)
+	e.AlbumID = hgFirstNonEmpty(e.AlbumID, s.AlbumID)
 	if e.EpisodeCount == 0 {
 		e.EpisodeCount = s.EpisodeCount
 	}
 }
 
 func (e hgTrackEntry) series() hg.Series {
-	return hg.Series{ID: e.SeriesID, Title: e.Title, CoverURL: e.CoverURL, EpisodeCount: e.EpisodeCount}
+	return hg.Series{ID: e.SeriesID, Title: e.Title, CoverURL: e.CoverURL, AlbumID: e.AlbumID, EpisodeCount: e.EpisodeCount}
 }
 
 // hgFinishTail is how near the end of a known duration a single episode's
@@ -710,6 +712,7 @@ func hgMergedReservations(h *hgApp) []hgReservation {
 			}
 			it.Series.Title = hgFirstNonEmpty(it.Series.Title, r.Series.Title)
 			it.Series.CoverURL = hgFirstNonEmpty(it.Series.CoverURL, r.Series.CoverURL)
+			it.Series.AlbumID = hgFirstNonEmpty(it.Series.AlbumID, r.Series.AlbumID)
 			it.Series.EpisodeCount = cmp.Or(it.Series.EpisodeCount, r.Series.EpisodeCount)
 			it.Online = it.Online || r.Online
 			if it.publish.IsZero() {

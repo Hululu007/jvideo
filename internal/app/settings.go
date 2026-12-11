@@ -115,7 +115,8 @@ type settings struct {
 	HGSignerURL      string `json:"hgSignerURL,omitempty"`
 	HGSignerToken    string `json:"hgSignerToken,omitempty"`
 	HGSourceReader   bool   `json:"hgSourceReader,omitempty"` // Media Engine here rejected 红果's HEVC (#52)
-	HGDenseGrid      bool   `json:"hgDenseGrid,omitempty"`    // 红果's series grids show smaller cards, more to a screen (#199)
+	HGDenseGrid      bool   `json:"hgDenseGrid,omitempty"`      // 红果's series grids show smaller cards, more to a screen (#199)
+	HGTrackWaterfall bool   `json:"hgTrackWaterfall,omitempty"` // 红果追剧/最近观看/预约瀑布流视图 (#509)
 	SubtitleSize  float32       `json:"subtitleSize,omitempty"` // 字幕大小, a scale of subSizes; 0 for 标准
 	AISub         *aisub.Config `json:"aiSub,omitempty"`        // AI 实时字幕用户自填接口配置
 	AISubAuto     bool          `json:"aiSubAuto,omitempty"`    // 无自带字幕时自动启用 AI 字幕
@@ -248,6 +249,7 @@ func (s settings) equal(other settings) bool {
 		s.HGSignerToken == other.HGSignerToken &&
 		s.HGSourceReader == other.HGSourceReader &&
 		s.HGDenseGrid == other.HGDenseGrid &&
+		s.HGTrackWaterfall == other.HGTrackWaterfall &&
 		s.SubtitleSize == other.SubtitleSize &&
 		eqAISub(s.AISub, other.AISub) &&
 		s.AISubAuto == other.AISubAuto &&
@@ -363,6 +365,10 @@ func (a *app) loadSettings(file string) {
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
 	a.hgSourceReader = s.HGSourceReader
 	a.hgDenseGrid = s.HGDenseGrid
+	a.settingsSave.hgTrackWaterfall = s.HGTrackWaterfall
+	if a.hg != nil {
+		a.hg.trackWaterfall = s.HGTrackWaterfall
+	}
 	a.applyThemeSource()
 	a.loudnessNorm = s.LoudnessNorm
 	loudnessNormNow.Store(a.loudnessNorm)
@@ -516,6 +522,7 @@ func (a *app) current() settings {
 		HGSignerToken:    strings.TrimSpace(a.hgSignerToken),
 		HGSourceReader:   a.hgSourceReader,
 		HGDenseGrid:      a.hgDenseGrid,
+		HGTrackWaterfall: a.hgTrackWaterfallValue(),
 		SubtitleSize:     a.subSize,
 		AISub:            aiSubCfg,
 		AISubAuto:        a.aiSub.autoEnable,
