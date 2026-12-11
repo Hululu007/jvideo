@@ -807,6 +807,9 @@ func (a *app) hgTrackSeasonSubRow(c *ui.Context, h *hgApp, tab int, m hgSeasonMe
 					a.hgSetFavorite(s, false)
 				}
 			default:
+				if onlyHere && e.EpisodeIndex > 0 && hgCompactActionBtnLabeled(c, "track-sync-hist:"+s.ID, "同步到账号", seasonBadge, false) {
+					a.hgSyncLocalHistory(e)
+				}
 				if hgCompactActionBtnLabeled(c, "track-del:"+s.ID, "删除记录", seasonBadge, false) {
 					a.hgRemoveHistory(s.ID, e.InCloud)
 				}
@@ -915,6 +918,9 @@ func (a *app) hgResSeasonSubRow(c *ui.Context, h *hgApp, m hgSeasonMember[hgRese
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					if it.Online {
 						hgTag(c, onOff(s.EpisodeCount > 0, fmt.Sprintf("已上线 · 共%d集", s.EpisodeCount), "已上线"), pal.accent)
+						if hgReservationWatched(h, it) {
+							hgTag(c, "已看完", tvOKColor)
+						}
 					} else {
 						hgTag(c, "待上线", ui.Hex("#e08b36"))
 					}
@@ -933,8 +939,6 @@ func (a *app) hgResSeasonSubRow(c *ui.Context, h *hgApp, m hgSeasonMember[hgRese
 		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 			switch {
 			case !it.Playable:
-				ui.Text(c, tl("待上线")).FontSize(12).TextColor(pal.faint).SingleLine()
-				return
 			case it.Online:
 				if hgCompactActionBtnLabeled(c, "res-watch:"+s.ID, "立即观看", seasonBadge, true) {
 					a.hgSeenRelease(s.ID)
@@ -947,10 +951,10 @@ func (a *app) hgResSeasonSubRow(c *ui.Context, h *hgApp, m hgSeasonMember[hgRese
 					a.hgToggleReservation(resS, it.SeasonLabel)
 				}
 			}
-			if it.InLocal {
-				dropLabel := onOff(it.Online, "移除", onOff(it.InCloud, "取消提醒", "取消预约"))
-				if hgCompactActionBtnLabeled(c, "res-drop:"+s.ID, dropLabel, seasonBadge, false) {
-					a.hgToggleReservation(s, "")
+			if it.InLocal || (it.InCloud && h.auth.signedIn) {
+				dropLabel := onOff(it.Online, "移除", "取消预约")
+				if !h.auth.resvDeleting[hgReservationCloudID(it)] && hgCompactActionBtnLabeled(c, "res-drop:"+s.ID, dropLabel, seasonBadge, false) {
+					a.hgDeleteReservation(it)
 				}
 			}
 		})
@@ -1131,6 +1135,9 @@ func (a *app) hgTrackWaterfallCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 							a.hgSetFavorite(ps, false)
 						}
 					default:
+						if onlyHere && primary.EpisodeIndex > 0 && hgCompactActionBtn(c, "track-sync-hist:"+ps.ID, "同步到账号", false) {
+							a.hgSyncLocalHistory(primary)
+						}
 						if hgCompactActionBtn(c, "track-del:"+ps.ID, "删除记录", false) {
 							a.hgRemoveHistory(ps.ID, primary.InCloud)
 						}
@@ -1197,6 +1204,9 @@ func (a *app) hgTrackWaterfallSeasonItem(c *ui.Context, h *hgApp, tab int, m hgS
 					a.hgSetFavorite(s, false)
 				}
 			default:
+				if onlyHere && e.EpisodeIndex > 0 && hgCompactActionBtnLabeled(c, "track-sync-hist:"+s.ID, "同步到账号", seasonBadge, false) {
+					a.hgSyncLocalHistory(e)
+				}
 				if hgCompactActionBtnLabeled(c, "track-del:"+s.ID, "删除记录", seasonBadge, false) {
 					a.hgRemoveHistory(s.ID, e.InCloud)
 				}
@@ -1290,7 +1300,11 @@ func (a *app) hgResWaterfallCard(c *ui.Context, h *hgApp, g hgSeasonGroup[hgRese
 				case multi:
 					statusText = fmt.Sprintf("待上线 %d 季", upcomingCnt)
 				case primary.Online:
-					statusText = onOff(ps.EpisodeCount > 0, fmt.Sprintf("已上线 · 共%d集", ps.EpisodeCount), "已上线")
+					if hgReservationWatched(h, primary) {
+						statusText = "已上线 · 已看完"
+					} else {
+						statusText = onOff(ps.EpisodeCount > 0, fmt.Sprintf("已上线 · 共%d集", ps.EpisodeCount), "已上线")
+					}
 				default:
 					statusText = "待上线"
 				}
@@ -1322,7 +1336,6 @@ func (a *app) hgResWaterfallCard(c *ui.Context, h *hgApp, g hgSeasonGroup[hgRese
 			ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 				switch {
 				case !primary.Playable:
-					ui.Text(c, tl("待上线")).FontSize(11.5).TextColor(pal.faint).SingleLine()
 				case primary.Online:
 					watchKey := onOff(multi, "wf-res-watch:"+ps.ID, "res-watch:"+ps.ID)
 					if hgCompactActionBtn(c, watchKey, "立即观看", true) {
@@ -1341,10 +1354,10 @@ func (a *app) hgResWaterfallCard(c *ui.Context, h *hgApp, g hgSeasonGroup[hgRese
 					if hgExpandSeasonBtn(c, "wf-res-exp:"+g.Key, len(g.Members), expanded) {
 						h.toggleTrackGroupExpanded(2, g.Key)
 					}
-				} else if primary.InLocal {
-					dropLabel := onOff(primary.Online, "移除", onOff(primary.InCloud, "取消提醒", "取消预约"))
-					if hgCompactActionBtn(c, "res-drop:"+ps.ID, dropLabel, false) {
-						a.hgToggleReservation(ps, "")
+				} else if primary.InLocal || (primary.InCloud && h.auth.signedIn) {
+					dropLabel := onOff(primary.Online, "移除", "取消预约")
+					if !h.auth.resvDeleting[hgReservationCloudID(primary)] && hgCompactActionBtn(c, "res-drop:"+ps.ID, dropLabel, false) {
+						a.hgDeleteReservation(primary)
 					}
 				}
 			})
@@ -1354,14 +1367,14 @@ func (a *app) hgResWaterfallCard(c *ui.Context, h *hgApp, g hgSeasonGroup[hgRese
 			ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 			ui.Column(c.Key("wf-res-seasons:" + g.Key)).FillWidth().Padding(8).Gap(6).Children(func() {
 				for _, m := range g.Members {
-					a.hgResWaterfallSeasonItem(c, m)
+					a.hgResWaterfallSeasonItem(c, h, m)
 				}
 			})
 		}
 	})
 }
 
-func (a *app) hgResWaterfallSeasonItem(c *ui.Context, m hgSeasonMember[hgReservation]) {
+func (a *app) hgResWaterfallSeasonItem(c *ui.Context, h *hgApp, m hgSeasonMember[hgReservation]) {
 	it := m.Item
 	s := it.Series
 	seasonBadge := hgFirstNonEmpty(m.SeasonLabel, it.SeasonLabel, "该季")
@@ -1382,6 +1395,9 @@ func (a *app) hgResWaterfallSeasonItem(c *ui.Context, m hgSeasonMember[hgReserva
 		ui.Row(c).FillWidth().Gap(6).AlignItems(ui.Center).Children(func() {
 			if it.Online {
 				ui.Text(c, tl(onOff(s.EpisodeCount > 0, fmt.Sprintf("已上线 · 共%d集", s.EpisodeCount), "已上线"))).FontSize(11).TextColor(pal.accent).SingleLine()
+				if hgReservationWatched(h, it) {
+					hgTag(c, "已看完", tvOKColor)
+				}
 			} else {
 				ui.Text(c, tl(hgFirstNonEmpty(it.When, "待上线"))).FontSize(11).TextColor(pal.muted).SingleLine()
 			}
@@ -1392,8 +1408,6 @@ func (a *app) hgResWaterfallSeasonItem(c *ui.Context, m hgSeasonMember[hgReserva
 		ui.Row(c).FillWidth().Wrap().Gap(6).AlignItems(ui.Center).Children(func() {
 			switch {
 			case !it.Playable:
-				ui.Text(c, tl("待上线")).FontSize(11).TextColor(pal.faint).SingleLine()
-				return
 			case it.Online:
 				if hgCompactActionBtnLabeled(c, "res-watch:"+s.ID, "立即观看", seasonBadge, true) {
 					a.hgSeenRelease(s.ID)
@@ -1406,10 +1420,10 @@ func (a *app) hgResWaterfallSeasonItem(c *ui.Context, m hgSeasonMember[hgReserva
 					a.hgToggleReservation(resS, it.SeasonLabel)
 				}
 			}
-			if it.InLocal {
-				dropLabel := onOff(it.Online, "移除", onOff(it.InCloud, "取消提醒", "取消预约"))
-				if hgCompactActionBtnLabeled(c, "res-drop:"+s.ID, dropLabel, seasonBadge, false) {
-					a.hgToggleReservation(s, "")
+			if it.InLocal || (it.InCloud && h.auth.signedIn) {
+				dropLabel := onOff(it.Online, "移除", "取消预约")
+				if !h.auth.resvDeleting[hgReservationCloudID(it)] && hgCompactActionBtnLabeled(c, "res-drop:"+s.ID, dropLabel, seasonBadge, false) {
+					a.hgDeleteReservation(it)
 				}
 			}
 		})

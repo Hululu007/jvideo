@@ -508,3 +508,55 @@ func TestHGDesktopProgressUploadRetriesAcrossThrottleAndCooldown(t *testing.T) {
 		t.Fatalf("expected upDeferred cleared after retry, got %+v", a.hg.auth.upDeferred)
 	}
 }
+
+func TestHGLocalHistoryManualSyncAndCloseFlush(t *testing.T) {
+	acct := &fakeHGAccount{loggedIn: true, account: hg.Account{BizUserID: "1", Name: "同步测试号"}}
+	a, tt := newHGAuthTestApp(t, acct)
+	waitUntil(t, a, tt, "cloud lists loaded", func() bool { return a.hg.auth.histLoaded })
+
+	// 1. Local-only watch history entry shows 同步到账号 and uploads on click.
+	localSeries := hg.Series{ID: "9301", Title: "本机先看的剧", CoverURL: "https://p.example/9301.jpg", EpisodeCount: 50}
+	if err := a.hg.hist.RecordProgress(localSeries, hg.Episode{ID: "ep-8", Index: 8, Duration: 90 * time.Second}, 42*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	a.hg.trackRev++
+	a.hgSelectRoot(hgRootTrack)
+	tt.Frame()
+	if err := tt.Click("最近观看 (1)"); err != nil {
+		t.Fatalf("%v; texts=%q", err, tt.Texts())
+	}
+	tt.Frame()
+	if !tt.HasText("仅本机") || !tt.HasText("同步到账号") {
+		t.Fatalf("local-only 最近观看 lacks manual sync action: %q", tt.Texts())
+	}
+	if err := tt.Click("同步到账号"); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, a, tt, "local history synced to cloud", func() bool {
+		return !tt.HasText("仅本机") && tt.HasText("已同步观看进度到红果账号")
+	})
+	ups, _, _ := acct.snapshot()
+	if len(ups) != 1 || ups[0].Series.ID != "9301" || ups[0].EpisodeIndex != 8 || ups[0].Position != 42*time.Second || ups[0].Series.Title != "本机先看的剧" {
+		t.Fatalf("uploaded local history = %+v", ups)
+	}
+
+	// 2. Deferred progress inside throttle window is flushed synchronously on hgClose().
+	deferredSeries := hg.Series{ID: "9302", Title: "关窗前补传剧", CoverURL: "https://p.example/9302.jpg", EpisodeCount: 30}
+	ep := hg.Episode{ID: "ep-3", Index: 3, Duration: 60 * time.Second}
+	a.hg.auth.upLastAt = time.Now()
+	a.hgSyncProgress(deferredSeries, ep, 35*time.Second, 60*time.Second, false)
+	if _, ok := a.hg.auth.upDeferred["9302"]; !ok {
+		t.Fatalf("expected 9302 deferred inside throttle window, got %+v", a.hg.auth.upDeferred)
+	}
+	a.hgClose()
+	ups, _, _ = acct.snapshot()
+	found := false
+	for _, u := range ups {
+		if u.Series.ID == "9302" && u.Position == 35*time.Second && u.EpisodeIndex == 3 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("hgClose did not flush deferred upload for 9302: %+v", ups)
+	}
+}

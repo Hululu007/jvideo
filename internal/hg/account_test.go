@@ -153,11 +153,15 @@ func TestUploadCloudProgressGzipAndCooldown(t *testing.T) {
 	// The same position also goes to the progress list the phone resumes from.
 	book := lastProgress["books"].([]any)[0].(map[string]any)
 	wantBook := map[string]string{"book_id": "7300000000000000001", "item_id": "7400000000000000009", "vid_index": "9", "current_play_time": "12500",
-		"current_total_time": "60000", "episode_count": "80", "book_type": "2", "progress_rate": "0.2083", "player_cumulative_total_duration": "12500"}
+		"current_total_time": "60000", "episode_count": "80", "book_type": "2", "progress_rate": "0.2083", "player_cumulative_total_duration": "12500",
+		"is_listen_mode": "false", "effective_consumption_status": "1"}
 	for k, v := range wantBook {
 		if got := jsonText(book[k]); got != v {
 			t.Errorf("progress %s = %q, want %q", k, got, v)
 		}
+	}
+	if jsonText(item["is_listen_mode"]) != "false" || jsonText(item["effective_consumption_status"]) != "1" {
+		t.Errorf("history item flags = %v", item)
 	}
 	if jsonText(lastProgress["write_mode"]) != "1" || jsonText(book["read_timestamp_ms"]) != jsonText(item["read_timestamp_ms"]) {
 		t.Errorf("progress body = %v", lastProgress)
@@ -355,5 +359,120 @@ func TestCloudReserveSendsNumericItem(t *testing.T) {
 	}
 	if err := s.CloudReserve(context.Background(), "reservation:1"); err == nil {
 		t.Fatal("namespaced reservation id accepted")
+	}
+}
+
+func TestDeleteCloudReservationsWireFormatAndReadback(t *testing.T) {
+	s, f := signedIn(t)
+	onlineRows := []any{
+		map[string]any{"item_id": "9900000000000000001", "subscribe_data": map[string]any{"series_id": "7300000000000000005", "title": "已上线甲"}},
+		map[string]any{"item_id": "9900000000000000002", "subscribe_data": map[string]any{"series_id": "7300000000000000006", "title": "已上线乙"}},
+	}
+	upcomingRows := []any{
+		map[string]any{"item_id": "7500000000000000001", "name": "待上线乙", "expected_rec_text": "12月8日上线"},
+	}
+	f.handle("/reading/user/subscribe/list/v0/", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("is_online") == "true" {
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"subscribe_items": onlineRows}})
+			return
+		}
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"subscribe_items": upcomingRows}})
+	})
+
+	// Verify ItemID retains top-level row item_id when it differs from series_id.
+	initial, err := s.CloudReservations(context.Background(), true)
+	if err != nil || len(initial) != 2 || initial[0].ItemID != "9900000000000000001" {
+		t.Fatalf("initial online = %+v, %v", initial, err)
+	}
+
+	var lastBody map[string]any
+	f.handle("/reading/user/subscribe/delete/v1/", func(w http.ResponseWriter, r *http.Request) {
+		lastBody = readGzipJSON(t, r)
+		isOnline, _ := lastBody["is_online"].(bool)
+		if isOnline {
+			onlineRows = onlineRows[1:]
+		} else {
+			upcomingRows = nil
+		}
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"StatusCode": 0, "StatusMessage": ""}})
+	})
+
+	// Delete online item using its top-level item_id.
+	afterOnline, err := s.DeleteCloudReservations(context.Background(), []string{"9900000000000000001"}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterOnline) != 1 || afterOnline[0].Series.ID != "7300000000000000006" {
+		t.Fatalf("afterOnline = %+v", afterOnline)
+	}
+	if jsonText(lastBody["is_online"]) != "true" || jsonText(lastBody["tab_type"]) != "13" || jsonText(lastBody["all_select"]) != "false" {
+		t.Fatalf("online delete body = %v", lastBody)
+	}
+	if ids, _ := lastBody["item_id"].([]any); len(ids) != 1 || ids[0] != "9900000000000000001" {
+		t.Fatalf("online delete item_id = %v", lastBody["item_id"])
+	}
+
+	// Delete upcoming item with reservation: prefix normalized cleanly.
+	afterUpcoming, err := s.DeleteCloudReservations(context.Background(), []string{"reservation:7500000000000000001"}, false)
+	if err != nil || len(afterUpcoming) != 0 {
+		t.Fatalf("afterUpcoming = %+v, %v", afterUpcoming, err)
+	}
+	if jsonText(lastBody["is_online"]) != "false" {
+		t.Fatalf("upcoming delete body = %v", lastBody)
+	}
+
+	// Server del_fail_list returns an error without claiming success.
+	f.handle("/reading/user/subscribe/delete/v1/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"del_fail_list": []string{"9900000000000000002"}}})
+	})
+	if _, err := s.DeleteCloudReservations(context.Background(), []string{"9900000000000000002"}, true); err == nil {
+		t.Fatal("expected error on del_fail_list")
+	}
+
+	// Server accepts delete but readback still contains item -> ErrReservationDeleteUnconfirmed.
+	f.handle("/reading/user/subscribe/delete/v1/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"StatusCode": 0}})
+	})
+	if _, err := s.DeleteCloudReservations(context.Background(), []string{"9900000000000000002"}, true); !errors.Is(err, ErrReservationDeleteUnconfirmed) {
+		t.Fatalf("unconfirmed delete err = %v, want ErrReservationDeleteUnconfirmed", err)
+	}
+
+	// Rejects non-numeric / empty IDs before calling server.
+	if _, err := s.DeleteCloudReservations(context.Background(), []string{"", "abc", "0"}, true); err == nil {
+		t.Fatal("expected error for invalid reservation ids")
+	}
+}
+
+func TestReadCloudHistoryIncludesAlbumAndMapsContentType(t *testing.T) {
+	if got := BookTypeForContent(ContentTypeAlbum); got != BookTypeAlbum {
+		t.Fatalf("BookTypeForContent(ContentTypeAlbum) = %d, want %d", got, BookTypeAlbum)
+	}
+	s, f := signedIn(t)
+	var askedTypes []string
+	f.handle("/reading/bookapi/read_history/list/v", func(w http.ResponseWriter, r *http.Request) {
+		bt := r.URL.Query().Get("book_type")
+		askedTypes = append(askedTypes, bt)
+		switch bt {
+		case "2":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"has_more": false, "data_list": []any{
+				map[string]any{"book_id_str": "7300000000000000010", "book_name": "短剧", "vid_index": 2, "read_timestamp_ms": 1764000001000, "book_type": 2},
+			}}})
+		case "3":
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"has_more": false, "data_list": []any{
+				map[string]any{"book_id_str": "7300000000000000011", "book_name": "专辑剧", "vid_index": 5, "read_timestamp_ms": 1764000002000, "book_type": 3},
+			}}})
+		default:
+			writeJSON(w, map[string]any{"code": 0, "data": map[string]any{"has_more": false, "data_list": []any{}}})
+		}
+	})
+	items, err := ReadCloudHistory(context.Background(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].Series.ID != "7300000000000000011" || items[1].Series.ID != "7300000000000000010" {
+		t.Fatalf("ReadCloudHistory = %+v", items)
+	}
+	if !slices.Equal(askedTypes, []string{"2", "3", "4"}) {
+		t.Fatalf("asked book_types = %v, want [2 3 4]", askedTypes)
 	}
 }

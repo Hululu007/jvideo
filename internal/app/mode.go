@@ -616,6 +616,7 @@ func (a *app) hgSuspend() {
 			hp.releasePlayer()
 			hp.closePrefetch()
 		}
+		a.hgFlushDeferredUploads(a.hg, a.hg.auth.gen)
 		a.hg.img.clear()
 	}
 	a.dropPicture(modeHongguo)
@@ -625,6 +626,7 @@ func (a *app) hgSuspend() {
 func (a *app) hgClose() {
 	a.hgSuspend()
 	if a.hg != nil {
+		a.hgFlushSyncUploads(hgCloseFlushTimeout)
 		a.hg.discardStack()
 		if a.hg.hist != nil {
 			_ = a.hg.hist.Flush()
