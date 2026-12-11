@@ -3020,3 +3020,85 @@ func TestHGPlayerMidEpisodeNetworkRetryThatHangsOffersRetry(t *testing.T) {
 		t.Fatalf("notice stays after ep-1 reopened: %q", tt.Texts())
 	}
 }
+
+// 重试 (and F5) reopen a stuck episode the way switching away and back does,
+// which testers found was the only thing that brought it back: the next
+// episode's prefetch closes, the address resolves anew, and playback picks up
+// where it stopped.
+func TestHGPlayerRetryReopensLikeSwitchingBack(t *testing.T) {
+	t.Parallel()
+	svc := &playerStubHGService{
+		resolveFn: func(_ context.Context, epID string) (hg.Playback, error) {
+			return hg.Playback{
+				EpisodeID: epID,
+				Duration:  60 * time.Second,
+				ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 60*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	series := hg.Series{ID: "ser-retry", Title: "重试剧", EpisodeCount: 2}
+	eps := []hg.Episode{
+		{ID: "ep-1", Index: 1, Duration: 60 * time.Second},
+		{ID: "ep-2", Index: 2, Duration: 60 * time.Second},
+	}
+	a.hgOpenPlayer(series, eps, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "ep-1 ready", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	hp := a.hg.player
+	mu.Lock()
+	vp1 := (*opened)[0].player
+	mu.Unlock()
+
+	vp1.setPos(50 * time.Second) // past 75%: ep-2 is prefetched
+	tt.Frame()
+	waitUntil(t, a, tt, "ep-2 prefetched", func() bool { return hp.prefetchPB != nil && hp.prefetchEpID == "ep-2" })
+
+	vp1.setErr(errors.New("stream stalled"))
+	tt.Frame()
+	tt.Frame()
+	resolves := svc.resolveCount("ep-1")
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("Click(重试): %v; texts=%q", err, tt.Texts())
+	}
+	if hp.prefetchPB != nil || hp.prefetchEpID != "" {
+		t.Fatalf("重试 kept the next episode's prefetch: epID=%q", hp.prefetchEpID)
+	}
+	waitUntil(t, a, tt, "ep-1 reopened", func() bool {
+		mu.Lock()
+		n := len(*opened)
+		mu.Unlock()
+		return n >= 2 && hp.epIdx == 0 && hp.pl.vp != nil && !hp.loading
+	})
+	if svc.resolveCount("ep-1") <= resolves {
+		t.Fatal("重试 did not resolve ep-1 anew")
+	}
+	mu.Lock()
+	vp2 := (*opened)[1].player
+	mu.Unlock()
+	vp2.mu.Lock()
+	seeks := slices.Clone(vp2.seeks)
+	vp2.mu.Unlock()
+	if len(seeks) == 0 || seeks[len(seeks)-1] < 49*time.Second || seeks[len(seeks)-1] > 51*time.Second {
+		t.Fatalf("reopened ep-1 seeks %v, want to pick up at 50s", seeks)
+	}
+
+	// F5 on the episode reloads it the same way.
+	resolves = svc.resolveCount("ep-1")
+	tt.Key(0, ui.KeyF5)
+	tt.Frame()
+	waitUntil(t, a, tt, "F5 reload", func() bool {
+		mu.Lock()
+		n := len(*opened)
+		mu.Unlock()
+		return n >= 3 && hp.pl.vp != nil && !hp.loading
+	})
+	if svc.resolveCount("ep-1") <= resolves || hp.epIdx != 0 {
+		t.Fatalf("F5 did not reload ep-1: resolves %d -> %d, epIdx=%d", resolves, svc.resolveCount("ep-1"), hp.epIdx)
+	}
+}

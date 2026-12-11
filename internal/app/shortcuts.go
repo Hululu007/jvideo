@@ -311,7 +311,7 @@ var keyGroups = []struct {
 	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
-	{"红果短剧", nil, []keyActionID{actHGComments, actHGDownload, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason}},
+	{"红果短剧", []fixedKey{{"F5", "重新加载正在播放的这一集"}}, []keyActionID{actHGComments, actHGDownload, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason}},
 	{"哔哩哔哩", []fixedKey{{"F5", "刷新首页、动态等当前列表或搜索结果"}}, []keyActionID{
 		actBiliDrawer, actBiliFullscreen, actBiliTheater,
 		actBiliLike, actBiliTriple, actBiliCoin, actBiliFav,

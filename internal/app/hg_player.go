@@ -902,6 +902,12 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 // and resolves + starts playback of episodes[idx] (reusing a fresh 75% prefetch
 // cache entry when available).
 func (a *app) hgPlayEpisode(idx int) {
+	a.hgOpenEpisode(idx, -1)
+}
+
+// hgOpenEpisode is hgPlayEpisode starting at at, or where the episode was
+// left when at is negative.
+func (a *app) hgOpenEpisode(idx int, at time.Duration) {
 	h := a.hg
 	if h == nil || h.player == nil {
 		return
@@ -948,7 +954,10 @@ func (a *app) hgPlayEpisode(idx int) {
 	}
 
 	ep := hp.episodes[idx]
-	resume := h.savedPosition(hp.series.ID, ep)
+	resume := at
+	if resume < 0 {
+		resume = h.savedPosition(hp.series.ID, ep)
+	}
 
 	hp.pb = hg.Playback{}
 	hp.errInfo = hg.ErrorInfo{}
@@ -1002,19 +1011,24 @@ func (a *app) hgRetryPlayback() {
 		a.hgFetchPlayerEpisodes(hp)
 		return
 	}
-	ep, ok := hp.currentEpisode()
-	if !ok {
+	if _, ok := hp.currentEpisode(); !ok {
 		return
 	}
 	pos := hp.resume
 	if hp.pl.vp != nil {
 		pos = hp.currentPos()
 	}
+	// Reopen the episode the way switching away and back does, which testers
+	// found brings back an episode stuck with a grey progress bar when a bare
+	// reload of its stream did not: the next episode's prefetch closes, the
+	// episode's state starts afresh and its address resolves anew. It picks
+	// up where it was.
 	hp.releasePlayer()
 	hp.errInfo = hg.ErrorInfo{}
 	hp.autoRetried = false
 	hp.finished = false
-	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", pos, hgPlaybackStart{})
+	a.slide = nil
+	a.hgOpenEpisode(hp.epIdx, max(0, pos))
 }
 
 func (a *app) setHGDefaultQuality(q string) {
@@ -2340,7 +2354,7 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer) {
 			ui.Column(c).MaxWidth(420).Padding(18, 22).Gap(12).Radius(14).AlignItems(ui.Center).
 				Background(ui.RGBA(20, 22, 30, 0.9)).Border(1, ui.RGBA(255, 255, 255, 0.16)).Children(func() {
 				if epNum > 0 {
-					ui.Text(c, fmt.Sprintf(tl("第 %d 集加载较慢，画面还没出来"), epNum)).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center)
+					ui.Text(c, tl(fmt.Sprintf("第 %d 集加载较慢，画面还没出来", epNum))).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center)
 				} else {
 					ui.Text(c, tl("本集加载较慢，画面还没出来")).FontSize(14).FontWeight(600).TextColor(white).TextAlign(ui.Center)
 				}
