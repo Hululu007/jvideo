@@ -14,6 +14,7 @@ package portabledata
 
 import (
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -41,25 +42,106 @@ func OwnedDirs(anchor string) []string {
 	}
 }
 
-// Remove deletes Jvideo's portable data beside anchor: its two folders, then
-// data/config, data/cache and data where nothing else is left in them, and
-// portable.flag last, so that a failure (a file still held open) leaves the
-// flag for another try. Whatever else is in data/ stays.
+// Remove deletes Jvideo's portable data beside anchor, bounded by os.OpenRoot.
 func Remove(anchor string) error {
+	root, err := os.OpenRoot(anchor)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	defer root.Close()
+	return RemoveInRoot(root)
+}
+
+// RemoveInRoot deletes Jvideo's portable data under an already-opened root
+// handle using relative paths: its two owned folders (only when every path
+// component is a real directory inside root, never following symlinks or
+// Windows directory junctions), then data/config, data/cache and data where
+// they are real empty directories, and a regular portable.flag last so a
+// failure leaves the flag for another try. Whatever else is in data/ or
+// redirected outside/elsewhere stays untouched.
+func RemoveInRoot(root *os.Root) error {
+	if root == nil {
+		return errors.New("nil root")
+	}
+	owned := [][]string{
+		{DataDirName, "config", AppDirName},
+		{DataDirName, "cache", AppDirName},
+	}
 	var errs []error
-	for _, dir := range OwnedDirs(anchor) {
-		if err := os.RemoveAll(dir); err != nil {
+	for _, parts := range owned {
+		if err := removeOwnedDir(root, parts...); err != nil {
 			errs = append(errs, err)
 		}
 	}
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
-	for _, dir := range []string{ConfigRoot(anchor), CacheRoot(anchor), DataDir(anchor)} {
-		_ = os.Remove(dir) // only an empty folder goes
+	for _, parts := range [][]string{
+		{DataDirName, "config"},
+		{DataDirName, "cache"},
+		{DataDirName},
+	} {
+		pruneEmptyDir(root, parts...)
 	}
-	if err := os.Remove(filepath.Join(anchor, FlagName)); err != nil && !errors.Is(err, os.ErrNotExist) {
+	info, err := root.Lstat(FlagName)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	if err := root.Remove(FlagName); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	return nil
+}
+
+// removeOwnedDir removes the relative directory named by parts inside root
+// only when every component from root down to the target is a real directory
+// (IsDir via Lstat is false for symlinks and Windows directory junctions).
+func removeOwnedDir(root *os.Root, parts ...string) error {
+	cur := ""
+	for _, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		info, err := root.Lstat(cur)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() {
+			// Symlink, Windows directory junction, or non-directory: leave untouched.
+			return nil
+		}
+	}
+	return root.RemoveAll(cur)
+}
+
+// pruneEmptyDir removes a shared parent directory inside root only if every
+// component along its path is a real directory and the directory is empty.
+func pruneEmptyDir(root *os.Root, parts ...string) {
+	cur := ""
+	for _, part := range parts {
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		info, err := root.Lstat(cur)
+		if err != nil || !info.IsDir() {
+			return
+		}
+	}
+	_ = root.Remove(cur) // only an empty real directory goes
 }

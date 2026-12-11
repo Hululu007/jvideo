@@ -453,7 +453,7 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 		// files go, so that a file still held makes the whole uninstall fail
 		// and a retry finds this directory still Jvideo's.
 		emit(0.24, "正在清理便携数据…", dir)
-		if err := portabledata.Remove(dir); err != nil {
+		if err := portabledata.RemoveInRoot(root); err != nil {
 			return fmt.Errorf("删除便携数据失败，请关闭占用文件的程序后重试：%w", err)
 		}
 	}

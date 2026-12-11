@@ -90,3 +90,135 @@ func TestRemoveFailureKeepsFlagForRetry(t *testing.T) {
 		t.Fatal("retry should finish the removal")
 	}
 }
+
+func TestRemoveInRootNeverFollowsSymlinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("creating symlinks requires elevated privilege on Windows")
+	}
+
+	t.Run("data symlink escapes root", func(t *testing.T) {
+		outside := t.TempDir()
+		write(t, outside, "config/Jvideo/keep.txt", "cache/Jvideo/keep.txt")
+		install := t.TempDir()
+		write(t, install, FlagName)
+		if err := os.Symlink(outside, filepath.Join(install, "data")); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(install)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := RemoveInRoot(root); err != nil {
+			t.Fatal(err)
+		}
+		if !exists(outside, "config/Jvideo/keep.txt") || !exists(outside, "cache/Jvideo/keep.txt") {
+			t.Fatal("symlinked data target outside root was deleted")
+		}
+		if _, err := os.Lstat(filepath.Join(install, "data")); err != nil {
+			t.Fatal("symlinked data entry should stay untouched")
+		}
+	})
+
+	t.Run("data/config symlink escapes root while real cache cleans", func(t *testing.T) {
+		outside := t.TempDir()
+		write(t, outside, "Jvideo/keep.txt")
+		install := t.TempDir()
+		write(t, install, FlagName, "data/cache/Jvideo/web.dat")
+		if err := os.Symlink(outside, filepath.Join(install, "data", "config")); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(install)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := RemoveInRoot(root); err != nil {
+			t.Fatal(err)
+		}
+		if !exists(outside, "Jvideo/keep.txt") {
+			t.Fatal("symlinked data/config target outside root was deleted")
+		}
+		if _, err := os.Lstat(filepath.Join(install, "data", "config")); err != nil {
+			t.Fatal("symlinked data/config should stay untouched")
+		}
+		if exists(install, "data/cache/Jvideo") || exists(install, "data/cache") {
+			t.Fatal("real data/cache/Jvideo inside root should be removed")
+		}
+	})
+
+	t.Run("relative symlink inside root is not followed", func(t *testing.T) {
+		install := t.TempDir()
+		write(t, install, FlagName, "other/Jvideo/keep.txt")
+		if err := os.MkdirAll(filepath.Join(install, "data"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join("..", "other"), filepath.Join(install, "data", "config")); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(install)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := RemoveInRoot(root); err != nil {
+			t.Fatal(err)
+		}
+		if !exists(install, "other/Jvideo/keep.txt") {
+			t.Fatal("relative symlink target inside root was deleted")
+		}
+	})
+
+	t.Run("owned dir symlink and flag symlink stay untouched", func(t *testing.T) {
+		outside := t.TempDir()
+		write(t, outside, "keep.txt", "flag.txt")
+		install := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(install, "data", "config"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(install, "data", "config", "Jvideo")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(outside, "flag.txt"), filepath.Join(install, FlagName)); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(install)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := RemoveInRoot(root); err != nil {
+			t.Fatal(err)
+		}
+		if !exists(outside, "keep.txt") || !exists(outside, "flag.txt") {
+			t.Fatal("symlinked owned dir or flag target was deleted")
+		}
+		if _, err := os.Lstat(filepath.Join(install, FlagName)); err != nil {
+			t.Fatal("symlinked portable.flag should stay untouched")
+		}
+	})
+
+	t.Run("nested symlink inside real Jvideo dir does not escape", func(t *testing.T) {
+		outside := t.TempDir()
+		write(t, outside, "secret.txt")
+		install := t.TempDir()
+		write(t, install, FlagName, "data/config/Jvideo/settings.json")
+		if err := os.Symlink(outside, filepath.Join(install, "data", "config", "Jvideo", "escape")); err != nil {
+			t.Fatal(err)
+		}
+		root, err := os.OpenRoot(install)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := RemoveInRoot(root); err != nil {
+			t.Fatal(err)
+		}
+		if exists(install, "data/config/Jvideo") {
+			t.Fatal("real data/config/Jvideo should be removed")
+		}
+		if !exists(outside, "secret.txt") {
+			t.Fatal("nested symlink target outside root was deleted")
+		}
+	})
+}

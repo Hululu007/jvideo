@@ -348,6 +348,41 @@ func TestUninstallRemovesPortableDataOnlyWithUserData(t *testing.T) {
 			}
 		}
 	})
+	t.Run("symlinked portable parent stays untouched", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("creating symlinks requires elevated privilege on Windows")
+		}
+		outside := t.TempDir()
+		outFile := filepath.Join(outside, "Jvideo", "keep.txt")
+		if err := os.MkdirAll(filepath.Dir(outFile), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(outFile, []byte("keep"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		dir := t.TempDir()
+		for _, name := range []string{ExeName, UninstallExeName, "portable.flag", "data/cache/Jvideo/web.dat"} {
+			p := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(outside, filepath.Join(dir, "data", "config")); err != nil {
+			t.Fatal(err)
+		}
+		if err := uninstall(dir, true); err != nil {
+			t.Fatalf("uninstall with symlinked data/config: %v", err)
+		}
+		if _, err := os.Stat(outFile); err != nil {
+			t.Fatalf("external target of symlinked data/config was deleted: %v", err)
+		}
+		if exists(dir, "data/cache/Jvideo") || exists(dir, ExeName) {
+			t.Fatal("real Jvideo files inside install root should still be removed")
+		}
+	})
 }
 
 func TestUninstallLegacyInstallationKeepsUnlistedFiles(t *testing.T) {

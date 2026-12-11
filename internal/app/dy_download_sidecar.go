@@ -944,18 +944,32 @@ func looksLikeDanmakuXML(raw []byte) bool {
 	return ok && well
 }
 
-// validASSSidecar reports whether raw is a usable ASS subtitle file: it
-// starts with [Script Info] and has an [Events] section. An empty, cut or
-// foreign file is replaced by 批量转换 instead of counted as converted.
+// validASSSidecar reports whether raw looks like a valid ASS/SSA subtitle
+// document following libass section matching: optional UTF-8 BOM, optional
+// blank or comment lines, and case-insensitive [Script Info] and [Events]
+// section headers on their own lines.
 func validASSSidecar(raw []byte) bool {
 	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
-	raw = bytes.TrimLeft(raw, " \t\r\n")
-	return bytes.HasPrefix(raw, []byte("[Script Info]")) && bytes.Contains(raw, []byte("[Events]"))
+	hasScriptInfo := false
+	hasEvents := false
+	for _, line := range bytes.Split(raw, []byte{'\n'}) {
+		s := strings.TrimSpace(string(line))
+		if s == "" || strings.HasPrefix(s, ";") || strings.HasPrefix(s, "!:") {
+			continue
+		}
+		if strings.EqualFold(s, "[Script Info]") {
+			hasScriptInfo = true
+		} else if strings.EqualFold(s, "[Events]") {
+			hasEvents = true
+		}
+	}
+	return hasScriptInfo && hasEvents
 }
 
 // convertDirDanmakuXMLToASS walks rootDir and converts each Bilibili danmaku
 // .xml file into an adjacent .ass file when the .ass does not already exist
-// (or is empty). Unrelated .xml files are left untouched.
+// (or is a readable 0-byte file). Existing non-empty files and unreadable or
+// non-regular targets are preserved untouched; unrelated .xml files are ignored.
 func convertDirDanmakuXMLToASS(rootDir string) (converted int, skipped int, err error) {
 	rootDir = strings.TrimSpace(rootDir)
 	if rootDir == "" {
@@ -997,11 +1011,50 @@ func convertDirDanmakuXMLToASS(rootDir string) (converted int, skipped int, err 
 		}
 		// Check and publish under the path's lock, so a download writing the
 		// same .ass meanwhile is either seen (and kept) or overwrites this.
+		// Protect every existing non-empty file and any unreadable or
+		// non-regular target; only missing or readable 0-byte regular files
+		// are written.
 		unlock := lockSidecar(assPath)
 		defer unlock()
-		if existing, rerr := os.ReadFile(assPath); rerr == nil && validASSSidecar(existing) {
-			skipped++
+		linfo, lerr := os.Lstat(assPath)
+		switch {
+		case errors.Is(lerr, os.ErrNotExist):
+			// Missing: safe to write.
+		case lerr != nil:
+			if firstErr == nil {
+				firstErr = lerr
+			}
 			return nil
+		case !linfo.Mode().IsRegular():
+			if sinfo, serr := os.Stat(assPath); serr == nil && sinfo.Mode().IsRegular() && sinfo.Size() > 0 {
+				if f, oerr := os.Open(assPath); oerr == nil {
+					_ = f.Close()
+					skipped++
+					return nil
+				} else {
+					if firstErr == nil {
+						firstErr = oerr
+					}
+					return nil
+				}
+			}
+			if firstErr == nil {
+				firstErr = fmt.Errorf("sidecar target %s is not a regular file", assPath)
+			}
+			return nil
+		default:
+			f, oerr := os.Open(assPath)
+			if oerr != nil {
+				if firstErr == nil {
+					firstErr = oerr
+				}
+				return nil
+			}
+			_ = f.Close()
+			if linfo.Size() > 0 {
+				skipped++
+				return nil
+			}
 		}
 		if werr := writeSidecarLocked(assPath, assData); werr != nil {
 			if firstErr == nil {
