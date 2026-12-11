@@ -140,7 +140,7 @@ func (a *app) stealthApply(w stealthWindow, p mygo.Point, hold bool, now time.Ti
 }
 
 func (a *app) stealthPausePlayback(hiddenWin stealthWindow) {
-	if a.stealth.resume == nil && (!a.isShortVideo() || (len(a.pages) > 0 && a.cur().plays())) {
+	if a.stealth.resume == nil {
 		if toggle := a.playToggle(); toggle != nil {
 			toggle()
 			a.stealth.resume = toggle

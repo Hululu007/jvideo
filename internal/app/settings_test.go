@@ -13,7 +13,9 @@ import (
 
 	"github.com/egoist/mygo/ui"
 
+	"douyin/internal/bili"
 	"douyin/internal/dy"
+	"douyin/internal/hg"
 	"douyin/internal/netease"
 )
 
@@ -1010,5 +1012,184 @@ func TestSettingsPreserveUnknownFieldsOnSave(t *testing.T) {
 	nested, ok := got["futureNested"].(map[string]any)
 	if !ok || nested["endpoint"] != "https://example.test/v2" {
 		t.Fatalf("futureNested = %#v, want preserved object", got["futureNested"])
+	}
+}
+
+func TestSettingsAccountHintsWithoutLazyInit(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "settings.json")
+
+	// Seed persisted Bilibili and NetEase sessions on disk without initializing services.
+	biliAccountsJSON := `{
+  "active_mid": "42",
+  "accounts": [
+    {
+      "mid": "42",
+      "name": "B站老用户",
+      "session": {"sessdata": "tok-42", "account": {"mid": 42, "name": "B站老用户"}}
+    }
+  ]
+}`
+	if err := os.WriteFile(filepath.Join(dir, "bilibili-accounts.json"), []byte(biliAccountsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	neteaseSessJSON := `{
+  "cookies": {"MUSIC_U": "music-u-token"},
+  "account": {"userId": 7, "nickname": "云村听友"}
+}`
+	if err := os.WriteFile(filepath.Join(dir, "netease-session.json"), []byte(neteaseSessJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a.loadSettings(file)
+	a.openSettings(settingsChannels)
+	tt := newTester(a)
+	tt.Frame()
+
+	if a.bili != nil || a.netease != nil {
+		t.Fatalf("settings account hints must not eagerly initialize services: bili=%v netease=%v", a.bili != nil, a.netease != nil)
+	}
+	if !tt.HasText("B站老用户") {
+		t.Fatalf("expected persisted Bilibili account name in settings: %q", tt.Texts())
+	}
+	if !tt.HasText("云村听友") {
+		t.Fatalf("expected persisted NetEase account name in settings: %q", tt.Texts())
+	}
+
+	// Explicit signed-out bilibili-accounts.json (empty active_mid) must show signed out,
+	// even if a stale legacy bilibili-session.json exists beside it.
+	if err := os.WriteFile(filepath.Join(dir, "bilibili-session.json"), []byte(`{"sessdata":"old","account":{"name":"旧号"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	signedOutBili := `{"active_mid":"","accounts":[{"mid":"42","name":"B站老用户","session":{"sessdata":"tok-42"}}]}`
+	if err := os.WriteFile(filepath.Join(dir, "bilibili-accounts.json"), []byte(signedOutBili), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if hint := peekBiliSavedAccount(dir); hint.signedIn {
+		t.Fatalf("expected signed out when active_mid is empty, got %+v", hint)
+	}
+
+	// Removing bilibili-accounts.json falls back to legacy bilibili-session.json.
+	if err := os.Remove(filepath.Join(dir, "bilibili-accounts.json")); err != nil {
+		t.Fatal(err)
+	}
+	if hint := peekBiliSavedAccount(dir); !hint.signedIn || hint.name != "旧号" {
+		t.Fatalf("expected legacy bilibili-session.json fallback, got %+v", hint)
+	}
+}
+
+func TestSettingsCrossModeAccountLoginSwitchesMode(t *testing.T) {
+	newApp := func(startMode appMode) (*app, *bool) {
+		var dyLoginCalled bool
+		a := withRoots(&app{
+			mode:              startMode,
+			pages:             []*page{stub("推荐", 1)},
+			posted:            make(chan func(), 64),
+			c:                 &dy.Client{},
+			openLoginFn:       func() { dyLoginCalled = true; a := startMode; _ = a },
+			newHGService:      func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil },
+			newBiliService:    func(bili.Config) bili.Service { return &stubBiliService{} },
+			newNeteaseService: func(netease.Config) netease.Service { return &stubNeteaseService{} },
+			newFQService:      newOfflineFQService,
+		})
+		a.openLoginFn = func() {
+			dyLoginCalled = true
+			a.loginOpen = true
+		}
+		return a, &dyLoginCalled
+	}
+
+	t.Run("douyin_from_fanqie", func(t *testing.T) {
+		a, dyLoginCalled := newApp(modeFanqie)
+		a.openSettings(settingsChannels)
+		tt := newTester(a)
+		tt.Frame()
+		if err := tt.Click("登录抖音账号"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.settingsOpen || a.mode != modeDouyin || !*dyLoginCalled || !a.loginOpen {
+			t.Fatalf("douyin cross-mode login: settings=%v mode=%v called=%v loginOpen=%v", a.settingsOpen, a.mode, *dyLoginCalled, a.loginOpen)
+		}
+	})
+
+	t.Run("bili_from_douyin", func(t *testing.T) {
+		a, _ := newApp(modeDouyin)
+		a.openSettings(settingsChannels)
+		tt := newTester(a)
+		tt.Frame()
+		if err := tt.Click("登录哔哩哔哩账号"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.settingsOpen || a.mode != modeBili || a.bili == nil || !a.bili.loginOpen {
+			t.Fatalf("bili cross-mode login: settings=%v mode=%v bili=%v", a.settingsOpen, a.mode, a.bili)
+		}
+		a.biliCloseLogin()
+	})
+
+	t.Run("netease_from_douyin", func(t *testing.T) {
+		a, _ := newApp(modeDouyin)
+		a.openSettings(settingsChannels)
+		tt := newTester(a)
+		tt.Frame()
+		if err := tt.Click("登录网易云音乐账号"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.settingsOpen || a.mode != modeNetease || a.netease == nil || !a.netease.loginOpen {
+			t.Fatalf("netease cross-mode login: settings=%v mode=%v netease=%v", a.settingsOpen, a.mode, a.netease)
+		}
+		if !tt.HasText("扫码登录网易云音乐") {
+			t.Fatalf("expected NetEase login dialog visible after mode switch: %q", tt.Texts())
+		}
+		a.neteaseCloseLogin()
+	})
+
+	t.Run("hongguo_from_douyin", func(t *testing.T) {
+		a, _ := newApp(modeDouyin)
+		a.ensureHG()
+		a.hg.auth.api = &fakeHGAccount{}
+		a.openSettings(settingsChannels)
+		tt := newTester(a)
+		tt.Frame()
+		if err := tt.Click("红果扫码登录"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if a.settingsOpen || a.mode != modeHongguo || !a.hg.auth.loginOpen {
+			t.Fatalf("hongguo cross-mode login: settings=%v mode=%v loginOpen=%v", a.settingsOpen, a.mode, a.hg.auth.loginOpen)
+		}
+		if !tt.HasText("扫码登录红果短剧") {
+			t.Fatalf("expected Hongguo login dialog visible after mode switch: %q", tt.Texts())
+		}
+		a.hgCloseAuthDialogs()
+	})
+}
+
+func TestSettingsEnableAllModulesToastDynamicCount(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "settings.json")
+	a := withRoots(&app{
+		mode:          modeNetease,
+		pages:         []*page{stub("推荐", 1)},
+		enabledModes:  []appMode{modeNetease},
+		hasWebView2Fn: func() bool { return true },
+		hasHEVCFn:     func() bool { return true },
+		newNeteaseService: func(netease.Config) netease.Service {
+			return &stubNeteaseService{}
+		},
+	})
+	a.settingsFile = file
+	a.ensureNetease()
+	a.openSettings(settingsChannels)
+
+	tt := newTester(a)
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "全部添加")
+	tt.Frame()
+	want := fmt.Sprintf("已启用全部 %d 个功能模块", len(modeCatalog))
+	if !tt.HasText(want) {
+		t.Fatalf("expected toast %q in view, got %q", want, tt.Texts())
 	}
 }

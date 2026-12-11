@@ -552,7 +552,7 @@ func (a *app) sidePane(c *ui.Context, sp sidePlay, playing bool, sideW float32) 
 	// check is false unless its mode is the main one.
 	surface.off = a.settingsOpen || a.closePromptOpen || a.upd.modalOpen() || a.hubUI.open || a.picViewer.open || a.dl.open || a.loginOpen ||
 		a.group.open || a.relations.open || (a.isShortVideo() && (a.dlConfirm != nil || a.lv.modalOpen())) ||
-		a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen()
+		a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.fqModalOpen()
 	side := a.split.side
 	button := func(icon *ui.SVG, label string) bool {
 		return iconButton(c, icon, 16, pal.text, label).Tooltip(tl(label)).Clicked()

@@ -105,6 +105,12 @@ func init() {
 		"番茄小说 · 书架 · 阅读":             "Fanqie Novel · Shelf · Reader",
 		"听书播放/暂停":                    "Read aloud play / pause",
 		"番茄小说阅读":                     "Fanqie Reader",
+		"已启用全部 %d 个功能模块":             "All %d modules enabled",
+		"登录抖音账号":                     "Sign in to Douyin",
+		"登录哔哩哔哩账号":                   "Sign in to Bilibili",
+		"登录网易云音乐账号":                  "Sign in to NetEase Cloud Music",
+		"红果短信登录":                     "Hongguo SMS sign-in",
+		"红果扫码登录":                     "Hongguo QR sign-in",
 	} {
 		if _, exists := enText[zh]; !exists {
 			enText[zh] = en

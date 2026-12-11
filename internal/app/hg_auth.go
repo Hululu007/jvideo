@@ -253,12 +253,18 @@ func (a *app) hgAccountSettingsRow(c *ui.Context, row func(label, note string, c
 	row("红果账号", who, func() {
 		if !au.signedIn {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if ui.Button(c.Key("hg-settings-sms-login"), tl("短信登录")).Clicked() {
+				if ui.Button(c.Key("hg-settings-sms-login"), tl("短信登录")).Label(tl("红果短信登录")).Clicked() {
 					a.settingsOpen = false
+					if a.mode != modeHongguo {
+						a.switchMode(modeHongguo)
+					}
 					a.hgOpenWebLogin()
 				}
-				if ui.Button(c.Key("hg-settings-login"), tl("扫码登录")).Clicked() {
+				if ui.Button(c.Key("hg-settings-login"), tl("扫码登录")).Label(tl("红果扫码登录")).Clicked() {
 					a.settingsOpen = false
+					if a.mode != modeHongguo {
+						a.switchMode(modeHongguo)
+					}
 					a.hgOpenLogin()
 				}
 			})

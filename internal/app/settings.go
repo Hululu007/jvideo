@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/aisub"
+	"douyin/internal/bili"
 	"douyin/internal/netease"
 )
 
@@ -1012,9 +1014,105 @@ func (a *app) isSettingsPageVisible(p settingsPage) bool {
 	return p >= settingsWatch && p <= settingsGeneral
 }
 
+type savedAccountHint struct {
+	signedIn bool
+	name     string
+}
+
+// peekBiliSavedAccount reads persisted Bilibili login state from disk without
+// lazily initializing a.bili or triggering network/Keychain work.
+func peekBiliSavedAccount(dir string) savedAccountHint {
+	if strings.TrimSpace(dir) == "" {
+		return savedAccountHint{}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "bilibili-accounts.json")); err == nil {
+		var file struct {
+			ActiveMID string              `json:"active_mid"`
+			Accounts  []bili.SavedAccount `json:"accounts"`
+		}
+		if json.Unmarshal(data, &file) == nil {
+			var valid []bili.SavedAccount
+			for _, acc := range file.Accounts {
+				if strings.TrimSpace(acc.Session.SESSDATA) == "" {
+					continue
+				}
+				valid = append(valid, acc)
+			}
+			if len(valid) > 0 {
+				want := strings.TrimSpace(file.ActiveMID)
+				if want == "" {
+					return savedAccountHint{}
+				}
+				chosen := valid[0]
+				for _, acc := range valid {
+					mid := strings.TrimSpace(acc.MID)
+					if mid == "" && acc.Session.Account.MID > 0 {
+						mid = strconv.FormatInt(acc.Session.Account.MID, 10)
+					}
+					if mid == "" {
+						mid = strings.TrimSpace(acc.Session.DedeUserID)
+					}
+					if mid == want {
+						chosen = acc
+						break
+					}
+				}
+				name := strings.TrimSpace(chosen.Name)
+				if name == "" {
+					name = strings.TrimSpace(chosen.Session.Account.Name)
+				}
+				return savedAccountHint{signedIn: true, name: name}
+			}
+		}
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "bilibili-session.json")); err == nil {
+		var sess bili.Session
+		if json.Unmarshal(data, &sess) == nil && strings.TrimSpace(sess.SESSDATA) != "" {
+			return savedAccountHint{signedIn: true, name: strings.TrimSpace(sess.Account.Name)}
+		}
+	}
+	return savedAccountHint{}
+}
+
+// peekNeteaseSavedAccount reads persisted NetEase login state from disk without
+// lazily initializing a.netease or making network calls.
+func peekNeteaseSavedAccount(dir string) savedAccountHint {
+	if strings.TrimSpace(dir) == "" {
+		return savedAccountHint{}
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "netease-session.json"))
+	if err != nil {
+		return savedAccountHint{}
+	}
+	var sess struct {
+		Cookies map[string]string `json:"cookies"`
+		Account struct {
+			Nickname string `json:"nickname"`
+		} `json:"account"`
+	}
+	if json.Unmarshal(data, &sess) != nil || strings.TrimSpace(sess.Cookies["MUSIC_U"]) == "" {
+		return savedAccountHint{}
+	}
+	return savedAccountHint{signedIn: true, name: strings.TrimSpace(sess.Account.Nickname)}
+}
+
+func (a *app) refreshSettingsAccountHints() {
+	if a.bili == nil {
+		a.biliSavedAcct = peekBiliSavedAccount(a.biliDir())
+	} else {
+		a.biliSavedAcct = savedAccountHint{}
+	}
+	if a.netease == nil {
+		a.neteaseSavedAcct = peekNeteaseSavedAccount(a.neteaseDir())
+	} else {
+		a.neteaseSavedAcct = savedAccountHint{}
+	}
+}
+
 // openSettings opens the settings on page p rather than the mode's own.
 func (a *app) openSettings(p settingsPage) {
 	a.settingsOpen, a.settingsWasOpen, a.settingsPage = true, true, p
+	a.refreshSettingsAccountHints()
 }
 
 // openAISubSettings opens 观影 with the AI 实时字幕接口 panel expanded.
@@ -1028,6 +1126,7 @@ func (a *app) openAISubSettings() {
 // them in grouped cards.
 func (a *app) settingsDialog(c *ui.Context) {
 	if a.settingsOpen && !a.settingsWasOpen {
+		a.refreshSettingsAccountHints()
 		switch a.mode {
 		case modeHongguo:
 			a.settingsPage = settingsChannels
@@ -1343,9 +1442,16 @@ func (a *app) settingsBody(c *ui.Context) {
 		}
 		row("抖音账号", who, func() {
 			if !a.signedIn {
-				if ui.Button(c.Key("login"), tl("扫码登录")).Clicked() {
+				if ui.Button(c.Key("login"), tl("扫码登录")).Label(tl("登录抖音账号")).Clicked() {
 					a.settingsOpen = false
-					a.openLogin()
+					if !a.isShortVideo() {
+						a.switchMode(modeDouyin)
+					}
+					if a.openLoginFn != nil {
+						a.openLoginFn()
+					} else {
+						a.openLogin()
+					}
 				}
 			} else if ui.Button(c.Key("logout"), tl("退出登录")).Clicked() {
 				a.settingsOpen = false
@@ -1354,46 +1460,78 @@ func (a *app) settingsBody(c *ui.Context) {
 		})
 	}
 	biliAccountRow := func() {
-		signedIn := a.bili != nil && a.bili.signedIn
+		var signedIn bool
+		var name string
+		switch {
+		case a.bili != nil && (a.bili.signedIn || a.bili.authChecked):
+			signedIn, name = a.bili.signedIn, a.bili.account.Name
+		case a.bili != nil && a.bili.svc != nil:
+			signedIn, name = a.bili.svc.LoggedIn(), a.bili.svc.CurrentAccount().Name
+		case a.bili != nil:
+			signedIn, name = a.bili.signedIn, a.bili.account.Name
+		default:
+			signedIn, name = a.biliSavedAcct.signedIn, a.biliSavedAcct.name
+		}
 		who := "没登录"
 		if signedIn {
-			who = a.bili.account.Name
+			who = strings.TrimSpace(name)
 			if who == "" {
 				who = "已登录"
 			}
 		}
 		row("哔哩哔哩账号", who, func() {
 			if !signedIn {
-				if ui.Button(c.Key("bili-settings-login"), tl("扫码登录")).Clicked() {
+				if ui.Button(c.Key("bili-settings-login"), tl("扫码登录")).Label(tl("登录哔哩哔哩账号")).Clicked() {
 					a.settingsOpen = false
+					if a.mode != modeBili {
+						a.switchMode(modeBili)
+					}
 					a.ensureBili()
 					a.biliOpenLogin()
 				}
 			} else if ui.Button(c.Key("bili-settings-logout"), tl("退出登录")).Clicked() {
 				a.settingsOpen = false
+				a.ensureBili()
 				a.biliLogout()
+				a.biliSavedAcct = savedAccountHint{}
 			}
 		})
 	}
 	neteaseAccountRow := func() {
-		signedIn := a.netease != nil && a.netease.signedIn
+		var signedIn bool
+		var name string
+		switch {
+		case a.netease != nil && (a.netease.signedIn || a.netease.authChecked):
+			signedIn, name = a.netease.signedIn, a.netease.account.Nickname
+		case a.netease != nil && a.netease.svc != nil:
+			signedIn, name = a.netease.svc.LoggedIn(), a.netease.svc.CurrentAccount().Nickname
+		case a.netease != nil:
+			signedIn, name = a.netease.signedIn, a.netease.account.Nickname
+		default:
+			signedIn, name = a.neteaseSavedAcct.signedIn, a.neteaseSavedAcct.name
+		}
 		who := "没登录"
 		if signedIn {
-			who = a.netease.account.Nickname
+			who = strings.TrimSpace(name)
 			if who == "" {
 				who = "已登录"
 			}
 		}
 		row("网易云音乐账号", who, func() {
 			if !signedIn {
-				if ui.Button(c.Key("netease-settings-login"), tl("扫码登录")).Clicked() {
+				if ui.Button(c.Key("netease-settings-login"), tl("扫码登录")).Label(tl("登录网易云音乐账号")).Clicked() {
 					a.settingsOpen = false
+					if a.mode != modeNetease {
+						a.switchMode(modeNetease)
+					}
 					a.ensureNetease()
 					a.neteaseOpenLogin()
 				}
 			} else if ui.Button(c.Key("netease-settings-logout"), tl("退出登录")).Clicked() {
 				a.settingsOpen = false
+				a.ensureNetease()
 				a.neteaseLogout()
+				a.neteaseSavedAcct = savedAccountHint{}
 			}
 		})
 	}
@@ -1673,7 +1811,7 @@ func (a *app) settingsBody(c *ui.Context) {
 
 	case settingsChannels:
 		group("平台账号", func() {
-			if a.c != nil && a.isModeEnabled(modeDouyin) {
+			if (a.c != nil || a.newDouyinClient != nil || a.openLoginFn != nil) && a.isModeEnabled(modeDouyin) {
 				douyinAccountRow()
 			}
 			if a.isModeEnabled(modeHongguo) {
@@ -1770,7 +1908,7 @@ func (a *app) settingsBody(c *ui.Context) {
 					if ui.Button(c.Key("mod-enable-all"), tl("全部添加")).Clicked() {
 						a.enabledModes = nil
 						a.saveSettings()
-						a.toast = "已启用全部 4 个功能模块"
+						a.toast = fmt.Sprintf("已启用全部 %d 个功能模块", len(modeCatalog))
 						for _, dm := range disabled {
 							if msg := a.ensureModuleResources(dm); msg != "已添加 "+modeTitle(dm) {
 								a.toast = "已启用全部功能，正在自动补齐所需运行组件…"

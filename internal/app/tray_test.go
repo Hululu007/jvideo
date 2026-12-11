@@ -304,3 +304,55 @@ func TestMainWatchStartStop(t *testing.T) {
 		t.Fatal("context was not canceled by stopMainWatch")
 	}
 }
+
+func TestPlayToggleFallsThroughFromDouyinGridAndPausedMode(t *testing.T) {
+	a, _ := newFQLifecycleTestApp(t)
+	eng := a.fq.tts.engine
+
+	// Put Douyin on a grid page (not playing) while Fanqie TTS is active in background.
+	grid := stub("精选", 2)
+	grid.grid = true
+	a.pages = []*page{grid}
+	a.mode = modeDouyin
+	a.paused = false
+
+	if a.playToggle() == nil {
+		t.Fatal("playToggle returned nil on Douyin grid page while Fanqie TTS is active")
+	}
+
+	var awakeHeld bool
+	a.keepAwake = func(_ string, display bool) func() {
+		if display {
+			t.Errorf("expected audio-only keepAwake (display=false)")
+		}
+		awakeHeld = true
+		return func() { awakeHeld = false }
+	}
+	a.syncAwake()
+	if !awakeHeld {
+		t.Fatal("syncAwake did not hold wake lock on Douyin grid page while Fanqie TTS is active")
+	}
+
+	// blurPause on Douyin grid must pause background audio without flipping a.paused.
+	a.blurAction = blurPause
+	a.leftApp()
+	if a.paused {
+		t.Fatal("blurPause on Douyin grid unexpectedly flipped Douyin a.paused")
+	}
+	if !eng.State().Paused {
+		t.Fatalf("blurPause on Douyin grid did not pause background Fanqie TTS: %+v", eng.State())
+	}
+	a.cameBack()
+	if eng.State().Paused {
+		t.Fatalf("cameBack did not resume background Fanqie TTS: %+v", eng.State())
+	}
+
+	// On a paused Douyin video page, playToggle must still fall through to active background audio.
+	vidPage := stub("推荐", 1)
+	a.pages = []*page{vidPage}
+	a.paused = true
+	a.pauseOnScreenLock()
+	if !eng.State().Paused {
+		t.Fatalf("pauseOnScreenLock on paused Douyin video did not pause background Fanqie TTS: %+v", eng.State())
+	}
+}
