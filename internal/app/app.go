@@ -502,6 +502,7 @@ type app struct {
 	biliAutoPipActive   bool    // true when the active 小窗 was opened automatically by Bilibili navigation
 	alwaysOnTop         bool    // 窗口置顶: session-only, resets to false on restart
 	seeThrough          float64 // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
+	seeThroughUnpinned  bool    // 未置顶时也应用透明度: the main window is see-through pinned or not (#485); off keeps the old pinned-only rule
 	// closeAction controls what closing the main window does (ask / tray / quit);
 	// closeToTray is kept in sync as a legacy alias for closeActionTray.
 	// quitting is set once a quit is under way, which closes it all the same.
@@ -528,7 +529,10 @@ type app struct {
 	uiFontDraft                      string    // draft text in 设置 → 外观与窗口's 自定义字体 input
 	uiFontCustom                     bool      // whether the 自定义字体 input row is open in Settings
 	uiFontBox                        ui.Handle // focus handle for 自定义字体 input
-	tray                             *mygo.Tray
+	tray                             trayHandle
+	newTray                          func() (trayHandle, error) // nil uses mygo.NewTray when a.win != nil (#503)
+	alwaysShowTray                   bool                       // 托盘图标常驻: the tray icon from launch (#503)
+	trayDropOnShow                   bool                       // turned off while in the tray: drop the icon as the window comes back
 	heapTrimBusy                     atomic.Bool
 	heapTrimFn                       func() // nil uses debug.FreeOSMemory when a.win != nil
 	// screenLocked is set while Windows shows the lock screen; screenLocks
@@ -1883,14 +1887,22 @@ func (a *app) showMain() {
 	}
 }
 
+// mainWindowOpacity returns the opacity applied to the main window (1 -
+// seeThrough): when pinned, or with 未置顶时也应用透明度 on whether pinned or
+// not (#485); otherwise an unpinned window stays opaque, as before.
+func (a *app) mainWindowOpacity() float64 {
+	return 1 - onOff(a.alwaysOnTop || a.seeThroughUnpinned, a.seeThrough, 0)
+}
+
 // syncAlwaysOnTop applies the main window's always-on-top state without
 // changing workspace visibility (stays on the current macOS Space).
-// A pinned window is as see-through as the user set, an unpinned one opaque.
+// A pinned window is as see-through as the user set, an unpinned one too
+// with 未置顶时也应用透明度 on, and opaque otherwise (mainWindowOpacity).
 func (a *app) syncAlwaysOnTop() {
 	if a.win != nil {
 		a.win.SetAlwaysOnTop(a.alwaysOnTop)
 		if !a.stealth.hides(a.win) { // 隐身模式 gives it back as it shows
-			a.win.SetOpacity(1 - onOff(a.alwaysOnTop, a.seeThrough, 0))
+			a.win.SetOpacity(a.mainWindowOpacity())
 		}
 	}
 	if a.pip != nil {
@@ -1923,13 +1935,23 @@ func (a *app) setSeeThrough(v float64) {
 
 // pickSeeThrough sets it from the keys or the pin button's menu, and out of
 // 小窗 pins the main window if it is to be see-through, as one under the
-// others has no use for it.
+// others has no use for it — unless 未置顶时也应用透明度 is on, where the
+// keys leave the pin alone, as upstream's #485 does.
 func (a *app) pickSeeThrough(v float64) {
-	if a.pip == nil && v > 0.05 {
+	if a.pip == nil && v > 0.05 && !a.seeThroughUnpinned {
 		a.alwaysOnTop = true
 	}
 	a.setSeeThrough(v)
 	a.toast = seeThroughLabel(a.seeThrough)
+}
+
+// pinSeeThrough is the pin button's 透明度 menu: picking a step there pins
+// the main window too, whichever the setting (#485).
+func (a *app) pinSeeThrough(v float64) {
+	if a.pip == nil && v > 0.05 {
+		a.alwaysOnTop = true
+	}
+	a.pickSeeThrough(v)
 }
 
 // toggleAlwaysOnTop pins the main window over the others, or not, for this
@@ -4720,6 +4742,7 @@ func (a *app) startDouyinServices() {
 
 // Run opens the window and blocks until it closes.
 func Run() error {
+	initPortablePaths() // 便携数据模式 (#479): before any path is read
 	// One runs: two would share the login, and Douyin's scripts in each page
 	// renew the device's signing keys, which Douyin then holds the other's
 	// writes against, answering 用户未登录 and ending the session (2026-11-17,
@@ -4742,7 +4765,7 @@ func Run() error {
 		}
 	})
 	startLog(logDir()) // after the lock: a second instance would rotate the first's log
-	cache, err := os.UserCacheDir()
+	cache, err := appUserCacheDir()
 	if err != nil {
 		return err
 	}
@@ -4750,7 +4773,7 @@ func Run() error {
 		dir:             filepath.Join(cache, "Jvideo", "videos"),
 		cacheDir:        filepath.Join(cache, "Jvideo"),
 		tabPages:        map[int]*page{},
-		newDouyinClient: dy.New,
+		newDouyinClient: newDouyinClientAt(portableConfigRoot()),
 	}
 	activeApp = a
 	a.img = newImages(a.fetchImage, a.post)
@@ -4834,7 +4857,12 @@ func Run() error {
 			a.unregisterBossKey()
 			a.unregisterGlobalPlayKey()
 			a.stopStealth()
+			a.destroyTray() // Windows leaves a dead icon in the tray otherwise (#503)
 		})
+		a.syncTray() // 托盘图标常驻 (#503): loadSettings ran before the window could hold one
+		if a.seeThroughUnpinned {
+			a.syncAlwaysOnTop() // 未置顶时也应用透明度 (#485): see-through from launch
+		}
 		if runtime.GOOS == "windows" {
 			offLock := mygo.Power.OnLockScreen(a.pauseOnScreenLock)
 			offUnlock := mygo.Power.OnUnlockScreen(func() { a.screenLocked = false })
@@ -4879,10 +4907,7 @@ func Run() error {
 			stopReleases()
 			a.stopMainWatch()
 			a.cancelTrayMemoryTrim()
-			if a.tray != nil {
-				a.tray.Destroy()
-				a.tray = nil
-			}
+			a.destroyTray()
 			a.hgClose()
 			a.biliClose()
 			a.neteaseClose()

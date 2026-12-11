@@ -2,6 +2,7 @@ package app
 
 import (
 	_ "embed"
+	"errors"
 	"log"
 	"net/http"
 	"runtime"
@@ -217,6 +218,7 @@ func (a *app) confirmClosePrompt(choice closeAction) {
 // shared by the close prompt, the tray's 退出, and the brand menu's 退出 Jvideo (#261).
 func (a *app) quit() {
 	a.quitting = true
+	a.destroyTray()
 	if a.quitFn != nil {
 		a.quitFn()
 		return
@@ -821,26 +823,137 @@ func (a *app) scheduleTrayMemoryTrim() {
 	runPass(250*time.Millisecond, 2600*time.Millisecond)
 }
 
+// trayHandle is the subset of *mygo.Tray used by the tray's lifecycle and
+// menu, so tests can stand in for the native icon (#503).
+type trayHandle interface {
+	OnClick(fn func()) func()
+	OnRightClick(fn func()) func()
+	SetMenu(m *mygo.Menu)
+	SetToolTip(tip string)
+	PopUpMenu()
+	Destroy()
+}
+
+func defaultNewTray() (trayHandle, error) {
+	return mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: tl("Jvideo（后台运行）")})
+}
+
+// trayToolTip is the icon's hover text: Jvideo while the window shows beside
+// a resident icon (#503), Jvideo（后台运行） while it waits in the tray.
+func (a *app) trayToolTip() string {
+	return tl(onOff(a.inTray, "Jvideo（后台运行）", "Jvideo"))
+}
+
 func (a *app) ensureTray() error {
 	if a.tray != nil {
+		a.tray.SetToolTip(a.trayToolTip())
 		return nil
 	}
-	tray, err := mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: tl("Jvideo（后台运行）")})
+	if a.quitting {
+		return errors.New("quitting")
+	}
+	create := a.newTray
+	if create == nil {
+		create = defaultNewTray
+	}
+	tray, err := create()
 	if err != nil {
 		return err
 	}
 	a.tray = tray
+	tray.SetToolTip(a.trayToolTip())
 	tray.OnClick(a.showFromTray)
 	tray.OnRightClick(func() {
-		tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Label: tl("打开 Jvideo"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
-			mygo.Separator(),
-			{Label: tl("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
-		}))
+		tray.SetMenu(mygo.NewMenu(a.trayMenuItems()))
 		defer tray.SetMenu(nil)
 		tray.PopUpMenu()
 	})
 	return nil
+}
+
+// syncTray makes the tray icon while 托盘图标常驻 is on or the window is in
+// the tray, and removes it once a quit is under way (#503). With the setting
+// off it never removes an icon itself: as before, one made by going to the
+// tray stays until Jvideo quits, unless setAlwaysShowTray turned it off.
+func (a *app) syncTray() {
+	if a.quitting {
+		a.destroyTray()
+		return
+	}
+	if !a.alwaysShowTray && !a.inTray {
+		return
+	}
+	if a.win == nil && a.newTray == nil {
+		return // not yet: Run calls it again once the window is there
+	}
+	if err := a.ensureTray(); err != nil {
+		log.Printf("jvideo: tray: %v", err)
+	}
+}
+
+// setAlwaysShowTray is 托盘图标常驻's switch (#503). Turning it off removes
+// the icon at once while the window shows, or as it comes back from the tray.
+func (a *app) setAlwaysShowTray(on bool) {
+	a.alwaysShowTray = on
+	a.trayDropOnShow = false
+	if !on {
+		if a.inTray {
+			a.trayDropOnShow = true
+		} else {
+			a.destroyTray()
+		}
+	}
+	a.syncTray()
+}
+
+func (a *app) destroyTray() {
+	if a.tray == nil {
+		return
+	}
+	tray := a.tray
+	a.tray = nil
+	tray.Destroy()
+}
+
+// trayMenuItems is the icon's right-click menu (#503): 播放/暂停 and 静音
+// for what plays, then 打开 Jvideo, 隐藏到托盘 while the window shows, and 退出.
+func (a *app) trayMenuItems() []*mygo.MenuItem {
+	var items []*mygo.MenuItem
+	if !a.trayHibernated {
+		toggle, playing := a.mainPlayControl()
+		side := false
+		if sp, ok := a.sidePlayback(); ok && sp.toggle != nil {
+			side = true
+			playing = playing || !sp.paused
+		}
+		if toggle != nil || side {
+			items = append(items, &mygo.MenuItem{
+				Label: tl(onOff(playing, "暂停", "播放")),
+				Click: func(*mygo.MenuItem, *mygo.Window) { a.globalPlayPause() },
+			})
+		}
+	}
+	items = append(items,
+		&mygo.MenuItem{
+			Label: tl(onOff(a.muted || a.volume == 0, "取消静音", "静音")),
+			Click: func(*mygo.MenuItem, *mygo.Window) {
+				a.toggleMute()
+				a.redraw()
+			},
+		},
+		mygo.Separator(),
+		&mygo.MenuItem{Label: tl("打开 Jvideo"), Click: func(*mygo.MenuItem, *mygo.Window) { a.showFromTray() }},
+	)
+	if !a.inTray {
+		items = append(items, &mygo.MenuItem{
+			Label: tl("隐藏到托盘"),
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.hideToTray() },
+		})
+	}
+	return append(items,
+		mygo.Separator(),
+		&mygo.MenuItem{Label: tl("退出"), Click: func(*mygo.MenuItem, *mygo.Window) { a.quit() }},
+	)
 }
 
 // minimizedToTray runs as the main window is minimized: with 最小化窗口时缩
@@ -862,7 +975,7 @@ func (a *app) hideToTray() {
 }
 
 func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
-	if a.win != nil {
+	if a.win != nil || a.newTray != nil {
 		if err := a.ensureTray(); err != nil {
 			log.Printf("jvideo: tray: %v", err)
 			if requireTray {
@@ -877,6 +990,9 @@ func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
 	}
 	a.setInTray(true)
 	a.trayHibernated = !keepPlaying
+	if a.tray != nil {
+		a.tray.SetToolTip(a.trayToolTip())
+	}
 	if keepPlaying {
 		a.blurResume, a.blurPip = nil, false
 		a.closePromptOpen = false
@@ -914,6 +1030,12 @@ func (a *app) showFromTray() {
 	a.awayMainOff = false
 	a.awayMainMin = a.win != nil && a.win.IsMinimized()
 	a.syncFollowAway()
+	if a.trayDropOnShow && !a.alwaysShowTray { // 托盘图标常驻 turned off while in the tray (#503)
+		a.trayDropOnShow = false
+		a.destroyTray()
+	} else if a.tray != nil {
+		a.tray.SetToolTip(a.trayToolTip())
+	}
 	if wasHibernated {
 		a.resumeFromTray()
 	} else {

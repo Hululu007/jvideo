@@ -98,6 +98,12 @@ type settings struct {
 	NeteasePlayMode   string            `json:"neteasePlayMode,omitempty"`  // "" (列表循环), "single", "shuffle"
 	NeteaseShowTrans  *bool             `json:"neteaseShowTrans,omitempty"` // nil or true: show translated lyrics
 
+	// 弹幕保存格式 (#473): "both", "ass" or "xml". A file kept before it reads
+	// as "xml", what was saved then; a first launch saves "both".
+	DownloadDanmakuFormat string `json:"downloadDanmakuFormat,omitempty"`
+	// 未置顶时也应用透明度 (#485): the main window takes 透明度 pinned or not.
+	SeeThroughUnpinned bool `json:"seeThroughUnpinned,omitempty"`
+
 	// 番茄小说 reader, as upstream MyDouyin saves them (fq_jvideo.go).
 	FQFontSize           int                `json:"fqFontSize,omitempty"`
 	FQLineHeight         int                `json:"fqLineHeight,omitempty"` // line-height percent 130..240 (1.30..2.40); 0 for default 175
@@ -128,6 +134,7 @@ type settings struct {
 	CloseAction          string             `json:"closeAction,omitempty"`      // "", "ask", "tray", or "quit"
 	CloseToTray          bool               `json:"closeToTray,omitempty"`      // legacy alias for closeAction == "tray"
 	MinimizeToTray       bool               `json:"minimizeToTray,omitempty"`   // 最小化窗口时缩到托盘 (#362)
+	AlwaysShowTray       bool               `json:"alwaysShowTray,omitempty"`   // 托盘图标常驻 (#503)
 	TrayKeepsPlaying     bool               `json:"trayPlaying,omitempty"`      // 缩到托盘时继续播放 rather than pause/hibernate (#362)
 	CommentsWidth        float32            `json:"commentsWidth,omitempty"`    // 抖音右侧评论区宽度，拖动左边缘后记住；0 为跟随窗口默认 (#226)
 	CommentsBelow        bool               `json:"commentsBelow,omitempty"`    // 互动面板放在视频下方，适合竖屏与分栏阅读 (#207, #325)
@@ -216,6 +223,7 @@ func (s settings) equal(other settings) bool {
 		eqBoolPtr(s.DownloadConfirm, other.DownloadConfirm, true) &&
 		s.DownloadCover == other.DownloadCover &&
 		s.DownloadDanmakuSub == other.DownloadDanmakuSub &&
+		s.DownloadDanmakuFormat == other.DownloadDanmakuFormat &&
 		s.Mode == other.Mode &&
 		slices.Equal(normalizeModeStrings(s.EnabledModes), normalizeModeStrings(other.EnabledModes)) &&
 		slices.Equal(s.ModeOrder, other.ModeOrder) &&
@@ -258,10 +266,12 @@ func (s settings) equal(other settings) bool {
 		s.AISubAuto == other.AISubAuto &&
 		s.Lang == other.Lang &&
 		s.SeeThrough == other.SeeThrough &&
+		s.SeeThroughUnpinned == other.SeeThroughUnpinned &&
 		s.PipShape == other.PipShape &&
 		s.CloseAction == other.CloseAction &&
 		s.CloseToTray == other.CloseToTray &&
 		s.MinimizeToTray == other.MinimizeToTray &&
+		s.AlwaysShowTray == other.AlwaysShowTray &&
 		s.TrayKeepsPlaying == other.TrayKeepsPlaying &&
 		s.CommentsWidth == other.CommentsWidth &&
 		s.CommentsBelow == other.CommentsBelow &&
@@ -284,6 +294,9 @@ var defaultSettings = settings{Danmaku: true, Volume: 1, PlaybackSpeed: 1}
 // settingsFile is where they are kept; "" without a configuration
 // directory, as in a test.
 func settingsFile() string {
+	if dir := portableConfigRoot(); dir != "" { // 便携数据模式 (#479)
+		return filepath.Join(dir, "Jvideo", "settings.json")
+	}
 	dir, err := os.UserConfigDir()
 	if err != nil {
 		return ""
@@ -338,6 +351,14 @@ func (a *app) loadSettings(file string) {
 	a.downloadConfirmOff = s.DownloadConfirm != nil && !*s.DownloadConfirm
 	a.dl.saveCover = s.DownloadCover
 	a.dl.saveDanmakuSub = s.DownloadDanmakuSub
+	switch {
+	case strings.TrimSpace(s.DownloadDanmakuFormat) != "":
+		a.dl.danmakuFormat = normalizeDanmakuFormat(s.DownloadDanmakuFormat)
+	case settingsExisted: // kept before #473's ASS: go on saving .xml alone
+		a.dl.danmakuFormat = danmakuFormatXML
+	default:
+		a.dl.danmakuFormat = danmakuFormatBoth
+	}
 	a.enabledModes = parseEnabledModes(s.EnabledModes)
 	a.modes, a.dockOff = parseModeLayout(s.ModeOrder, s.HiddenModes), s.EdgeDockOff
 	a.dyDock = parseDyDockLayout(s.DockOrder, s.HiddenDock)
@@ -399,6 +420,7 @@ func (a *app) loadSettings(file string) {
 	}
 	a.setAISubAuto(s.AISubAuto)
 	a.seeThrough = min(maxSeeThrough, max(0, s.SeeThrough))
+	a.seeThroughUnpinned = s.SeeThroughUnpinned
 	if slices.ContainsFunc(pipShapes, func(p struct{ value, label string }) bool { return p.value == s.PipShape }) {
 		a.pipShape = s.PipShape
 	}
@@ -411,6 +433,8 @@ func (a *app) loadSettings(file string) {
 		a.setCloseAction(closeActionAsk)
 	}
 	a.minimizeToTray, a.trayKeepsPlaying = s.MinimizeToTray, s.TrayKeepsPlaying
+	a.alwaysShowTray = s.AlwaysShowTray
+	a.syncTray() // 托盘图标常驻 (#503); before the window, Run calls it again
 	a.commentsW = max(0, s.CommentsWidth)
 	a.commentsBelow = s.CommentsBelow
 	a.commentsH = max(0, s.CommentsHeight)
@@ -533,10 +557,12 @@ func (a *app) current() settings {
 		AISubAuto:          a.aiSub.autoEnable,
 		Lang:               uiLang(),
 		SeeThrough:         a.seeThrough,
+		SeeThroughUnpinned: a.seeThroughUnpinned,
 		PipShape:           a.pipShape,
 		CloseAction:        onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
 		CloseToTray:        a.closeAction == closeActionTray,
 		MinimizeToTray:     a.minimizeToTray,
+		AlwaysShowTray:     a.alwaysShowTray,
 		TrayKeepsPlaying:   a.trayKeepsPlaying,
 		CommentsWidth:      a.commentsW,
 		CommentsBelow:      a.commentsBelow,
@@ -551,6 +577,7 @@ func (a *app) current() settings {
 		KeyBindings:        a.keyOverrides,
 		BossKey:            bossKey,
 	}
+	s.DownloadDanmakuFormat = a.dl.danmakuFormat
 	a.fqPutSettings(&s)
 	return s
 }
@@ -1776,6 +1803,12 @@ func (a *app) settingsBody(c *ui.Context) {
 			row("最小化窗口时缩到托盘", "最小化时也收进托盘；在托盘里不再按「切走窗口时」处理", func() {
 				ui.Switch(c.Key("minimizeToTray"), &a.minimizeToTray).Label(tl("最小化窗口时缩到托盘"))
 			})
+			row("托盘图标常驻", "启动后始终在系统托盘显示图标，关闭或恢复窗口后仍保持常驻", func() {
+				on := a.alwaysShowTray
+				if ui.Switch(c.Key("alwaysShowTray"), &on).Label(tl("托盘图标常驻开关")).Changed() {
+					a.setAlwaysShowTray(on)
+				}
+			})
 			row("缩到托盘时继续播放", "关闭或最小化到托盘后不暂停，适合听音乐", func() {
 				ui.Switch(c.Key("trayKeepsPlaying"), &a.trayKeepsPlaying).Label(tl("缩到托盘时继续播放"))
 			})
@@ -1791,7 +1824,11 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.setPipShape(pipShapes[slices.Index(labels, v)].value)
 				})
 			})
-			row("透明度", "窗口置顶和小窗时生效，也可按 "+seeThroughKeyName+" 或右键置顶按钮", func() {
+			seeThroughNote := "窗口置顶和小窗时生效，也可按 " + seeThroughKeyName + " 或右键置顶按钮"
+			if a.seeThroughUnpinned { // #485
+				seeThroughNote = "调节主窗口与小窗透明度，也可按 " + seeThroughKeyName + " 或右键置顶按钮"
+			}
+			row("透明度", seeThroughNote, func() {
 				tenths := math.Round(a.seeThrough * 10) // whole steps: a step of 0.1 snaps 0.7 down to 0.6
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 					if ui.Slider(c.Key("seeThrough"), &tenths, 0, maxSeeThrough*10).Step(1).Width(150).Label(tl("窗口透明度")).Changed() {
@@ -1799,6 +1836,11 @@ func (a *app) settingsBody(c *ui.Context) {
 					}
 					ui.Text(c, fmt.Sprintf("%d%%", int(math.Round(a.seeThrough*100)))).FontSize(13).TextColor(pal.muted).Width(36)
 				})
+			})
+			row("未置顶时也应用透明度", "关闭时只有置顶窗口和小窗变透明，快捷键调透明度会先置顶；开启后主窗口不置顶也按透明度显示", func() {
+				if ui.Switch(c.Key("seeThroughUnpinned"), &a.seeThroughUnpinned).Label(tl("未置顶时也应用透明度开关")).Changed() {
+					a.syncAlwaysOnTop()
+				}
 			})
 			if runtime.GOOS == "windows" {
 				row("兼容渲染模式（禁用 GPU 界面渲染）", "遇到画面泛白、过曝、花屏或与游戏监控叠加层冲突时开启，重启后生效", func() {
@@ -2061,8 +2103,35 @@ func (a *app) settingsBody(c *ui.Context) {
 				row("下载时保存封面", "剧集与合集目录保存 poster.jpg，单视频保存同名 .jpg，适配 Emby / Jellyfin / Plex 媒体库", func() {
 					ui.Switch(c.Key("downloadCover"), &a.dl.saveCover).Label(tl("下载时保存封面开关"))
 				})
-				row("下载时保存字幕与弹幕", "同时保存可用的 .srt 字幕与标准 .xml 弹幕到视频同目录，获取失败不影响视频下载", func() {
+				row("下载时保存字幕与弹幕", "同时保存可用的 .srt 字幕与 .ass / .xml 弹幕到视频同目录，获取失败不影响视频下载", func() {
 					ui.Switch(c.Key("downloadDanmakuSub"), &a.dl.saveDanmakuSub).Label(tl("下载时保存字幕与弹幕开关"))
+				})
+				row("弹幕保存格式", "ASS 可被 PotPlayer / MPV / VLC / Jellyfin / Emby 自动加载，XML 供内置离线播放与归档工具使用", func() {
+					cur := "ASS + XML"
+					switch normalizeDanmakuFormat(a.dl.danmakuFormat) {
+					case danmakuFormatASS:
+						cur = "仅 ASS"
+					case danmakuFormatXML:
+						cur = "仅 XML"
+					}
+					seg("downloadDanmakuFormat", "弹幕保存格式选择", cur, []string{"ASS + XML", "仅 ASS", "仅 XML"}, func(v string) {
+						switch v {
+						case "仅 ASS":
+							a.dl.danmakuFormat = danmakuFormatASS
+						case "仅 XML":
+							a.dl.danmakuFormat = danmakuFormatXML
+						default:
+							a.dl.danmakuFormat = danmakuFormatBoth
+						}
+					})
+				})
+				row("批量转换已有弹幕", "将当前下载目录中已有的 .xml 弹幕批量转换为 .ass，已存在同名 .ass 时自动跳过", func() {
+					b := ui.Button(c.Key("dl-convert-xml-ass"), tl(onOff(a.dl.convertingASS, "转换中…", "转换 XML 为 ASS")))
+					if a.dl.convertingASS {
+						b.Disabled(true)
+					} else if b.Clicked() {
+						a.startBatchConvertDanmakuASS()
+					}
 				})
 			}
 
@@ -2338,6 +2407,7 @@ func (a *app) settingsBody(c *ui.Context) {
 
 		group("备份与同步", func() {
 			a.backupInlineRows(c, row, disclosure)
+			a.portableModeRow(c, row)
 		})
 
 		cur := a.currentAppVersion()

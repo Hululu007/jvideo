@@ -225,6 +225,63 @@ func TestPackOpenInstallUninstallRoundTrip(t *testing.T) {
 	}
 }
 
+func TestUninstallRemovesPortableDataOnlyWithUserData(t *testing.T) {
+	setup := func(t *testing.T) string {
+		dir := t.TempDir()
+		for _, name := range []string{ExeName, UninstallExeName, portableFlagName, "data/config/Jvideo/settings.json", "data/cache/Jvideo/x"} {
+			p := filepath.Join(dir, filepath.FromSlash(name))
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return dir
+	}
+
+	keep := setup(t)
+	plat := &fakePlatform{existing: ExistingInstall{Found: true, InstallDir: keep}}
+	if err := Uninstall(t.Context(), plat, UninstallOptions{InstallDir: keep}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{portableFlagName, "data/config/Jvideo/settings.json"} {
+		if _, err := os.Stat(filepath.Join(keep, filepath.FromSlash(name))); err != nil {
+			t.Fatalf("without 删除用户数据 %s should stay: %v", name, err)
+		}
+	}
+
+	wipe := setup(t)
+	plat = &fakePlatform{existing: ExistingInstall{Found: true, InstallDir: wipe}}
+	if err := Uninstall(t.Context(), plat, UninstallOptions{InstallDir: wipe, RemoveUserData: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{portableFlagName, "data"} {
+		if _, err := os.Stat(filepath.Join(wipe, name)); !os.IsNotExist(err) {
+			t.Fatalf("with 删除用户数据 %s should be removed, stat error = %v", name, err)
+		}
+	}
+
+	// A data folder that is not portable data mode's stays.
+	other := t.TempDir()
+	for _, name := range []string{ExeName, UninstallExeName, "data/personal.txt"} {
+		p := filepath.Join(other, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte("fixture"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plat = &fakePlatform{existing: ExistingInstall{Found: true, InstallDir: other}}
+	if err := Uninstall(t.Context(), plat, UninstallOptions{InstallDir: other, RemoveUserData: true}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(other, "data", "personal.txt")); err != nil {
+		t.Fatalf("unrelated data folder should stay: %v", err)
+	}
+}
+
 func TestUninstallLegacyInstallationKeepsUnlistedFiles(t *testing.T) {
 	dir := t.TempDir()
 	for _, name := range []string{ExeName, UninstallExeName, ".mygo-files", "icon.svg", "personal.txt", "jvideo-icon-personal.ico"} {

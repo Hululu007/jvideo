@@ -100,13 +100,13 @@ func (a *app) stealthTarget() stealthWindow {
 	return nil
 }
 
-// shownOpacity is w's opacity while it shows: 小窗's and a pinned window's
+// shownOpacity is w's opacity while it shows: 小窗's and the main window's
 // 透明度, as syncAlwaysOnTop gives them.
 func (a *app) shownOpacity(w stealthWindow) float64 {
 	if a.pip != nil && w == stealthWindow(a.pip) {
 		return 1 - a.seeThrough
 	}
-	return 1 - onOff(a.alwaysOnTop, a.seeThrough, 0)
+	return a.mainWindowOpacity()
 }
 
 // stealthStep looks at the pointer, on the main thread.

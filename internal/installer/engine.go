@@ -481,6 +481,10 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 		}
 	}
 
+	if opts.RemoveUserData {
+		removePortableData(dir)
+	}
+
 	emit(0.95, "正在收尾清理…", "")
 	if err := plat.ScheduleSelfDeleteDir(dir); err != nil {
 		return fmt.Errorf("安排卸载程序清理失败：%w", err)
@@ -488,6 +492,27 @@ func Uninstall(ctx context.Context, plat Platform, opts UninstallOptions, report
 
 	emit(1.0, "卸载完成", dir)
 	return nil
+}
+
+// Portable data mode (#479) keeps the app's data beside its executable:
+// portable.flag turns it on and data/ holds config, cache, user data and logs.
+const (
+	portableFlagName    = "portable.flag"
+	portableDataDirName = "data"
+)
+
+// removePortableData deletes portable data mode's flag and data folder beside
+// the app, as 删除用户数据 asks. data/ goes only when it is the app's: the
+// flag is there, or it holds the config folder the app makes.
+func removePortableData(dir string) {
+	flag := filepath.Join(dir, portableFlagName)
+	data := filepath.Join(dir, portableDataDirName)
+	_, flagErr := os.Stat(flag)
+	info, cfgErr := os.Stat(filepath.Join(data, "config"))
+	if flagErr == nil || cfgErr == nil && info.IsDir() {
+		_ = os.RemoveAll(data)
+	}
+	_ = os.Remove(flag)
 }
 
 const versionedIconPrefix = "jvideo-icon-"

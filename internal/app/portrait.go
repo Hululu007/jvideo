@@ -479,7 +479,7 @@ func (a *app) portraitPinButton(c *ui.Context, key string, accent ui.Color) ui.E
 	a.contextMenu(b, func(m *ui.Menu) {
 		for _, v := range seeThroughSteps {
 			if m.Item(tl(seeThroughLabel(v))).Radio(a.seeThrough == v).Chosen() {
-				a.pickSeeThrough(v)
+				a.pinSeeThrough(v)
 			}
 		}
 	})
