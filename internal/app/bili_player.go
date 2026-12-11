@@ -950,6 +950,7 @@ func (a *app) biliOpenVideoInMain(v bili.Video, resume time.Duration, pl *biliPl
 		b.stack = append(b.stack, p)
 	}
 	b.player = bp
+	a.biliResetSpeedToDefault(nil)
 	a.biliStartVideoLoads(bp)
 }
 
@@ -1108,6 +1109,7 @@ func (a *app) biliPlayPartFor(bp *biliPlayer, idx int) {
 	bp.cmReplyParent = 0
 	bp.cmReplyToName = ""
 
+	a.biliResetSpeedToDefault(bp)
 	pg := bp.detail.Pages[idx]
 	a.biliLoadStream(bp, pg.CID, 0)
 	a.biliLoadDanmaku(bp, pg.CID, pg.Duration)

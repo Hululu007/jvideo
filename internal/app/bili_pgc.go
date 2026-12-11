@@ -391,6 +391,7 @@ func (a *app) biliOpenPGCInMain(seasonID, epID int64, title, cover string, resum
 		b.stack = append(b.stack, p)
 	}
 	b.player = bp
+	a.biliResetSpeedToDefault(nil)
 	a.biliLoadPGCDetail(bp)
 }
 
@@ -722,6 +723,7 @@ func (a *app) biliPlayPGCEpisodeFor(bp *biliPlayer, idx int, resume time.Duratio
 	bp.chapters = nil
 	bp.rel = bili.VideoRelation{}
 	bp.relLoaded = false
+	a.biliResetSpeedToDefault(bp)
 	bp.relGen++
 	bp.related = nil
 	bp.relatedLoaded = false
@@ -843,7 +845,7 @@ func (a *app) biliPGCGrid(c *ui.Context, b *biliApp, key string, l *biliPGCList,
 func (a *app) biliPGCCard(c *ui.Context, b *biliApp, s bili.PGCSeason) ui.Element {
 	card := ui.ButtonBase(c).Column().AlignItems(ui.Stretch).Justify(ui.Start).Gap(7).FocusRing(false).Label(tl(s.Title))
 	card.Children(func() {
-		poster := ui.Box(c).AspectRatio(3.0 / 4.0).Radius(6).Clip().Background(pal.well).
+		poster := ui.Box(c).AspectRatio(3.0/4.0).Radius(6).Clip().Background(pal.well).
 			Border(1, onOff(card.Hovered(), pal.cardHoverBd, pal.cardBorder))
 		poster.Children(func() {
 			if bmp := b.img.getSized(bili.ResizeImageURL(s.Cover, 360, 480), coverEdge); bmp != nil {

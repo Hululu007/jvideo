@@ -55,8 +55,10 @@ type settings struct {
 	LiveQuality        string     `json:"liveQuality,omitempty"`      // "" or 智能 for live default
 	Volume             float64    `json:"volume"`
 	PlaybackSpeed      float64    `json:"playbackSpeed"`
-	SpeedStep          float64    `json:"speedStep,omitempty"` // 调速步进 of the speed keys
-	BoostRate          float64    `json:"boostRate,omitempty"` // 长按前进倍速 while → is held (#518)
+	DouyinDefaultSpeed float64    `json:"douyinDefaultSpeed,omitempty"` // 抖音全局默认倍速 (#576); 0 = 记住上次
+	BiliDefaultSpeed   float64    `json:"biliDefaultSpeed,omitempty"`   // B 站全局默认倍速 (#576); 0 = 记住上次
+	SpeedStep          float64    `json:"speedStep,omitempty"`          // 调速步进 of the speed keys
+	BoostRate          float64    `json:"boostRate,omitempty"`          // 长按前进倍速 while → is held (#518)
 	Muted              bool       `json:"muted"`
 	StartMute          *bool      `json:"startMute,omitempty"`          // 启动时静音: nil or true starts Douyin silent
 	AutoCheckUpdate    *bool      `json:"autoCheckUpdate,omitempty"`    // nil or true enables automatic update checks
@@ -216,6 +218,8 @@ func (s settings) equal(other settings) bool {
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		maps.Equal(s.ModeSpeeds, other.ModeSpeeds) &&
 		s.SpeedStep == other.SpeedStep &&
+		s.DouyinDefaultSpeed == other.DouyinDefaultSpeed &&
+		s.BiliDefaultSpeed == other.BiliDefaultSpeed &&
 		normalizeBoostRate(s.BoostRate) == normalizeBoostRate(other.BoostRate) &&
 		s.Muted == other.Muted &&
 		eqBoolPtr(s.StartMute, other.StartMute, true) &&
@@ -567,6 +571,15 @@ func (a *app) loadSettings(file string) {
 		}
 		a.speeds[m] = clampSpeed(sp)
 	}
+	a.defaultSpeeds = [modeCount]float64{}
+	if s.DouyinDefaultSpeed > 0 && !math.IsNaN(s.DouyinDefaultSpeed) && !math.IsInf(s.DouyinDefaultSpeed, 0) {
+		a.defaultSpeeds[modeDouyin] = clampSpeed(s.DouyinDefaultSpeed)
+		a.speeds[modeDouyin] = a.defaultSpeeds[modeDouyin]
+	}
+	if s.BiliDefaultSpeed > 0 && !math.IsNaN(s.BiliDefaultSpeed) && !math.IsInf(s.BiliDefaultSpeed, 0) {
+		a.defaultSpeeds[modeBili] = clampSpeed(s.BiliDefaultSpeed)
+		a.speeds[modeBili] = a.defaultSpeeds[modeBili]
+	}
 	a.boostRate = normalizeBoostRate(s.BoostRate)
 	a.applyRate()
 	a.speedStep = s.SpeedStep
@@ -626,6 +639,10 @@ func (a *app) loadSettings(file string) {
 
 // current is the settings as they are now.
 func (a *app) current() settings {
+	playbackSpeed := a.playSpeed()
+	if def := a.defaultSpeedOf(a.mode); def > 0 {
+		playbackSpeed = def
+	}
 	hgDirect := a.hgDirect
 	dm := a.danmakuStyle()
 	boolFalse := func(off bool) *bool {
@@ -671,7 +688,9 @@ func (a *app) current() settings {
 		Quality:            a.quality,
 		LiveQuality:        a.liveQuality,
 		Volume:             a.volume,
-		PlaybackSpeed:      a.playSpeed(),
+		PlaybackSpeed:      playbackSpeed,
+		DouyinDefaultSpeed: a.defaultSpeedOf(modeDouyin),
+		BiliDefaultSpeed:   a.defaultSpeedOf(modeBili),
 		ModeSpeeds:         a.modeSpeeds(),
 		SpeedStep:          a.playSpeedStep(),
 		BoostRate:          onOff(a.boostRateValue() == defaultBoostRate, 0, a.boostRateValue()),
@@ -1811,6 +1830,8 @@ func (a *app) settingsBody(c *ui.Context) {
 					}
 				})
 			})
+			a.defaultSpeedRow(c, row, modeDouyin, "抖音全局倍速", "douyinDefaultSpeed", "抖音全局倍速选择", "每条抖音视频起播时的默认倍速，临时调速仅对当前视频生效，直播保持原速")
+			a.defaultSpeedRow(c, row, modeBili, "B 站全局倍速", "biliDefaultSpeed", "B 站全局倍速选择", "每条 B 站视频、分 P 与剧集起播时的默认倍速，临时调速仅对当前视频生效，直播保持原速")
 		})
 
 		group("字幕与弹幕", func() {
@@ -2767,12 +2788,60 @@ func (a *app) settingsBody(c *ui.Context) {
 func (a *app) modeSpeeds() map[string]float64 {
 	var out map[string]float64
 	for i := range modeCount {
-		if sp := a.speedOf(appMode(i)); sp != 1 {
+		m := appMode(i)
+		sp := a.speedOf(m)
+		if def := a.defaultSpeedOf(m); def > 0 {
+			sp = def
+		}
+		if sp != 1 {
 			if out == nil {
 				out = map[string]float64{}
 			}
-			out[appMode(i).String()] = sp
+			out[m.String()] = sp
 		}
 	}
 	return out
+}
+
+// defaultSpeedOptions are the choices for per-mode 全局倍速 (#576).
+var defaultSpeedOptions = []struct {
+	value float64
+	label string
+}{
+	{0, "记住上次"},
+	{0.75, "0.75x"},
+	{1, "1x"},
+	{1.25, "1.25x"},
+	{1.5, "1.5x"},
+	{1.75, "1.75x"},
+	{2, "2x"},
+	{2.5, "2.5x"},
+	{3, "3x"},
+}
+
+// defaultSpeedRow is 设置's 全局倍速 picker for mode m (#576).
+func (a *app) defaultSpeedRow(c *ui.Context, row func(string, string, func()), m appMode, title, key, a11y, note string) {
+	row(title, note, func() {
+		curVal := a.defaultSpeedOf(m)
+		labels := make([]string, len(defaultSpeedOptions))
+		cur := defaultSpeedOptions[0].label
+		for i, opt := range defaultSpeedOptions {
+			labels[i] = opt.label
+			if curVal == opt.value {
+				cur = opt.label
+			}
+		}
+		if curVal > 0 && cur == defaultSpeedOptions[0].label {
+			cur = fmt.Sprintf("%gx", curVal)
+			labels = append(labels, cur)
+		}
+		if trSelect(c.Key(key), &cur, labels).Width(108).Label(tl(a11y)).Changed() {
+			for _, opt := range defaultSpeedOptions {
+				if opt.label == cur {
+					a.setDefaultSpeed(m, opt.value)
+					break
+				}
+			}
+		}
+	})
 }
