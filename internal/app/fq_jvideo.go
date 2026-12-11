@@ -137,7 +137,8 @@ var (
 type fqSavedPrefs struct {
 	fqCommentsLayout string
 	fqParaBubblesOff bool
-	hgTrackWaterfall bool // Hongguo track layout preference persisted across restarts (#509)
+	hgTrackWaterfall bool   // Hongguo track layout preference persisted across restarts (#509)
+	biliWindowMode   string // Bilibili video window mode persisted across restarts (#541)
 }
 
 // fqLoadSettings takes the 番茄小说 reader settings from s.

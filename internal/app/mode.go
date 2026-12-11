@@ -700,7 +700,9 @@ func (a *app) biliSuspend() {
 		if a.bili.live != nil {
 			a.bili.live.closeAll()
 		}
-		a.bili.img.clear()
+		if !a.biliHasWindows() {
+			a.bili.img.clear()
+		}
 	}
 	a.dropPicture(modeBili)
 	if a.mode == modeBili {
@@ -711,6 +713,7 @@ func (a *app) biliSuspend() {
 
 // biliClose cleans up Bilibili resources on window close.
 func (a *app) biliClose() {
+	a.biliCloseAllWindows()
 	a.biliSuspend()
 	a.bili = nil
 }
