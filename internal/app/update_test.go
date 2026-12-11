@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1577,5 +1579,83 @@ func TestUpdateDialogCancelDownload(t *testing.T) {
 	}
 	if !tt.HasText("更新并重启") {
 		t.Fatalf("expected 更新并重启 ready to retry after cancel: %q", tt.Texts())
+	}
+}
+
+func TestReleaseUpdaterCancelBeforeLaunchSkipsSetup(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	payload := bytes.Repeat([]byte("jvideo-installer-chunk"), 128)
+	sum := sha256.Sum256(payload)
+	sumsContent := fmt.Sprintf("%x  jvideo-setup-0.9.0-amd64.exe\n", sum)
+	sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(sumsContent)))
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			_ = json.NewEncoder(w).Encode(releaseFeed{
+				TagName: "v0.9.0",
+				Assets: []releaseAsset{
+					{Name: "jvideo-setup-0.9.0-amd64.exe", Size: int64(len(payload)), BrowserDownloadURL: srv.URL + "/setup.exe"},
+					{Name: "SHA256SUMS.txt", Size: int64(len(sumsContent)), BrowserDownloadURL: srv.URL + "/SHA256SUMS.txt"},
+					{Name: "SHA256SUMS.txt.sig", Size: int64(len(sigB64)), BrowserDownloadURL: srv.URL + "/SHA256SUMS.txt.sig"},
+				},
+			})
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumsContent))
+		case "/SHA256SUMS.txt.sig":
+			_, _ = w.Write([]byte(sigB64))
+		case "/setup.exe":
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var launched atomic.Bool
+	var sawComplete atomic.Bool
+	u := &releaseUpdater{
+		feeds:          []string{srv.URL + "/latest.json"},
+		currentVersion: func() string { return "0.8.0" },
+		goos:           "windows",
+		goarch:         "amd64",
+		packaged:       func() bool { return true },
+		httpClient:     srv.Client(),
+		allowAnyHost:   true,
+		publicKey:      pubB64,
+		tempDir:        t.TempDir(),
+		launchSetup: func(string) error {
+			launched.Store(true)
+			return nil
+		},
+	}
+	rel, err := u.Check(context.Background())
+	if err != nil || rel == nil {
+		t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err = rel.install(ctx, func(done, total int64) {
+		if done >= total && total > 0 {
+			sawComplete.Store(true)
+		}
+		// Cancel during the final pre-EOF progress update before SHA-256/launch.
+		cancel()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if sawComplete.Load() {
+		t.Fatal("progress(done, done) should not be reported after cancel")
+	}
+	if launched.Load() {
+		t.Fatal("launchSetup must not run when canceled before launch")
 	}
 }

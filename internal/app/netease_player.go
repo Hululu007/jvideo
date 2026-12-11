@@ -320,9 +320,10 @@ func (a *app) neteaseHandleLoadError(song netease.Song, play bool, errMsg string
 	p := n.player
 	p.loading = false
 	p.err = errMsg
+	wantPlay := play && !p.paused
 	p.paused = true
 
-	if play && p.playMode != neteaseModeSingleLoop && len(p.queue) > 1 {
+	if wantPlay && p.playMode != neteaseModeSingleLoop && len(p.queue) > 1 {
 		maxSkips := min(neteaseMaxAutoSkip, len(p.queue)-1)
 		if p.skipStreak < maxSkips {
 			p.skipStreak++

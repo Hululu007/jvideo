@@ -1,7 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"errors"
+	"image"
+	"image/color"
+	"image/png"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -60,6 +64,14 @@ func TestBiliMiniProgressWhenControlsHide(t *testing.T) {
 // Pointing at the progress bar asks bilibili.com for the part's preview frames,
 // once, and shows the frame there above the time, as bilibili.com does.
 func TestBiliSeekPreviewFrame(t *testing.T) {
+	// Pre-encode a lightweight 4800×2700 paletted PNG before waiting so -race
+	// instrumentation does not blow the wait deadline on PNG encoding.
+	var sheetBuf bytes.Buffer
+	if err := png.Encode(&sheetBuf, image.NewPaletted(image.Rect(0, 0, 4800, 2700), color.Palette{color.Black})); err != nil {
+		t.Fatalf("encode preview sheet: %v", err)
+	}
+	sheetPNG := sheetBuf.Bytes()
+
 	var shots atomic.Int32
 	svc := &stubBiliService{
 		videoShotFn: func(bvid string, cid int64) (*media.Frames, error) {
@@ -71,7 +83,7 @@ func TestBiliSeekPreviewFrame(t *testing.T) {
 			// size a sheet is decoded to.
 			return media.VideoshotFrames([]string{"https://bimp.hdslb.com/videoshotpvhdboss/3001-0001.jpg"}, 10, 10, 480, 270, []int64{0, 0, 10, 20, 30, 40, 50}), nil
 		},
-		fetchImageFn: func(string) ([]byte, error) { return pngBytes(4800, 2700), nil },
+		fetchImageFn: func(string) ([]byte, error) { return sheetPNG, nil },
 	}
 	a, tt := newBiliPlayingApp(t, svc)
 	waitUntil(t, a, tt, "stream", func() bool { return a.bili.player.pl.vp != nil })
@@ -87,7 +99,19 @@ func TestBiliSeekPreviewFrame(t *testing.T) {
 	}
 
 	tt.Move(bar.X+bar.W*0.5, bar.Y+bar.H/2)
-	waitUntil(t, a, tt, "preview frame", func() bool { _, ok := tt.Find("预览画面"); return ok })
+	deadline := time.After(15 * time.Second)
+	for {
+		if _, ok := tt.Find("预览画面"); ok {
+			break
+		}
+		select {
+		case fn := <-a.posted:
+			fn()
+			tt.Frame()
+		case <-deadline:
+			t.Fatalf("timed out waiting for preview frame; texts=%q", tt.Texts())
+		}
+	}
 	tt.Move(bar.X+bar.W*0.8, bar.Y+bar.H/2)
 	tt.Frame()
 	if _, ok := tt.Find("预览画面"); !ok {

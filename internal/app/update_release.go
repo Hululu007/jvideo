@@ -732,6 +732,9 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 	if actualSum != expectedSum {
 		return errors.New("安装包 SHA-256 校验失败，已取消安装")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	if progress != nil {
 		done := total
@@ -739,6 +742,9 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 			done = written
 		}
 		progress(done, done)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	launch := u.launchSetup

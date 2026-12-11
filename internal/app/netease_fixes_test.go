@@ -524,6 +524,46 @@ func TestNeteaseVIPFailureAutoSkipsWithStreakCap(t *testing.T) {
 			t.Fatalf("single loop skipped unexpectedly: attempts=%d idx=%d", attempts.Load(), a.netease.player.queueIdx)
 		}
 	})
+
+	t.Run("paused_while_loading_does_not_auto_skip", func(t *testing.T) {
+		var attempts atomic.Int32
+		started := make(chan struct{}, 1)
+		release := make(chan struct{})
+		base := defaultStubNetease()
+		svc := &polishNeteaseService{
+			stubNeteaseService: base,
+			songURLFn: func(_ context.Context, _ int64, _ netease.Quality) (netease.SongURL, error) {
+				if attempts.Add(1) == 1 {
+					started <- struct{}{}
+					<-release
+				}
+				return netease.SongURL{}, errors.New("无版权")
+			},
+		}
+		a := withRoots(&app{
+			pages:  []*page{stub("推荐", 1)},
+			posted: make(chan func(), 128),
+			volume: 0.8,
+			newNeteaseService: func(netease.Config) netease.Service { return svc },
+		})
+		a.switchMode(modeNetease)
+		a.neteasePlayQueue([]netease.Song{{ID: 1, Name: "A"}, {ID: 2, Name: "B"}}, 0)
+		select {
+		case <-started:
+		case <-time.After(2 * time.Second):
+			t.Fatal("SongURL did not start")
+		}
+		// User pauses while track 1 is still loading.
+		a.neteaseTogglePlay()
+		close(release)
+		waitPostedUntil(t, a, func() bool {
+			return !a.netease.player.loading && a.netease.player.err != ""
+		})
+		if attempts.Load() != 1 || a.netease.player.queueIdx != 0 || a.neteasePlaying() {
+			t.Fatalf("paused load failure auto-skipped unexpectedly: attempts=%d idx=%d playing=%v",
+				attempts.Load(), a.netease.player.queueIdx, a.neteasePlaying())
+		}
+	})
 }
 
 func TestNeteaseShortcutsBlockVideoOnlyActionsAndBoost(t *testing.T) {
