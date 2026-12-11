@@ -592,16 +592,17 @@ func TestOptionalModulesBrandMenuSettingsAndAddLater(t *testing.T) {
 	a.ensureBili()
 	tt := newTester(a)
 
-	// Open top-left brand switcher: only Bilibili + "添加更多功能" should appear.
-	if err := tt.Click("切换模式"); err != nil {
-		t.Fatal(err)
-	}
+	// With one visible module the top-left brand is a plain label with
+	// direct actions (#523): no switcher menu, "添加更多功能" shown inline.
 	tt.Frame()
-	if !a.brandMenuOpen || !tt.HasText("添加更多功能") || !tt.HasText("+4") {
-		t.Fatalf("brand menu missing add-more entry: open=%v texts=%q", a.brandMenuOpen, tt.Texts())
+	if _, found := tt.Find("切换模式"); found {
+		t.Fatalf("single visible mode should not offer the brand switcher: %q", tt.Texts())
+	}
+	if _, ok := tt.Access("添加更多功能"); !ok {
+		t.Fatalf("single visible mode missing add-more action: %q", tt.Texts())
 	}
 	if tt.HasText("抖音") || tt.HasText("红果短剧") || tt.HasText("网易云音乐") || tt.HasText("番茄小说") {
-		t.Fatalf("brand menu leaked disabled modules: %q", tt.Texts())
+		t.Fatalf("top bar leaked disabled modules: %q", tt.Texts())
 	}
 
 	// Click "添加更多功能" -> opens Settings on 频道与账号 page.
