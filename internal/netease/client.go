@@ -26,8 +26,10 @@ const (
 	defaultReferer     = "https://music.163.com/"
 	defaultAppVer      = "3.0.18.203152"
 	sessionFileName    = "netease-session.json"
-	maxJSONBytes       = 12 << 20
-	maxImageBytes      = 16 << 20
+	maxJSONBytes          = 12 << 20
+	maxImageBytes         = 16 << 20
+	playlistInitialTracks = 200
+	songDetailBatchSize   = 100
 )
 
 type persistedSession struct {
@@ -691,29 +693,54 @@ func (c *Client) PlaylistDetail(ctx context.Context, id int64) (Playlist, error)
 	seen := make(map[int64]bool, len(p.Tracks))
 	for _, tr := range p.Tracks {
 		s := tr.toSong()
+		if s.ID > 0 {
+			if seen[s.ID] {
+				continue
+			}
+			seen[s.ID] = true
+		}
 		tracks = append(tracks, s)
-		seen[s.ID] = true
 	}
-	// Fill remaining track IDs when NetEase truncates unauthenticated playlists.
-	if len(p.TrackIDs) > len(tracks) {
+	trackIDs := make([]int64, 0, len(p.TrackIDs))
+	seenID := make(map[int64]bool, len(p.TrackIDs))
+	for _, tid := range p.TrackIDs {
+		if tid.ID > 0 && !seenID[tid.ID] {
+			seenID[tid.ID] = true
+			trackIDs = append(trackIDs, tid.ID)
+		}
+	}
+	// Backfill an initial page when NetEase truncates playlist tracks (e.g.
+	// unauthenticated detail responses returning only 10–20 tracks); keep all
+	// remaining TrackIDs on Playlist so the caller can load further pages on demand.
+	if len(trackIDs) > len(tracks) && len(tracks) < playlistInitialTracks {
+		need := playlistInitialTracks - len(tracks)
 		var missing []int64
-		for _, tid := range p.TrackIDs {
-			if !seen[tid.ID] && tid.ID > 0 {
-				missing = append(missing, tid.ID)
-				if len(tracks)+len(missing) >= 200 {
+		for _, id := range trackIDs {
+			if !seen[id] {
+				missing = append(missing, id)
+				if len(missing) >= need {
 					break
 				}
 			}
 		}
-		for i := 0; i < len(missing); i += 100 {
-			end := min(i+100, len(missing))
+		for i := 0; i < len(missing); i += songDetailBatchSize {
+			end := min(i+songDetailBatchSize, len(missing))
 			extra, err := c.SongDetail(ctx, missing[i:end])
 			if err != nil {
 				break
 			}
-			tracks = append(tracks, extra...)
+			for _, s := range extra {
+				if s.ID > 0 && seen[s.ID] {
+					continue
+				}
+				if s.ID > 0 {
+					seen[s.ID] = true
+				}
+				tracks = append(tracks, s)
+			}
 		}
 	}
+	trackCount := max(p.TrackCount, len(trackIDs), len(tracks))
 	return Playlist{
 		ID:          p.ID,
 		Name:        strings.TrimSpace(p.Name),
@@ -722,11 +749,12 @@ func (c *Client) PlaylistDetail(ctx context.Context, id int64) (Playlist, error)
 		Creator:     strings.TrimSpace(p.Creator.Nickname),
 		CreatorID:   p.Creator.UserID,
 		PlayCount:   int64(p.PlayCount),
-		TrackCount:  p.TrackCount,
+		TrackCount:  trackCount,
 		Tags:        p.Tags,
 		Subscribed:  p.Subscribed,
 		SpecialType: p.SpecialType,
 		Tracks:      tracks,
+		TrackIDs:    trackIDs,
 	}, nil
 }
 
@@ -737,26 +765,30 @@ func (c *Client) SongDetail(ctx context.Context, ids []int64) ([]Song, error) {
 	type idObj struct {
 		ID int64 `json:"id"`
 	}
-	list := make([]idObj, len(ids))
-	for i, id := range ids {
-		list[i] = idObj{ID: id}
-	}
-	cJSON, _ := json.Marshal(list)
-	var resp struct {
-		Code  int       `json:"code"`
-		Songs []rawSong `json:"songs"`
-	}
-	if _, err := c.postWEAPI(ctx, "/weapi/v3/song/detail", map[string]any{
-		"c": string(cJSON),
-	}, &resp); err != nil {
-		return nil, err
-	}
-	if resp.Code != 200 {
-		return nil, fmt.Errorf("netease: song detail code %d", resp.Code)
-	}
-	out := make([]Song, 0, len(resp.Songs))
-	for _, s := range resp.Songs {
-		out = append(out, s.toSong())
+	out := make([]Song, 0, len(ids))
+	for start := 0; start < len(ids); start += songDetailBatchSize {
+		end := min(start+songDetailBatchSize, len(ids))
+		batch := ids[start:end]
+		list := make([]idObj, len(batch))
+		for i, id := range batch {
+			list[i] = idObj{ID: id}
+		}
+		cJSON, _ := json.Marshal(list)
+		var resp struct {
+			Code  int       `json:"code"`
+			Songs []rawSong `json:"songs"`
+		}
+		if _, err := c.postWEAPI(ctx, "/weapi/v3/song/detail", map[string]any{
+			"c": string(cJSON),
+		}, &resp); err != nil {
+			return nil, err
+		}
+		if resp.Code != 200 {
+			return nil, fmt.Errorf("netease: song detail code %d", resp.Code)
+		}
+		for _, s := range resp.Songs {
+			out = append(out, s.toSong())
+		}
 	}
 	return out, nil
 }

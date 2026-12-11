@@ -5,11 +5,13 @@ import (
 	"crypto/aes"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -194,6 +196,123 @@ func TestClientEndpointsAndSessionPersistence(t *testing.T) {
 
 	if err := c2.Logout(ctx); err != nil || c2.LoggedIn() {
 		t.Fatalf("Logout failed: loggedIn=%v err=%v", c2.LoggedIn(), err)
+	}
+}
+
+func TestPlaylistDetailOver200TracksPreservesAllIDsAndBatchesSongDetail(t *testing.T) {
+	const total = 250
+	var songDetailCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/eapi/register/anonimous":
+			_, _ = w.Write([]byte(`{"code":200,"userId":999}`))
+		case "/weapi/v6/playlist/detail":
+			type idEntry struct {
+				ID int64 `json:"id"`
+			}
+			initialTracks := make([]map[string]any, 0, 10)
+			for i := int64(1); i <= 10; i++ {
+				initialTracks = append(initialTracks, map[string]any{
+					"id":   i,
+					"name": fmt.Sprintf("Song %d", i),
+					"dt":   180000,
+				})
+			}
+			allIDs := make([]idEntry, 0, total)
+			for i := int64(1); i <= total; i++ {
+				allIDs = append(allIDs, idEntry{ID: i})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code": 200,
+				"playlist": map[string]any{
+					"id":         9001,
+					"name":       "我喜欢的音乐",
+					"trackCount": total,
+					"tracks":     initialTracks,
+					"trackIds":   allIDs,
+				},
+			})
+		case "/weapi/v3/song/detail":
+			n := songDetailCalls.Add(1)
+			// Return deterministic songs keyed by call index:
+			// call 1 -> 11..110 (100), call 2 -> 111..200 (90), call 3 -> 201..250 (50),
+			// call 4 -> 1..100 (100), call 5 -> 101..150 (50).
+			var start, end int64
+			switch n {
+			case 1:
+				start, end = 11, 110
+			case 2:
+				start, end = 111, 200
+			case 3:
+				start, end = 201, 250
+			case 4:
+				start, end = 1, 100
+			default:
+				start, end = 101, 150
+			}
+			songs := make([]map[string]any, 0, end-start+1)
+			for i := start; i <= end; i++ {
+				songs = append(songs, map[string]any{
+					"id":   i,
+					"name": fmt.Sprintf("Song %d", i),
+					"dt":   180000,
+				})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"code":  200,
+				"songs": songs,
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(Config{
+		BaseURL:     srv.URL,
+		EAPIBaseURL: srv.URL,
+		HTTPClient:  srv.Client(),
+	})
+
+	ctx := context.Background()
+	pd, err := c.PlaylistDetail(ctx, 9001)
+	if err != nil {
+		t.Fatalf("PlaylistDetail: %v", err)
+	}
+	if pd.TrackCount != total {
+		t.Fatalf("TrackCount = %d, want %d", pd.TrackCount, total)
+	}
+	if len(pd.TrackIDs) != total {
+		t.Fatalf("len(TrackIDs) = %d, want %d", len(pd.TrackIDs), total)
+	}
+	if len(pd.Tracks) != playlistInitialTracks {
+		t.Fatalf("initial len(Tracks) = %d, want %d", len(pd.Tracks), playlistInitialTracks)
+	}
+	if got := songDetailCalls.Load(); got != 2 {
+		t.Fatalf("initial songDetailCalls = %d, want 2", got)
+	}
+
+	// Remaining 50 track IDs (201..250) can be fetched via SongDetail cleanly.
+	extra, err := c.SongDetail(ctx, pd.TrackIDs[playlistInitialTracks:])
+	if err != nil {
+		t.Fatalf("SongDetail remaining: %v", err)
+	}
+	if len(extra) != 50 || extra[0].ID != 201 || extra[49].ID != 250 {
+		t.Fatalf("remaining tracks = len %d first=%+v", len(extra), extra[0])
+	}
+
+	// SongDetail automatically chunks >100 IDs into multiple <=100 requests.
+	batch150 := make([]int64, 150)
+	for i := range batch150 {
+		batch150[i] = int64(i + 1)
+	}
+	got150, err := c.SongDetail(ctx, batch150)
+	if err != nil {
+		t.Fatalf("SongDetail 150: %v", err)
+	}
+	if len(got150) != 150 || songDetailCalls.Load() != 5 {
+		t.Fatalf("got150=%d totalCalls=%d, want 150 and 5", len(got150), songDetailCalls.Load())
 	}
 }
 

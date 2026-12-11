@@ -46,8 +46,9 @@ const (
 )
 
 const (
-	neteaseRequestTimeout = 20 * time.Second
-	neteaseSuggestDelay   = 300 * time.Millisecond
+	neteaseRequestTimeout    = 20 * time.Second
+	neteaseSuggestDelay      = 300 * time.Millisecond
+	neteasePlaylistMoreBatch = 100
 )
 
 type neteaseSongList struct {
@@ -151,13 +152,57 @@ type neteasePage struct {
 	playlistResults *neteasePlaylistList
 
 	// Playlist detail or daily recommend page state.
-	playlistID int64
-	playlist   netease.Playlist
-	loading    bool
-	loaded     bool
-	err        string
-	gen        int
-	trackList  ui.ListState
+	playlistID      int64
+	playlist        netease.Playlist
+	loading         bool
+	loaded          bool
+	err             string
+	gen             int
+	trackList       ui.ListState
+	trackSeen       map[int64]bool
+	pendingTrackIDs []int64
+	pendingOffset   int
+	moreLoading     bool
+	moreErr         string
+}
+
+func (p *neteasePage) initTrackPagination() {
+	if p == nil {
+		return
+	}
+	seen := make(map[int64]bool, len(p.playlist.Tracks))
+	for _, s := range p.playlist.Tracks {
+		if s.ID > 0 {
+			seen[s.ID] = true
+		}
+	}
+	var pending []int64
+	pendingSeen := make(map[int64]bool, len(p.playlist.TrackIDs))
+	for _, id := range p.playlist.TrackIDs {
+		if id > 0 && !seen[id] && !pendingSeen[id] {
+			pendingSeen[id] = true
+			pending = append(pending, id)
+		}
+	}
+	p.trackSeen = seen
+	p.pendingTrackIDs = pending
+	p.pendingOffset = 0
+	p.moreLoading = false
+	p.moreErr = ""
+}
+
+func (p *neteasePage) remainingTrackCount() int {
+	if p == nil || p.pendingOffset >= len(p.pendingTrackIDs) {
+		return 0
+	}
+	return len(p.pendingTrackIDs) - p.pendingOffset
+}
+
+func (p *neteasePage) totalTrackCount() int {
+	if p == nil {
+		return 0
+	}
+	return max(p.playlist.TrackCount, len(p.playlist.TrackIDs), len(p.playlist.Tracks))
 }
 
 // neteaseApp holds lazily initialized NetEase Cloud Music state, caches, and player.
@@ -619,6 +664,8 @@ func (a *app) neteaseLoadPlaylistPage(p *neteasePage) {
 	}
 	p.loading = true
 	p.err = ""
+	p.moreLoading = false
+	p.moreErr = ""
 	p.gen++
 	gen := p.gen
 	id := p.playlistID
@@ -640,7 +687,63 @@ func (a *app) neteaseLoadPlaylistPage(p *neteasePage) {
 			if detail.Name != "" {
 				p.title = detail.Name
 			}
+			p.initTrackPagination()
 			p.loaded = true
+		})
+	}()
+}
+
+// neteaseLoadMorePlaylistTracks fetches the next batch of remaining TrackIDs
+// for large playlists (e.g. >200 tracks) via SongDetail on demand.
+func (a *app) neteaseLoadMorePlaylistTracks(p *neteasePage) {
+	n := a.netease
+	if n == nil || n.svc == nil || p == nil || p.kind != neteasePagePlaylist || p.loading || p.moreLoading {
+		return
+	}
+	if p.pendingOffset >= len(p.pendingTrackIDs) {
+		return
+	}
+	start := p.pendingOffset
+	end := min(start+neteasePlaylistMoreBatch, len(p.pendingTrackIDs))
+	batch := append([]int64(nil), p.pendingTrackIDs[start:end]...)
+	p.moreLoading = true
+	p.moreErr = ""
+	gen := p.gen
+	svc := n.svc
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), neteaseRequestTimeout)
+		extra, err := svc.SongDetail(ctx, batch)
+		cancel()
+		a.post(func() {
+			if a.netease != n || p.gen != gen || p.pendingOffset != start {
+				return
+			}
+			p.moreLoading = false
+			if err != nil {
+				p.moreErr = err.Error()
+				return
+			}
+			if p.trackSeen == nil {
+				p.trackSeen = make(map[int64]bool, len(p.playlist.Tracks))
+				for _, s := range p.playlist.Tracks {
+					if s.ID > 0 {
+						p.trackSeen[s.ID] = true
+					}
+				}
+			}
+			for _, s := range extra {
+				if s.ID > 0 {
+					if p.trackSeen[s.ID] {
+						continue
+					}
+					p.trackSeen[s.ID] = true
+				}
+				p.playlist.Tracks = append(p.playlist.Tracks, s)
+			}
+			p.pendingOffset = end
+			if len(p.playlist.Tracks) > p.playlist.TrackCount {
+				p.playlist.TrackCount = len(p.playlist.Tracks)
+			}
 		})
 	}()
 }
