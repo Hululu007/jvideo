@@ -2941,3 +2941,82 @@ func TestHGPlayerStuckEpisodeSwitchOffersRetryAndKeepsControls(t *testing.T) {
 		t.Fatalf("notice stays after ep-2 opened: stalled=%v switching=%v texts=%q", hp.switchStalled, hp.switching, tt.Texts())
 	}
 }
+
+// Mid-episode, a network error makes the player reopen the episode where it
+// was (one automatic retry): the progress bar greys out meanwhile, as no
+// player reports it. When that reopen hangs too, the same stall check offers
+// 重试 and keeps the controls up instead of a frozen picture.
+func TestHGPlayerMidEpisodeNetworkRetryThatHangsOffersRetry(t *testing.T) {
+	t.Parallel()
+	stuck := make(chan struct{})
+	t.Cleanup(func() { close(stuck) })
+	var (
+		gmu   sync.Mutex
+		opens int
+	)
+	svc := &playerStubHGService{
+		resolveFn: func(ctx context.Context, epID string) (hg.Playback, error) {
+			gmu.Lock()
+			opens++
+			block := epID == "ep-1" && opens == 2 // the automatic reopen hangs
+			gmu.Unlock()
+			if block {
+				select {
+				case <-stuck:
+				case <-ctx.Done():
+				}
+				return hg.Playback{}, ctx.Err()
+			}
+			return hg.Playback{
+				EpisodeID: epID,
+				Duration:  60 * time.Second,
+				ExpiresAt: time.Now().Add(10 * time.Minute),
+				Streams:   []hg.Stream{{Definition: "720p", Codec: "h264", URL: "https://cdn.example/" + epID + ".mp4", Height: 720}},
+			}, nil
+		},
+	}
+
+	a, tt, opened, mu := newHGPlayerTestEnv(t, svc, 60*time.Second)
+	a.switchMode(modeHongguo)
+	tt.Frame()
+	series := hg.Series{ID: "ser-midstall", Title: "中途断流剧", EpisodeCount: 2}
+	eps := []hg.Episode{
+		{ID: "ep-1", Index: 1, Duration: 60 * time.Second},
+		{ID: "ep-2", Index: 2, Duration: 60 * time.Second},
+	}
+	a.hgOpenPlayer(series, eps, 0)
+	tt.Frame()
+	waitUntil(t, a, tt, "ep-1 ready", func() bool {
+		return a.hg.player != nil && a.hg.player.pl.vp != nil && !a.hg.player.loading
+	})
+	mu.Lock()
+	vp1 := (*opened)[0].player
+	mu.Unlock()
+
+	vp1.setErr(fmt.Errorf("read stream: %w", context.DeadlineExceeded))
+	tt.Frame()
+	waitUntil(t, a, tt, "automatic reopen of ep-1", func() bool {
+		hp := a.hg.player
+		return hp.epIdx == 0 && hp.pl.vp == nil && hp.loading
+	})
+	hp := a.hg.player
+	tt.Advance(hgSwitchStallAfter + time.Second)
+	tt.Frame()
+	tt.Frame()
+	if !hp.switchStalled || !tt.HasText("第 1 集加载较慢，画面还没出来") {
+		t.Fatalf("hung reopen not reported: stalled=%v texts=%q", hp.switchStalled, tt.Texts())
+	}
+	if _, ok := tt.Access("下一集"); !ok {
+		t.Fatalf("controls hidden while the reopen hangs: %q", tt.Texts())
+	}
+	if err := tt.Click("重试"); err != nil {
+		t.Fatalf("Click(重试): %v", err)
+	}
+	waitUntil(t, a, tt, "ep-1 reopened by 重试", func() bool {
+		return hp.epIdx == 0 && hp.pl.vp != nil && !hp.loading
+	})
+	tt.Frame()
+	if hp.switchStalled || tt.HasText("第 1 集加载较慢，画面还没出来") {
+		t.Fatalf("notice stays after ep-1 reopened: %q", tt.Texts())
+	}
+}
