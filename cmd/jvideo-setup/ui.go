@@ -65,6 +65,7 @@ var jvideoPlatforms = []platformTag{
 	{id: installer.FeatureHongguo, name: "红果短剧", summary: "免费短剧与漫剧追剧", color: ui.Hex("#ff4d3d")},
 	{id: installer.FeatureBili, name: "哔哩哔哩", summary: "视频、番剧与直播", color: ui.Hex("#fb7299")},
 	{id: installer.FeatureNetease, name: "网易云音乐", summary: "歌单、排行与双语歌词", color: ui.Hex("#ec4141")},
+	{id: installer.FeatureFanqie, name: "番茄小说", summary: "免费小说、书架与听书", color: ui.Hex("#fa541c")},
 }
 
 type setupPalette struct {
@@ -702,6 +703,9 @@ func (s *setupApp) featurePicker(c *ui.Context, pal setupPalette) {
 					if tile.Clicked() {
 						s.toggleFeature(tag.id)
 					}
+				}
+				if rowIdx+1 >= len(jvideoPlatforms) { // an odd one out keeps half the row
+					ui.Box(c.Key(fmt.Sprintf("feat-pad-%d", rowIdx))).Grow(1).MinWidth(0)
 				}
 			})
 		}

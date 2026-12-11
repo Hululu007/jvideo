@@ -53,6 +53,9 @@ func (s *settings) keepLocal(from settings) {
 	s.DownloadDir = from.DownloadDir
 	s.HGSignerToken = from.HGSignerToken
 	s.HGSourceReader = from.HGSourceReader
+	s.FQSidecarURL = from.FQSidecarURL
+	s.FQSidecarAllowRemote = from.FQSidecarAllowRemote
+	s.FQSidecarChapterPath = from.FQSidecarChapterPath
 	s.ExtPlayerPath = from.ExtPlayerPath
 	var cfg, local aisub.Config
 	if s.AISub != nil {
@@ -65,6 +68,21 @@ func (s *settings) keepLocal(from settings) {
 	s.AISub = nil
 	if !cfg.IsZero() {
 		s.AISub = &cfg
+	}
+	// 番茄小说听书's cache folder is a path on this computer.
+	var ttsCfg fqTTSSettingsJSON
+	if s.FQTTS != nil {
+		ttsCfg = *s.FQTTS
+	}
+	if from.FQTTS != nil {
+		ttsCfg.CacheDir = from.FQTTS.CacheDir
+	} else {
+		ttsCfg.CacheDir = ""
+	}
+	if ttsCfg == (fqTTSSettingsJSON{}) {
+		s.FQTTS = nil
+	} else {
+		s.FQTTS = &ttsCfg
 	}
 }
 

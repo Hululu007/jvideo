@@ -457,7 +457,9 @@ func TestHongguoSettingsAccount(t *testing.T) {
 
 func tvClickScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
 	t.Helper()
-	for range 40 {
+	// 频道与账号 lists every mode's options; Windows CI's taller fonts make
+	// it longer still, so allow a long page before giving up.
+	for range 160 {
 		err := tt.Click(label)
 		if err == nil {
 			return

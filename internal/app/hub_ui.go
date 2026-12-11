@@ -69,6 +69,8 @@ func (a *app) currentHubSource() hub.Source {
 		return hub.Bili
 	case modeNetease:
 		return hub.Netease
+	case modeFanqie:
+		return hub.Fanqie
 	}
 	return hub.Douyin
 }
@@ -240,6 +242,12 @@ func (a *app) hubCheckpointActive() {
 				a.biliReportProgress(bp, bp.currentPos(), true)
 			}
 		}
+	case modeFanqie:
+		if a.fq != nil {
+			if top := a.fq.top(); top != nil && top.kind == fqPageReader {
+				a.fqReaderCheckpoint()
+			}
+		}
 	}
 }
 
@@ -400,6 +408,10 @@ func (a *app) hubImages(src hub.Source) *images {
 		if a.netease != nil {
 			return a.netease.img
 		}
+	case hub.Fanqie:
+		if a.fq != nil {
+			return a.fq.img
+		}
 	}
 	return a.img
 }
@@ -466,6 +478,9 @@ func (a *app) hubOpenItem(it hub.Item) {
 				Duration: it.Duration,
 			})
 		}
+	case hub.Fanqie:
+		a.switchMode(modeFanqie)
+		a.fqHubOpen(it)
 	default:
 		a.switchMode(modeDouyin)
 		if it.Live || a.c == nil {
@@ -492,6 +507,9 @@ func (a *app) hubOpenNative(src hub.Source, q string) {
 	case hub.Netease:
 		a.switchMode(modeNetease)
 		a.neteaseSearch(q)
+	case hub.Fanqie:
+		a.switchMode(modeFanqie)
+		a.fqSearch(q)
 	default:
 		a.switchMode(modeDouyin)
 		a.query = q
@@ -891,7 +909,7 @@ const (
 )
 
 func hubPortrait(src hub.Source) bool {
-	return src == hub.Douyin || src == hub.Hongguo
+	return src == hub.Douyin || src == hub.Hongguo || src == hub.Fanqie
 }
 
 func hubSourceColor(src hub.Source) ui.Color {
@@ -902,6 +920,8 @@ func hubSourceColor(src hub.Source) ui.Color {
 		return biliAccent
 	case hub.Netease:
 		return neteaseAccent
+	case hub.Fanqie:
+		return fanqieAccent
 	}
 	return douyinAccent
 }
@@ -986,6 +1006,9 @@ func (a *app) hubThumb(c *ui.Context, it hub.Item) {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
 			}
 		}
+		if it.Source == hub.Fanqie { // a book: no clock and no progress bar
+			return
+		}
 		if it.Live {
 			liveBadge(c)
 		} else if it.Duration > 0 {
@@ -1022,13 +1045,20 @@ func hubItemSub(it hub.Item) string {
 		parts = append(parts, s)
 	}
 	if it.Episode > 0 {
-		parts = append(parts, fmt.Sprintf("第 %d 集", it.Episode))
+		if it.Source == hub.Fanqie {
+			parts = append(parts, fmt.Sprintf("第 %d 章", it.Episode))
+		} else {
+			parts = append(parts, fmt.Sprintf("第 %d 集", it.Episode))
+		}
 	}
 	return strings.Join(parts, " · ")
 }
 
 // hubProgressText says how far an entry was watched, as B站's history does.
 func hubProgressText(it hub.Item) string {
+	if it.Source == hub.Fanqie {
+		return ""
+	}
 	switch {
 	case it.Live:
 		return "直播"

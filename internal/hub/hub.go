@@ -18,9 +18,10 @@ const (
 	Hongguo Source = "hongguo"
 	Bili    Source = "bili"
 	Netease Source = "netease"
+	Fanqie  Source = "fanqie"
 )
 
-var allSources = []Source{Douyin, Hongguo, Bili, Netease}
+var allSources = []Source{Douyin, Hongguo, Bili, Netease, Fanqie}
 
 // Sources is every mode the hub can list, in the order the UI shows them.
 func Sources() []Source { return append([]Source(nil), allSources...) }
@@ -34,6 +35,8 @@ func (s Source) Label() string {
 		return "B站"
 	case Netease:
 		return "网易云"
+	case Fanqie:
+		return "番茄"
 	}
 	return "抖音"
 }
