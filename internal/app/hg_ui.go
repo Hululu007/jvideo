@@ -17,6 +17,7 @@ import (
 func (a *app) hgView(c *ui.Context) {
 	h := a.ensureHG()
 	a.hgEnsureActiveLoaded()
+	a.hgAutoSyncTick(c)
 
 	_, winH := a.roomSize(c)
 	ui.Box(c.Key("hg-root")).Fill().Children(func() {

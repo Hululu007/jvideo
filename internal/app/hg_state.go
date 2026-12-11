@@ -446,6 +446,7 @@ func (a *app) hgPop() {
 
 func (a *app) hgSelectRoot(r hgRootKind) {
 	h := a.ensureHG()
+	a.hgCheckAuth()
 	if h.player != nil {
 		a.hgStopPlayer()
 	}
@@ -1246,6 +1247,7 @@ func (a *app) hgOpenDetail(seed hg.Series) {
 		return
 	}
 	h := a.ensureHG()
+	a.hgCheckAuth()
 	a.hgSeenRelease(seed.ID)
 	title := seed.Title
 	if title == "" {

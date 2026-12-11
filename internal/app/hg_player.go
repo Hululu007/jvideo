@@ -622,6 +622,7 @@ func (a *app) hgApplySpeed(speed float64) {
 // (fetching episodes first when launched directly from a 追剧 card).
 func (a *app) hgOpenPlayer(series hg.Series, episodes []hg.Episode, epIndex int) {
 	h := a.ensureHG()
+	a.hgCheckAuth()
 	a.hgStopPlayer()
 
 	var seasons []hg.Season
@@ -1410,6 +1411,7 @@ func (a *app) hgStopPlayer() {
 	if had {
 		hp := a.hg.player
 		a.hgCheckpoint(true)
+		a.hgFlushDeferredUploads(a.hg, a.hg.auth.gen)
 		hp.releasePlayer()
 		hp.listGen++
 		hp.closePrefetch()
