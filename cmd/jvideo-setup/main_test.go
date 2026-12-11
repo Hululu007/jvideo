@@ -538,3 +538,46 @@ func TestRunSilentInstallFailureLogsNotifiesAndRelaunchesExistingExe(t *testing.
 		t.Fatalf("existing exe damaged: got=%q err=%v", gotExe, err)
 	}
 }
+
+type silentResourcePlatform struct {
+	stubPlatform
+	ensured []string
+}
+
+func (p *silentResourcePlatform) CheckResource(string) bool { return false }
+
+func (p *silentResourcePlatform) EnsureResource(_ context.Context, id string, _ func(string)) (bool, error) {
+	p.ensured = append(p.ensured, id)
+	return false, nil
+}
+
+func TestRunSilentUpgradeSkipsResourcesWhileFreshSilentInstallsThem(t *testing.T) {
+	bundle := makeTestBundle(t)
+
+	// 1. In-place silent upgrade with existing installation skips background resource downloads.
+	upgradeDir := filepath.Join(t.TempDir(), "Jvideo")
+	upgradePlat := &silentResourcePlatform{
+		stubPlatform: stubPlatform{
+			defaultDir: upgradeDir,
+			existing:   installer.ExistingInstall{Found: true, InstallDir: upgradeDir, Version: "0.1.0"},
+		},
+	}
+	if err := runSilent(cliArgs{silent: true, launch: true, dir: upgradeDir}, bundle, upgradePlat); err != nil {
+		t.Fatalf("silent upgrade failed: %v", err)
+	}
+	if len(upgradePlat.ensured) != 0 {
+		t.Fatalf("silent upgrade should skip EnsureResources, got %v", upgradePlat.ensured)
+	}
+
+	// 2. Fresh silent install (no existing installation and no Jvideo.exe on disk) still ensures resources.
+	freshDir := filepath.Join(t.TempDir(), "JvideoFresh")
+	freshPlat := &silentResourcePlatform{
+		stubPlatform: stubPlatform{defaultDir: freshDir},
+	}
+	if err := runSilent(cliArgs{silent: true, dir: freshDir}, bundle, freshPlat); err != nil {
+		t.Fatalf("fresh silent install failed: %v", err)
+	}
+	if len(freshPlat.ensured) == 0 {
+		t.Fatal("fresh silent install should ensure required system resources")
+	}
+}

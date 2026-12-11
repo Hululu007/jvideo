@@ -38,6 +38,10 @@ type InstallOptions struct {
 	// OnResourceResult receives the result of each required runtime/codec check
 	// and installation step (such as WebView2 Runtime and HEVC Video Extension).
 	OnResourceResult func(ResourceInstallOutcome)
+	// SkipResources skips probing and installing optional OS runtime/codec
+	// components (WebView2 / HEVC). Used by silent in-place upgrades so the
+	// updated app relaunches immediately without blocking on Microsoft downloads.
+	SkipResources bool
 }
 
 // UninstallOptions controls an uninstallation run.
@@ -377,20 +381,22 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 		}
 	}
 
-	effectiveModes := selectedModes
-	if len(effectiveModes) == 0 {
-		if saved, ok := ReadEnabledModes(settingsPath); ok {
-			effectiveModes = saved
-		} else {
-			effectiveModes = AllFeatureIDs()
+	if !opts.SkipResources {
+		effectiveModes := selectedModes
+		if len(effectiveModes) == 0 {
+			if saved, ok := ReadEnabledModes(settingsPath); ok {
+				effectiveModes = saved
+			} else {
+				effectiveModes = AllFeatureIDs()
+			}
 		}
-	}
-	outcomes := EnsureResources(ctx, plat, effectiveModes, func(p Progress) {
-		emit(0.84+p.Fraction*0.14, p.Stage, p.Detail)
-	})
-	if opts.OnResourceResult != nil {
-		for _, out := range outcomes {
-			opts.OnResourceResult(out)
+		outcomes := EnsureResources(ctx, plat, effectiveModes, func(p Progress) {
+			emit(0.84+p.Fraction*0.14, p.Stage, p.Detail)
+		})
+		if opts.OnResourceResult != nil {
+			for _, out := range outcomes {
+				opts.OnResourceResult(out)
+			}
 		}
 	}
 

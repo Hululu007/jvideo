@@ -178,10 +178,11 @@ func runSilent(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) e
 		}
 		return err
 	}
+	existing := plat.ExistingInstall()
 	dir := cli.dir
 	if dir == "" {
-		if ex := plat.ExistingInstall(); ex.Found && ex.InstallDir != "" {
-			dir = ex.InstallDir
+		if existing.Found && existing.InstallDir != "" {
+			dir = existing.InstallDir
 		} else {
 			dir = plat.DefaultInstallDir()
 		}
@@ -190,6 +191,14 @@ func runSilent(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) e
 	if bundle != nil && bundle.Meta.ExeName != "" {
 		exeName = bundle.Meta.ExeName
 	}
+	// Silent in-place upgrades already have Jvideo installed; skip blocking
+	// background downloads of WebView2/HEVC so the new version relaunches fast.
+	skipResources := existing.Found
+	if !skipResources && dir != "" {
+		if info, statErr := os.Stat(filepath.Join(dir, exeName)); statErr == nil && !info.IsDir() {
+			skipResources = true
+		}
+	}
 	installedDir, err := installer.Install(ctx, bundle, plat, installer.InstallOptions{
 		InstallDir:        dir,
 		DesktopShortcut:   false,
@@ -197,6 +206,7 @@ func runSilent(cli cliArgs, bundle *installer.Bundle, plat installer.Platform) e
 		LaunchAfter:       cli.launch,
 		ForceCloseRunning: true,
 		EnabledModes:      cli.modes,
+		SkipResources:     skipResources,
 	}, nil)
 	if err != nil {
 		logPath := writeSilentErrorLog("silent-install", err)
