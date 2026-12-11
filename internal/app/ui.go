@@ -1330,6 +1330,7 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 		return false
 	}
 	if ev.Kind == ui.InputPointerDown {
+		a.blurClick.onPointerDown(a.clockNow(), ev.Clicks, a.blurResume != nil)
 		a.picturePress = picturePress{
 			page:   p,
 			slot:   a.shownVideo(),
@@ -1352,6 +1353,7 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 		press.moved = press.moved || max(dx, dy) >= clickSlop
 		return true
 	case ui.InputPointerUp:
+		suppressed := a.blurClick.onPointerUp(a.clockNow(), ev.Clicks, ev.Canceled, false)
 		started := *press
 		*press = picturePress{}
 		if !ev.Canceled && started.page == p && a.cur() == p && started.slot == a.shownVideo() && started.nav == a.lastNav {
@@ -1359,7 +1361,11 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 				a.clearPendingPictureClick()
 				a.stepVideo(p, onOff(ev.Y < started.y, 1, -1), time.Now())
 			} else if !started.mouse || !started.moved && max(dx, dy) < clickSlop {
-				a.handlePictureClick(p, started.slot, started.downAt, ev)
+				if suppressed {
+					a.absorbPictureClick(p, started.slot, ev)
+				} else {
+					a.handlePictureClick(p, started.slot, started.downAt, ev)
+				}
 			} else {
 				a.clearPendingPictureClick()
 			}
@@ -1970,7 +1976,9 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 				icon, label = iconPlay, "播放"
 			}
 			if iconButton(c.Key("toggle"), icon, 16, white, label).Clicked() {
-				a.toggle()
+				if !a.blurClick.consumeClick(a.clockNow()) {
+					a.toggle()
+				}
 			}
 			if live {
 				ui.Box(c).Size(7, 7).Radius(4).Background(vid.accent)
@@ -2623,11 +2631,17 @@ func (a *app) videoInput(toggle func()) func(ui.InputEvent) bool {
 	return func(ev ui.InputEvent) bool {
 		switch {
 		case ev.Kind == ui.InputPointerDown && ev.Button == 0:
+			a.blurClick.onPointerDown(a.clockNow(), ev.Clicks, a.blurResume != nil)
 			return true
-		case ev.Kind == ui.InputPointerUp && !ev.Canceled && ev.Button == 0:
-			toggle()
-			if ev.Clicks == 2 {
-				a.toggleFullScreen()
+		case ev.Kind == ui.InputPointerUp && ev.Button == 0:
+			suppressed := a.blurClick.onPointerUp(a.clockNow(), ev.Clicks, ev.Canceled, true)
+			if !ev.Canceled {
+				if !suppressed {
+					toggle()
+				}
+				if ev.Clicks == 2 {
+					a.toggleFullScreen()
+				}
 			}
 			return true
 		}
@@ -4564,7 +4578,7 @@ func (a *app) jumpWorks(sh *sheet, f *sheetFeed) {
 			}
 			// A page playing the old list keeps it and its own pager.
 			f.page, f.items, f.next, f.done, f.msg = nil, vs, next, false, ""
-			f.startCursor, f.recenter = start, 0
+			f.startCursor, f.recenter, f.located = start, 0, true
 			f.list.ScrollTo(0, ui.Start)
 		})
 	}()
@@ -4580,7 +4594,7 @@ func (a *app) worksNewerBar(c *ui.Context, sh *sheet, f *sheetFeed) {
 			ui.Text(c, tl("↑ 回到最新作品")).FontSize(12.5).FontWeight(600).TextColor(pal.faint).SingleLine()
 		})
 		if b.Clicked() && !f.busy {
-			f.page, f.items, f.next, f.done, f.msg, f.startCursor = nil, nil, nil, false, "", 0
+			f.page, f.items, f.next, f.done, f.msg, f.startCursor, f.located = nil, nil, nil, false, "", 0, false
 			f.list.ScrollTo(0, ui.Start)
 			a.moreFeed(sh, sheetTabAuthor)
 		}
@@ -4623,7 +4637,7 @@ func (a *app) locatePlaying(sh *sheet, f *sheetFeed, vs []dy.Video, busy, done b
 			f.recenter = row
 			a.moreFeed(sh, sheetTabAuthor)
 		}
-		f.seeking, f.seekPages = false, 0
+		f.seeking, f.seekPages, f.located = false, 0, true
 		return
 	}
 	if busy || f.busy { // f.busy: a jump on its way, while a page plays the grid

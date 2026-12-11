@@ -239,3 +239,86 @@ func TestAISubPlayerMenuRedirectAndBilingualOverlay(t *testing.T) {
 		t.Fatal("AI subtitle cue should disappear after turning off")
 	}
 }
+
+func TestAISubWarningVisibleWithActiveCueAndVerticalOffset(t *testing.T) {
+	t.Parallel()
+	file := filepath.Join(t.TempDir(), "settings.json")
+	p := stub("推荐", 1)
+	s := p.list[0]
+	s.v = dy.Video{ID: "vid-hardsub-1", PlayURL: "https://example.com/hardsub.mp4", Duration: 3 * time.Minute}
+	ready(t, s)
+
+	const warnText = "字幕翻译暂不可用，请检查翻译服务设置"
+	eng := &fakeAISubEngine{
+		status: aisub.Status{
+			Kind:     aisub.StatusRunning,
+			Detail:   warnText,
+			CueCount: 1,
+		},
+		cue: aisub.Cue{
+			Start: 0,
+			End:   10 * time.Second,
+			Text:  "Original foreign subtitle",
+		},
+		hasCue: true,
+	}
+
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 16)})
+	a.aiSub.engine = eng
+	a.loadSettings(file)
+	a.aiSub.cfg = aisub.Config{
+		BaseURL: "http://127.0.0.1:8080/v1",
+		Model:   "whisper-1",
+	}
+	a.aiSub.on = true
+
+	tt := newTester(a)
+	tt.Frame()
+
+	if !tt.HasText("Original foreign subtitle") || !tt.HasText(warnText) {
+		t.Fatalf("expected active cue and translation warning both visible, texts=%q", tt.Texts())
+	}
+	baseRect, ok := tt.Find("Original foreign subtitle")
+	if !ok {
+		t.Fatal("failed to locate subtitle cue bounds")
+	}
+
+	// Open AI subtitle settings and switch subtitle position to avoid burnt-in hard subtitles.
+	a.openAISubSettings()
+	tt.Frame()
+	tvClickScrolled(t, a, tt, "AI 字幕位置")
+	tt.Frame()
+	if err := tt.Click("上移避让硬字幕"); err != nil {
+		t.Fatal(err)
+	}
+	a.settingsOpen = false
+	tt.Frame()
+
+	if a.aiSub.cfg.VerticalOffset != 64 {
+		t.Fatalf("expected VerticalOffset=64, got %d", a.aiSub.cfg.VerticalOffset)
+	}
+	shiftedRect, ok := tt.Find("Original foreign subtitle")
+	if !ok {
+		t.Fatal("failed to locate shifted subtitle cue bounds")
+	}
+	if baseRect.Y-shiftedRect.Y < 50 {
+		t.Fatalf("expected subtitle to shift upward by ~64px, baseY=%.1f shiftedY=%.1f", baseRect.Y, shiftedRect.Y)
+	}
+
+	// Changing vertical position must not tear down or restart the active ASR session.
+	eng.mu.Lock()
+	starts := len(eng.starts)
+	eng.mu.Unlock()
+	if starts != 1 {
+		t.Fatalf("changing display offset restarted session %d times, want 1", starts)
+	}
+
+	if err := a.flushSettings(); err != nil {
+		t.Fatal(err)
+	}
+	reloaded := &app{}
+	reloaded.loadSettings(file)
+	if reloaded.aiSub.cfg.VerticalOffset != 64 {
+		t.Fatalf("VerticalOffset did not persist: %+v", reloaded.aiSub.cfg)
+	}
+}

@@ -43,6 +43,15 @@ var aiSubTargetChoices = []aiSubOption{
 	{label: "English", value: "en"},
 }
 
+var aiSubOffsetChoices = []struct {
+	label  string
+	offset int
+}{
+	{label: "标准底部", offset: 0},
+	{label: "上移避让硬字幕", offset: 64},
+	{label: "大幅上移", offset: 120},
+}
+
 // aiSubState owns the single active AI subtitle session and its Settings UI
 // controls across all playback modes.
 type aiSubState struct {
@@ -279,6 +288,24 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 			ui.Switch(c.Key("aisub-bilingual"), &a.aiSub.cfg.Bilingual).Label(tl("AI 字幕双语显示开关"))
 		})
 	}
+	row("字幕位置", "画面底部有内嵌硬字幕时可上移避让，减少遮挡", func() {
+		labels := make([]string, len(aiSubOffsetChoices))
+		cur := aiSubOffsetChoices[0].label
+		for i, ch := range aiSubOffsetChoices {
+			labels[i] = ch.label
+			if a.aiSub.cfg.VerticalOffset >= ch.offset {
+				cur = ch.label
+			}
+		}
+		if trSelect(c.Key("aisub-pos"), &cur, labels).Width(150).Label(tl("AI 字幕位置")).Changed() {
+			for _, ch := range aiSubOffsetChoices {
+				if ch.label == cur {
+					a.aiSub.cfg.VerticalOffset = ch.offset
+					break
+				}
+			}
+		}
+	})
 	row("无字幕时自动开启", "视频没有自带字幕且上方接口已填好时自动启动（默认关闭，避免误消耗额度）", func() {
 		ui.Switch(c.Key("aisub-auto"), &a.aiSub.autoEnable).Label(tl("无字幕时自动开启 AI 字幕"))
 	})
@@ -367,7 +394,7 @@ func (a *app) syncAndDrawAISubtitle(c *ui.Context, keyPrefix string, src aisub.S
 	}
 
 	playback, _ := src.Media.(*media.Live)
-	needStart := a.aiSub.activeKey != src.Key || a.aiSub.activeMedia != playback || a.aiSub.activeCfg != cfg || (a.aiSub.session == nil && a.aiSub.startErr == "")
+	needStart := a.aiSub.activeKey != src.Key || a.aiSub.activeMedia != playback || !sameAISubSessionConfig(a.aiSub.activeCfg, cfg) || (a.aiSub.session == nil && a.aiSub.startErr == "")
 	if needStart {
 		a.closeAISubSession()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -384,28 +411,52 @@ func (a *app) syncAndDrawAISubtitle(c *ui.Context, keyPrefix string, src aisub.S
 			a.aiSub.cancel = cancel
 			a.aiSub.session = sess
 		}
+	} else {
+		a.aiSub.activeCfg = cfg
 	}
 
+	inset := aiSubBottomInset(bottomInset, stageH, cfg.VerticalOffset)
 	if a.aiSub.session != nil {
 		a.aiSub.session.UpdatePlayhead(at, paused)
 		st, cue, ok := a.aiSub.session.Snapshot(at)
 		if !a.clear {
 			if ok {
-				a.drawAISubCue(c, keyPrefix, cue, cfg.Bilingual, bottomInset, stageH)
-			} else if st.Kind == aisub.StatusPreparing || st.Kind == aisub.StatusError {
-				a.drawAISubStatus(c, keyPrefix, st, bottomInset)
+				a.drawAISubCue(c, keyPrefix, cue, st.Detail, cfg.Bilingual, inset, stageH)
+			} else if st.Kind == aisub.StatusPreparing || st.Kind == aisub.StatusError || strings.TrimSpace(st.Detail) != "" {
+				a.drawAISubStatus(c, keyPrefix, st, inset)
 			}
 		}
 		return true
 	}
 
 	if a.aiSub.startErr != "" && !a.clear {
-		a.drawAISubStatus(c, keyPrefix, aisub.Status{Kind: aisub.StatusError, Detail: a.aiSub.startErr}, bottomInset)
+		a.drawAISubStatus(c, keyPrefix, aisub.Status{Kind: aisub.StatusError, Detail: a.aiSub.startErr}, inset)
 	}
 	return true
 }
 
-func (a *app) drawAISubCue(c *ui.Context, keyPrefix string, cue aisub.Cue, bilingual bool, bottomInset, stageH float32) {
+func sameAISubSessionConfig(a, b aisub.Config) bool {
+	a.Bilingual, b.Bilingual = false, false
+	a.VerticalOffset, b.VerticalOffset = 0, 0
+	return a == b
+}
+
+func aiSubBottomInset(bottomInset, stageH float32, verticalOffset int) float32 {
+	if verticalOffset <= 0 {
+		return bottomInset
+	}
+	scale := float32(1)
+	if stageH > 720 {
+		scale = stageH / 720
+	}
+	inset := bottomInset + float32(verticalOffset)*scale
+	if stageH > 160 {
+		inset = min(inset, max(bottomInset, stageH-96))
+	}
+	return inset
+}
+
+func (a *app) drawAISubCue(c *ui.Context, keyPrefix string, cue aisub.Cue, detail string, bilingual bool, bottomInset, stageH float32) {
 	primary := strings.TrimSpace(cue.Translated)
 	secondary := ""
 	if primary == "" {
@@ -413,11 +464,21 @@ func (a *app) drawAISubCue(c *ui.Context, keyPrefix string, cue aisub.Cue, bilin
 	} else if bilingual && strings.TrimSpace(cue.Text) != "" && strings.TrimSpace(cue.Text) != primary {
 		secondary = strings.TrimSpace(cue.Text)
 	}
+	warn := strings.TrimSpace(detail)
 	if primary == "" {
+		if warn != "" {
+			a.drawAISubStatus(c, keyPrefix, aisub.Status{Kind: aisub.StatusRunning, Detail: warn}, bottomInset)
+		}
 		return
 	}
-	ui.Column(c.Key(keyPrefix + "-ai-sub-layer")).Absolute().Left(48).Right(48).Bottom(bottomInset).
+	ui.Column(c.Key(keyPrefix + "-ai-sub-layer")).Absolute().Left(48).Right(48).Bottom(bottomInset).Gap(6).
 		AlignItems(ui.Center).PassThrough().ZIndex(18).Children(func() {
+		if warn != "" {
+			ui.Box(c.Key(keyPrefix+"-ai-sub-warn")).Padding(3, 10).Radius(6).
+				Background(ui.RGBA(120, 53, 15, 0.82)).PassThrough().Children(func() {
+				ui.Text(c, tl(warn)).FontSize(11.5).FontWeight(500).TextColor(ui.RGB(254, 243, 199)).MaxLines(2).TextAlign(ui.Center).PassThrough()
+			})
+		}
 		size := a.subtitleFont(stageH)
 		ui.Column(c.Key(keyPrefix+"-ai-sub-pill")).MaxWidth(size*44).Padding(size*0.38, size*0.85).Gap(3).Radius(10).
 			AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
@@ -446,6 +507,9 @@ func (a *app) drawAISubStatus(c *ui.Context, keyPrefix string, st aisub.Status, 
 		if !strings.HasPrefix(msg, "AI 字幕") {
 			msg = "AI 字幕：" + msg
 		}
+	} else if st.Kind == aisub.StatusRunning {
+		bg = ui.RGBA(120, 53, 15, 0.82)
+		fg = ui.RGB(254, 243, 199)
 	}
 	ui.Row(c.Key(keyPrefix + "-ai-sub-status")).Absolute().Left(48).Right(48).Bottom(bottomInset).
 		Justify(ui.Center).AlignItems(ui.End).PassThrough().ZIndex(18).Children(func() {

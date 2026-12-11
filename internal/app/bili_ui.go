@@ -154,9 +154,6 @@ func (a *app) biliView(c *ui.Context) {
 			return
 		}
 		hideDock := !a.theater && a.biliPlaying() && a.biliImmersiveWatch()
-		if !hideDock {
-			a.biliDock(c, b, winH)
-		}
 		a.topRight(c)
 		ui.Column(c.Key("bili-shell")).Fill().Children(func() {
 			a.biliTopBar(c, b)
@@ -196,6 +193,9 @@ func (a *app) biliView(c *ui.Context) {
 				}
 			})
 		})
+		if !hideDock {
+			a.biliDock(c, b, winH)
+		}
 		a.biliFilterDialog(c)
 		a.biliDownloadPickerDialog(c)
 	})
@@ -220,15 +220,27 @@ func (a *app) biliDock(c *ui.Context, b *biliApp, winH float32) {
 		{key: "mine", icon: iconUser, label: "我的", root: biliRootMine},
 	}
 
-	dock, look := a.dockFrame(c, "bili-dock", winH, len(items)+1, 1) // 历史 and its divider
+	watchLaterActive := len(b.stack) == 0 && b.root == biliRootMine && b.mine != nil && b.mine.tab == biliMineTabWatchLater
+	dock, look := a.dockFrame(c, "bili-dock", winH, len(items)+2, 1) // 历史, 稍后再看 and their divider (#515)
 	dock.Children(func() {
 		if dockRow(c, "bili-dock:hist", iconHistory, "历史", a.hubUI.open, pal.accent, look, "") {
 			a.openHubHistory()
 		}
+		if dockRow(c, "bili-dock:watchlater", iconLater, "稍后再看", watchLaterActive, pal.accent, look, "") {
+			a.biliOpenMineTab(biliMineTabWatchLater)
+		}
 		ui.Box(c.Key("bili-div-hist")).Height(1).Margin(2, 10).Background(pal.hairline)
 		for _, it := range items {
-			if dockRow(c, "bili-dock:"+it.key, it.icon, it.label, len(b.stack) == 0 && b.root == it.root, pal.accent, look, "") {
-				a.biliSelectRoot(it.root)
+			on := len(b.stack) == 0 && b.root == it.root
+			if it.root == biliRootMine {
+				on = on && !watchLaterActive
+			}
+			if dockRow(c, "bili-dock:"+it.key, it.icon, it.label, on, pal.accent, look, "") {
+				if it.root == biliRootMine && b.mine != nil && b.mine.tab == biliMineTabWatchLater {
+					a.biliOpenMineTab(biliMineTabHistory)
+				} else {
+					a.biliSelectRoot(it.root)
+				}
 			}
 		}
 	})

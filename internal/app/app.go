@@ -408,6 +408,7 @@ type app struct {
 
 	speeds              [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
 	speedStep           float64            // 调速步进, one of speedSteps; 0 for the default
+	boostRate           float64            // 长按前进倍速, one of boostRates; 0 for the default (#518)
 	keys                keyBindings        // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides        map[string]string
 	keyRec              *keyRecording     // 快捷键 waiting for a key, nil otherwise
@@ -428,6 +429,7 @@ type app struct {
 	biliRight           [2]biliRightAction // a right click and a right double click on Bilibili's picture (#361)
 	biliRightGen        int                // a right click waiting to see whether a second follows
 	blurResume          func()             // plays on what leaving the app paused, as it comes back
+	blurClick           blurResumeClick    // absorbs the window-activating click after cameBack auto-resumes (#510)
 	blurPip             bool               // 小窗 opened as the app was left, closed as it comes back
 	skipLive            bool               // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
 	skipAds             bool               // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
@@ -2096,7 +2098,8 @@ type sheetFeed struct {
 	// shows (locatePlaying), and how many pages that has fetched.
 	seeking   bool
 	seekPages int
-	recenter  int // the row to centre again once the page after it loads, or 0
+	recenter  int  // the row to centre again once the page after it loads, or 0
+	located   bool // 正在播放 located the video in TA的作品: player up/down steps this feed (#499)
 }
 
 // feed is the videos of tab t, made empty the first time.
@@ -4034,9 +4037,92 @@ func (a *app) step(d int) {
 }
 
 func (a *app) stepVideo(p *page, d int, now time.Time) {
+	if a.stepLocatedWorks(p, d, now) {
+		return
+	}
 	i := p.idx + d
 	if p.plays() && i >= 0 && i < len(p.list) {
 		a.moveVideo(p, i, d, now)
+	} else if p.plays() && i >= len(p.list) && !p.done && !p.fetching && p.next != nil {
+		a.more(p)
+	}
+}
+
+// stepLocatedWorks continues up/down player navigation along TA的作品 after
+// 正在播放 locates the current video there (#499). Returns true when TA的作品
+// handled (or bounded) the step so the underlying feed does not advance.
+func (a *app) stepLocatedWorks(p *page, d int, now time.Time) bool {
+	sh := a.sheet
+	if d == 0 || sh == nil || sh.tab != sheetTabAuthor || sh.author == nil || !sh.author.located || !p.plays() {
+		return false
+	}
+	f := sh.author
+	if p == f.page {
+		return false
+	}
+	vs, busy, done, _ := f.videos()
+	curIdx := workIndex(vs, sh.v.ID)
+	if curIdx < 0 {
+		f.located = false
+		return false
+	}
+	target := curIdx + d
+	if target < 0 {
+		return true
+	}
+	if target >= len(vs) {
+		if !done && !busy {
+			a.moreFeed(sh, sheetTabAuthor)
+		}
+		return true
+	}
+	var fromPoster string
+	if p.idx >= 0 && p.idx < len(p.list) {
+		fromPoster = p.list[p.idx].v.Poster
+	}
+	next := f.next
+	if next == nil && !f.done && f.page == nil {
+		next = a.feedPager(sh, sheetTabAuthor, f.startCursor)
+		f.next = next
+	}
+	wp := &page{
+		title:    "@" + sh.v.Author,
+		authorID: sh.v.AuthorID,
+		idx:      target,
+		next:     next,
+		done:     f.done || next == nil,
+		fetching: f.busy,
+	}
+	if q := f.page; q != nil {
+		wp.next, wp.done, wp.fetching = q.next, q.done || q.next == nil, q.fetching
+	}
+	for _, v := range vs {
+		if v.AuthorID == "" {
+			v.AuthorID = sh.v.AuthorID
+		}
+		if v.Author == "" {
+			v.Author = sh.v.Author
+		}
+		wp.list = append(wp.list, &slot{v: v})
+	}
+	a.lastNav = now
+	a.open(wp)
+	f.page = wp
+	a.slides++
+	a.slide = &slide{n: a.slides, from: fromPoster, to: wp.list[target], dir: d}
+	a.followSheet(wp.list[target], sh)
+	syncWorksScroll(f, target)
+	return true
+}
+
+func syncWorksScroll(f *sheetFeed, idx int) {
+	if f == nil || idx < 0 {
+		return
+	}
+	row := 1 + idx/3 // row 0 is worksHead
+	first, last := f.list.Visible()
+	if last < first || row < first || row > last {
+		f.list.ScrollTo(row, ui.Center)
 	}
 }
 
@@ -4064,6 +4150,8 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 		a.followSheet(p.list[i], prev)
 		if a.sheet == nil { // a live room, which has no panel
 			p.sheetAway = prev
+		} else if a.sheet.tab == sheetTabAuthor && a.sheet.author != nil && a.sheet.author.page == p {
+			syncWorksScroll(a.sheet.author, i)
 		}
 	}
 	a.fill()
@@ -4306,6 +4394,7 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 }
 
 func (a *app) toggle() {
+	a.blurClick.cancelArmed()
 	a.clearPendingPictureClick()
 	a.spaceTap.slot = nil
 	a.paused = !a.paused

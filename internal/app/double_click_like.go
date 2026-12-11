@@ -39,6 +39,9 @@ type pendingPictureClick struct {
 	nav  time.Time
 	x, y float32
 	due  time.Time
+	// absorbed is the window-activating click cameBack's auto-resume took
+	// (#510): a second click still likes, but settling it does not pause.
+	absorbed bool
 }
 
 type likeHeartBurst struct {
@@ -164,6 +167,26 @@ func (a *app) handlePictureClick(p *page, s *slot, downAt time.Time, ev ui.Input
 	}
 }
 
+// absorbPictureClick takes the click that activated the window right after
+// cameBack resumed playback (#510): it does not pause, but on a video a
+// double click can like it still waits for a second click, as Douyin's does.
+func (a *app) absorbPictureClick(p *page, s *slot, ev ui.InputEvent) {
+	a.likeBurst = likeHeartBurst{}
+	if !a.canDoubleClickLike(s) {
+		a.clearPendingPictureClick()
+		return
+	}
+	a.pendingPictureClick = pendingPictureClick{
+		page:     p,
+		slot:     s,
+		nav:      a.lastNav,
+		x:        ev.X,
+		y:        ev.Y,
+		due:      a.pictureEventNow(ev).Add(pictureDoubleClickDelay),
+		absorbed: true,
+	}
+}
+
 // triggerDoubleClickLike arms the follow-up mouse-click burst window and
 // spawns a floating heart at (x, y).
 func (a *app) triggerDoubleClickLike(p *page, s *slot, x, y float32, now time.Time) {
@@ -224,7 +247,9 @@ func (a *app) settlePictureClick(c *ui.Context, p *page) {
 		return
 	}
 	a.clearPendingPictureClick()
-	a.toggle()
+	if !pc.absorbed {
+		a.toggle()
+	}
 }
 
 // likeHeartPose maps animation progress t in [0, 1] to scale, opacity, and

@@ -875,16 +875,39 @@ func onArrow(c *ui.Context, arrow ui.Key, letters bool, f func()) {
 	}
 }
 
-// boostRate is what a held → plays at.
-const boostRate = 2
+// defaultBoostRate is what a held → plays at when unconfigured, and boostRates
+// are the selectable choices in 设置 → 播放 (#518).
+const defaultBoostRate = 2
 
-// boostHoldDelay is how long → must be held before entering boostRate,
+var boostRates = []float64{1.5, 2, 2.5, 3, 4}
+
+func normalizeBoostRate(r float64) float64 {
+	if slices.Contains(boostRates, r) {
+		return r
+	}
+	return defaultBoostRate
+}
+
+// boostRateValue returns the configured hold-forward playback speed, falling
+// back to defaultBoostRate when unset or outside boostRates.
+func (a *app) boostRateValue() float64 {
+	return normalizeBoostRate(a.boostRate)
+}
+
+func (a *app) setBoostRate(r float64) {
+	a.boostRate = normalizeBoostRate(r)
+	if a.fwd.boosted {
+		a.applyRate()
+	}
+}
+
+// boostHoldDelay is how long → must be held before entering boost playback,
 // independent of the OS keyboard repeat delay (#475).
 const boostHoldDelay = 300 * time.Millisecond
 
 // forward is a key of 前进 (→ or D by default) held: let go of before
-// boostHoldDelay, the video goes on 5 s; held past it, it plays at boostRate
-// until let go of, as Douyin's.
+// boostHoldDelay, the video goes on 5 s; held past it, it plays at the
+// configured boost rate until let go of, as Douyin's.
 type forward struct {
 	held, boosted bool
 	downAt        time.Time
@@ -898,11 +921,11 @@ func (a *app) rate() float64 {
 	return a.rateOf(a.mode)
 }
 
-// rateOf is what m's videos play at: its speed, or boostRate while → is held
-// over the mode showing, which the keys go to.
+// rateOf is what m's videos play at: its speed, or the configured boost rate
+// while → is held over the mode showing, which the keys go to.
 func (a *app) rateOf(m appMode) float64 {
 	if a.fwd.boosted && m == a.mode {
-		return boostRate
+		return a.boostRateValue()
 	}
 	return a.speedOf(m)
 }
@@ -1083,14 +1106,14 @@ func (a *app) playPause(blocked, shortVideoBlocked bool) func() {
 	return nil
 }
 
-// boostBadge shows over the video while a held → plays it at boostRate.
+// boostBadge shows over the video while a held → plays it at the configured boost rate.
 func (a *app) boostBadge(c *ui.Context) {
 	if !a.fwd.boosted {
 		return
 	}
 	ui.Row(c.Key("boost")).Absolute().Top(18).Left(0).Right(0).Justify(ui.Center).PassThrough().ZIndex(20).Children(func() {
 		ui.Row(c).Height(30).PaddingX(14).Radius(15).AlignItems(ui.Center).Background(ui.RGBA(0, 0, 0, 0.55)).Children(func() {
-			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", float64(boostRate)))).FontSize(13).FontWeight(600).TextColor(white)
+			ui.Text(c, tl(fmt.Sprintf("%g 倍速播放中 ▸▸", a.boostRateValue()))).FontSize(13).FontWeight(600).TextColor(white)
 		})
 	})
 }

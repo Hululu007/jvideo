@@ -52,6 +52,7 @@ type settings struct {
 	Volume         float64  `json:"volume"`
 	PlaybackSpeed  float64  `json:"playbackSpeed"`
 	SpeedStep      float64  `json:"speedStep,omitempty"` // 调速步进 of the speed keys
+	BoostRate      float64  `json:"boostRate,omitempty"` // 长按前进倍速 while → is held (#518)
 	Muted           bool     `json:"muted"`
 	StartMute       *bool    `json:"startMute,omitempty"` // 启动时静音: nil or true starts Douyin silent
 	AutoCheckUpdate *bool    `json:"autoCheckUpdate,omitempty"` // nil or true enables automatic update checks
@@ -184,6 +185,7 @@ func (s settings) equal(other settings) bool {
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		maps.Equal(s.ModeSpeeds, other.ModeSpeeds) &&
 		s.SpeedStep == other.SpeedStep &&
+		normalizeBoostRate(s.BoostRate) == normalizeBoostRate(other.BoostRate) &&
 		s.Muted == other.Muted &&
 		eqBoolPtr(s.StartMute, other.StartMute, true) &&
 		eqBoolPtr(s.AutoCheckUpdate, other.AutoCheckUpdate, true) &&
@@ -356,6 +358,7 @@ func (a *app) loadSettings(file string) {
 		}
 		a.speeds[m] = clampSpeed(sp)
 	}
+	a.boostRate = normalizeBoostRate(s.BoostRate)
 	a.applyRate()
 	a.speedStep = s.SpeedStep
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
@@ -449,6 +452,7 @@ func (a *app) current() settings {
 		PlaybackSpeed:    a.playSpeed(),
 		ModeSpeeds:       a.modeSpeeds(),
 		SpeedStep:        a.playSpeedStep(),
+		BoostRate:        onOff(a.boostRateValue() == defaultBoostRate, 0, a.boostRateValue()),
 		Muted:            a.muted && !a.startMuted,
 		StartMute:        boolFalse(a.startMuteOff),
 		AutoCheckUpdate:  autoCheckUpdate,
@@ -1416,6 +1420,18 @@ func (a *app) settingsBody(c *ui.Context) {
 				cur := fmt.Sprintf("%gx", a.playSpeedStep())
 				seg("speedStep", "调速步进选择", cur, labels, func(v string) {
 					a.speedStep = speedSteps[slices.Index(labels, v)]
+				})
+			})
+			row("长按前进倍速", "按住 → 时的临时倍速", func() {
+				labels := make([]string, len(boostRates))
+				for i, r := range boostRates {
+					labels[i] = fmt.Sprintf("%gx", r)
+				}
+				cur := fmt.Sprintf("%gx", a.boostRateValue())
+				seg("boostRate", "长按前进倍速选择", cur, labels, func(v string) {
+					if idx := slices.Index(labels, v); idx >= 0 {
+						a.setBoostRate(boostRates[idx])
+					}
 				})
 			})
 		})
