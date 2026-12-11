@@ -23,11 +23,12 @@ const updateEvery = 6 * time.Hour
 
 // release is a newer version, its notes, and how to install (or open) it.
 type release struct {
-	Version  string
-	Notes    string
-	openOnly bool
-	pageURL  string
-	install  func(ctx context.Context, progress func(done, total int64)) error
+	Version   string
+	Notes     string
+	openOnly  bool
+	pageURL   string
+	install   func(ctx context.Context, progress func(done, total int64)) error
+	installEx func(ctx context.Context, progress func(done, total int64), onSource func(source string)) error
 }
 
 // updates is where updating is at, on the main thread like the rest of app.
@@ -43,14 +44,19 @@ type updates struct {
 	found           *release
 	dialogOpen      bool // the release notes & install dialog is open
 	dismissed       bool // user clicked 稍后再说 for the current found version
+	opening         bool // resolving/opening external download URL off the UI thread
 	busy            bool // downloading and installing found
 	progress        float64
+	source          string             // active download source label ("国内镜像" / "GitHub")
+	doneBytes       int64              // downloaded bytes for the active attempt
+	totalBytes      int64              // total installer bytes for the active attempt
+	speedBPS        int64              // smoothed download speed in bytes/sec
 	err             string             // why installing failed
 	installCancel   context.CancelFunc // cancels an in-flight download
 	installGen      uint64             // distinguishes active download from canceled/older ones
 	lastSeenVersion string             // persisted in settings.json to detect upgrades once
-	whatsNewOpen    bool              // post-upgrade release notes dialog is open
-	whatsNewRelease *changelogRelease // version notes shown in whatsNewDialog
+	whatsNewOpen    bool               // post-upgrade release notes dialog is open
+	whatsNewRelease *changelogRelease  // version notes shown in whatsNewDialog
 }
 
 func (u *updates) modalOpen() bool {
@@ -181,24 +187,66 @@ func (a *app) checkUpdate(manual bool) {
 // percent is a share from 0 to 1 as people read it.
 func percent(f float64) string { return fmt.Sprintf("%d%%", int(f*100)) }
 
+func formatUpdateSpeed(bps int64) string {
+	const (
+		kb = 1 << 10
+		mb = 1 << 20
+	)
+	switch {
+	case bps >= mb:
+		return fmt.Sprintf("%.1f MB/s", float64(bps)/mb)
+	case bps >= kb:
+		return fmt.Sprintf("%.0f KB/s", float64(bps)/kb)
+	case bps > 0:
+		return fmt.Sprintf("%d B/s", bps)
+	default:
+		return ""
+	}
+}
+
+func formatUpdateTransfer(done, total int64) string {
+	const (
+		kb = 1 << 10
+		mb = 1 << 20
+	)
+	if total < kb {
+		return ""
+	}
+	if done > total {
+		done = total
+	}
+	if total >= mb {
+		return fmt.Sprintf("%.1f / %.1f MB", float64(done)/mb, float64(total)/mb)
+	}
+	return fmt.Sprintf("%.0f / %.0f KB", float64(done)/kb, float64(total)/kb)
+}
+
 // installUpdate downloads and verifies the release installer and starts a
 // silent upgrade (or opens the release page on non-Windows/dev builds).
 func (a *app) installUpdate() {
 	u := &a.upd
 	r := u.found
-	if r == nil || u.busy {
+	if r == nil || u.busy || u.opening {
 		return
 	}
 	if r.openOnly {
 		u.err = ""
-		if err := r.install(context.Background(), nil); err != nil {
-			u.err = "打开发布页失败：" + err.Error()
-			return
-		}
-		u.dialogOpen = false
+		u.opening = true
+		go func() {
+			err := r.install(context.Background(), nil)
+			a.post(func() {
+				u.opening = false
+				if err != nil {
+					u.err = "打开发布页失败：" + err.Error()
+					return
+				}
+				u.dialogOpen = false
+			})
+		}()
 		return
 	}
 	u.busy, u.progress, u.err, u.dismissed = true, 0, "", false
+	u.source, u.doneBytes, u.totalBytes, u.speedBPS = "", 0, 0, 0
 	u.installGen++
 	gen := u.installGen
 	ctx, cancel := context.WithCancel(context.Background())
@@ -210,20 +258,67 @@ func (a *app) installUpdate() {
 		// releaseUpdater gives up on headers that do not come and on a body
 		// that stops arriving.
 		shown := -1
-		err := r.install(ctx, func(done, total int64) {
+		lastSample := time.Now()
+		var lastBytes int64
+		var emaSpeed float64
+		onProgress := func(done, total int64) {
 			if total <= 0 {
 				return
 			}
-			if pct := int(done * 100 / total); pct != shown { // a frame a percent, not a chunk
+			now := time.Now()
+			speedUpdated := false
+			if done < lastBytes {
+				lastBytes = done
+				lastSample = now
+				emaSpeed = 0
+			} else if dt := now.Sub(lastSample); dt >= 350*time.Millisecond || (emaSpeed == 0 && done > 0 && dt >= 100*time.Millisecond) {
+				inst := float64(done-lastBytes) / dt.Seconds()
+				if emaSpeed <= 0 {
+					emaSpeed = inst
+				} else {
+					emaSpeed = emaSpeed*0.65 + inst*0.35
+				}
+				lastSample = now
+				lastBytes = done
+				speedUpdated = true
+			}
+			pct := int(done * 100 / total)
+			if pct != shown || speedUpdated { // a frame a percent or ~3/s for speed
 				shown = pct
+				curDone, curTotal, curSpeed := done, total, int64(emaSpeed)
 				a.post(func() {
 					if u.installGen != gen || !u.busy {
 						return
 					}
 					u.progress = float64(pct) / 100
+					u.doneBytes = curDone
+					u.totalBytes = curTotal
+					u.speedBPS = curSpeed
 				})
 			}
-		})
+		}
+		onSource := func(src string) {
+			shown = -1
+			lastSample = time.Now()
+			lastBytes = 0
+			emaSpeed = 0
+			a.post(func() {
+				if u.installGen != gen || !u.busy {
+					return
+				}
+				u.source = src
+				u.progress = 0
+				u.doneBytes = 0
+				u.totalBytes = 0
+				u.speedBPS = 0
+			})
+		}
+		var err error
+		if r.installEx != nil {
+			err = r.installEx(ctx, onProgress, onSource)
+		} else {
+			err = r.install(ctx, onProgress)
+		}
 		a.post(func() {
 			if u.installGen != gen {
 				return
@@ -232,10 +327,18 @@ func (a *app) installUpdate() {
 			u.busy = false
 			if errors.Is(err, context.Canceled) {
 				u.progress = 0
+				u.source = ""
+				u.doneBytes = 0
+				u.totalBytes = 0
+				u.speedBPS = 0
 				u.err = ""
 				return
 			}
 			if err != nil {
+				u.source = ""
+				u.doneBytes = 0
+				u.totalBytes = 0
+				u.speedBPS = 0
 				u.err = "更新没装上：" + err.Error()
 				return
 			}
@@ -258,6 +361,10 @@ func (a *app) cancelUpdate() {
 	}
 	u.busy = false
 	u.progress = 0
+	u.source = ""
+	u.doneBytes = 0
+	u.totalBytes = 0
+	u.speedBPS = 0
 	u.err = ""
 }
 
@@ -384,6 +491,29 @@ func (a *app) updateDialog(c *ui.Context) {
 						ui.Box(c).Width(fillW).Height(6).Radius(3).Background(pal.accent)
 					}
 				})
+				if u.progress < 1 {
+					transfer := formatUpdateTransfer(u.doneBytes, u.totalBytes)
+					speed := formatUpdateSpeed(u.speedBPS)
+					if u.source != "" || transfer != "" || speed != "" {
+						var metaParts []string
+						if transfer != "" {
+							metaParts = append(metaParts, transfer)
+						}
+						if speed != "" {
+							metaParts = append(metaParts, speed)
+						}
+						ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
+							if u.source != "" {
+								ui.Text(c, tl("来源："+u.source)).FontSize(11.5).TextColor(pal.faint).Grow(1)
+							} else {
+								ui.Box(c).Grow(1)
+							}
+							if len(metaParts) > 0 {
+								rawText(c, strings.Join(metaParts, " · ")).FontSize(11.5).FontFeatures("tnum").TextColor(pal.faint)
+							}
+						})
+					}
+				}
 			})
 		} else if u.err != "" {
 			ui.Text(c, tl(u.err)).FontSize(12).TextColor(pal.accent).MaxLines(3)
@@ -421,9 +551,9 @@ func (a *app) updateDialog(c *ui.Context) {
 				btnText = "重试更新"
 			}
 			primary := ui.ButtonBase(c.Key("update-install")).Height(32).PaddingX(16).Radius(8).Center().FocusRing(false).
-				Label(tl(btnText)).Disabled(u.busy)
-			primary.Background(onOff(u.busy, pal.hover, onOff(primary.Hovered(), pal.accent.Alpha(0.9), pal.accent))).Children(func() {
-				ui.Text(c, tl(btnText)).FontSize(13).FontWeight(600).TextColor(onOff(u.busy, pal.faint, white))
+				Label(tl(btnText)).Disabled(u.busy || u.opening)
+			primary.Background(onOff(u.busy || u.opening, pal.hover, onOff(primary.Hovered(), pal.accent.Alpha(0.9), pal.accent))).Children(func() {
+				ui.Text(c, tl(btnText)).FontSize(13).FontWeight(600).TextColor(onOff(u.busy || u.opening, pal.faint, white))
 			})
 			if primary.Clicked() {
 				a.installUpdate()

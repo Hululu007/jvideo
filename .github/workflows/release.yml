@@ -379,6 +379,7 @@ jobs:
             --argjson sig_size "$sig_size" \
             '{
               tag_name: $tag,
+              html_url: "https://jvideo.imfourj.cn/",
               body: $body,
               draft: false,
               prerelease: false,
@@ -411,7 +412,7 @@ jobs:
               ]
             }' > "$workdir/pkg/latest.json"
 
-          tar -czf "$workdir/payload.tar.gz" -C "$workdir/pkg" \
+          GZIP=-1 tar -czf "$workdir/payload.tar.gz" -C "$workdir/pkg" \
             latest.json "$dmg_arm64" "$dmg_amd64" "$win_setup" SHA256SUMS.txt SHA256SUMS.txt.sig
           tar_sha=$(sha256sum "$workdir/payload.tar.gz" | awk '{print $1}')
 
@@ -421,14 +422,16 @@ jobs:
           chmod 644 "$workdir/known_hosts"
 
           for attempt in 1 2 3; do
-            if ssh -i "$workdir/id_ed25519" \
+            echo "同步国内镜像（第 ${attempt}/3 次尝试）..."
+            if timeout 300 ssh -i "$workdir/id_ed25519" \
               -o BatchMode=yes \
               -o IdentitiesOnly=yes \
               -o StrictHostKeyChecking=yes \
               -o UserKnownHostsFile="$workdir/known_hosts" \
               -o Compression=no \
-              -o ServerAliveInterval=30 \
-              -o ServerAliveCountMax=6 \
+              -o IPQoS=none \
+              -o ServerAliveInterval=15 \
+              -o ServerAliveCountMax=4 \
               -o ConnectTimeout=15 \
               "root@${MIRROR_HOST}" "publish-stable ${JVIDEO_VERSION} ${tar_sha}" < "$workdir/payload.tar.gz"; then
               break
@@ -437,6 +440,7 @@ jobs:
               echo "::error::国内镜像同步重试 3 次后仍失败。"
               exit 1
             fi
+            echo "::warning::第 ${attempt} 次同步超时或失败，5 秒后重连重试..."
             sleep 5
           done
 

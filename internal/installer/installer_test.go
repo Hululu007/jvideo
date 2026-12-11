@@ -823,4 +823,23 @@ func TestRequiredResourcesAndInstallerResourceManager(t *testing.T) {
 	if len(outcomes) != 2 || !outcomes[0].Installed || outcomes[0].Err != "" || outcomes[1].Installed || outcomes[1].Err != "offline" {
 		t.Fatalf("unexpected outcomes: %+v", outcomes)
 	}
+
+	// 3. SkipResources (used by silent in-place upgrades) must skip EnsureResources completely.
+	plat3 := &mockResourcePlatform{
+		fakePlatform: fakePlatform{defaultDir: dest},
+		installed:    map[string]bool{},
+	}
+	outcomes = nil
+	if _, err := Install(context.Background(), bundle, plat3, InstallOptions{
+		InstallDir:       dest,
+		EnabledModes:     []string{FeatureDouyin, FeatureHongguo},
+		SettingsPath:     settingsPath,
+		SkipResources:    true,
+		OnResourceResult: func(o ResourceInstallOutcome) { outcomes = append(outcomes, o) },
+	}, nil); err != nil {
+		t.Fatalf("SkipResources install failed: %v", err)
+	}
+	if len(plat3.ensured) != 0 || len(outcomes) != 0 {
+		t.Fatalf("SkipResources should skip EnsureResources, got ensured=%v outcomes=%+v", plat3.ensured, outcomes)
+	}
 }

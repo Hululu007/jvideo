@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,6 +30,7 @@ const (
 	defaultMirrorFeedURL   = "https://download.imfourj.cn/jvideo/latest.json"
 	defaultGitHubFeedURL   = "https://api.github.com/repos/deepfry666/jvideo/releases/latest"
 	defaultReleasesPageURL = "https://github.com/deepfry666/jvideo/releases"
+	defaultWebsiteURL      = "https://jvideo.imfourj.cn/"
 
 	checksumAssetName  = "SHA256SUMS.txt"
 	signatureAssetName = "SHA256SUMS.txt.sig"
@@ -37,15 +39,21 @@ const (
 	// 对应私钥存于仓库 Secret `UPDATE_SIGNING_KEY`，备份在 1Password「Jvideo 更新签名密钥」。
 	defaultUpdatePublicKey = "QE57ocltt+c941iv6SYHp0HSxdBaNF07kP9M6nfzFyE="
 
-	updateTempPrefix   = "jvideo-update-"
-	maxUpdateFeedBytes = 1 << 20   // 1 MiB
-	maxChecksumBytes   = 64 << 10  // 64 KiB
-	maxSignatureBytes  = 4 << 10   // 4 KiB
-	maxInstallerBytes           = 512 << 20 // 512 MiB
-	feedRequestTimeout          = 10 * time.Second
-	checksumRequestTimeout      = 30 * time.Second
-	updateResponseHeaderTimeout = 30 * time.Second
-	updateBodyStallTimeout      = time.Minute
+	updateTempPrefix             = "jvideo-update-"
+	maxUpdateFeedBytes           = 1 << 20   // 1 MiB
+	maxChecksumBytes             = 64 << 10  // 64 KiB
+	maxSignatureBytes            = 4 << 10   // 4 KiB
+	maxInstallerBytes            = 512 << 20 // 512 MiB
+	feedRequestTimeout           = 10 * time.Second
+	secondaryFeedGraceTimeout    = 2 * time.Second
+	mirrorRefreshTimeout         = 3 * time.Second
+	checksumRequestTimeout       = 30 * time.Second
+	updateResponseHeaderTimeout  = 30 * time.Second
+	updateBodyStallTimeout       = time.Minute
+	defaultUpdateDownloadWorkers = 4
+	maxUpdateDownloadWorkers     = 8
+	defaultMinRangeDownloadBytes = 2 << 20 // 2 MiB
+	maxRangeChunkRetries         = 2
 )
 
 type releaseFeed struct {
@@ -139,6 +147,7 @@ func isTrustedUpdateURL(raw string) error {
 	host := strings.ToLower(u.Hostname())
 	switch {
 	case host == "download.imfourj.cn",
+		host == "jvideo.imfourj.cn",
 		host == "api.github.com",
 		host == "github.com",
 		strings.HasSuffix(host, ".githubusercontent.com") && len(host) > len(".githubusercontent.com"):
@@ -146,6 +155,29 @@ func isTrustedUpdateURL(raw string) error {
 	default:
 		return fmt.Errorf("不受信任的更新域名：%s", host)
 	}
+}
+
+func updateSourceLabel(rawURL string) string {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return ""
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case host == "download.imfourj.cn", host == "jvideo.imfourj.cn":
+		return "国内镜像"
+	case host == "github.com", host == "api.github.com", strings.HasSuffix(host, ".githubusercontent.com"):
+		return "GitHub"
+	default:
+		return ""
+	}
+}
+
+func updateHostForLog(rawURL string) string {
+	if u, err := url.Parse(strings.TrimSpace(rawURL)); err == nil && u.Host != "" {
+		return u.Host
+	}
+	return rawURL
 }
 
 func parseSHA256Sum(content, filename string) (string, bool) {
@@ -208,18 +240,22 @@ func parseUpdateSignature(raw []byte) ([]byte, error) {
 // fallback), verifies Ed25519 signatures over SHA256SUMS.txt and SHA-256
 // checksums, and invokes the silent Windows installer for in-app upgrades.
 type releaseUpdater struct {
-	feeds          []string
-	currentVersion func() string
-	goos           string
-	goarch         string
-	packaged       func() bool
-	httpClient     *http.Client
-	allowAnyHost   bool
-	publicKey      string // base64-encoded 32-byte Ed25519 public key; defaults to defaultUpdatePublicKey
-	launchSetup      func(installerPath string) error
-	openURL          func(rawURL string) error
-	tempDir          string
-	bodyStallTimeout time.Duration // optional override for tests; defaults to updateBodyStallTimeout
+	feeds                 []string
+	currentVersion        func() string
+	goos                  string
+	goarch                string
+	packaged              func() bool
+	httpClient            *http.Client
+	allowAnyHost          bool
+	publicKey             string // base64-encoded 32-byte Ed25519 public key; defaults to defaultUpdatePublicKey
+	launchSetup           func(installerPath string) error
+	openURL               func(rawURL string) error
+	tempDir               string
+	bodyStallTimeout      time.Duration // optional override for tests; defaults to updateBodyStallTimeout
+	secondaryGrace        time.Duration // optional override for tests; defaults to secondaryFeedGraceTimeout
+	mirrorRefreshTimeout  time.Duration // optional override for tests; defaults to mirrorRefreshTimeout
+	downloadWorkers       int           // optional override for tests; defaults to defaultUpdateDownloadWorkers
+	minRangeDownloadBytes int64         // optional override for tests; defaults to defaultMinRangeDownloadBytes
 }
 
 var defaultUpdateHTTPClient = sync.OnceValue(func() *http.Client {
@@ -227,6 +263,8 @@ var defaultUpdateHTTPClient = sync.OnceValue(func() *http.Client {
 	if dt, ok := http.DefaultTransport.(*http.Transport); ok {
 		cp := dt.Clone()
 		cp.ResponseHeaderTimeout = updateResponseHeaderTimeout
+		cp.MaxIdleConnsPerHost = maxUpdateDownloadWorkers
+		cp.ReadBufferSize = 128 << 10
 		tr = cp
 	}
 	return &http.Client{Transport: tr}
@@ -312,7 +350,11 @@ func (u *releaseUpdater) newRequest(ctx context.Context, rawURL, accept string) 
 }
 
 func (u *releaseUpdater) fetchFeed(ctx context.Context, feedURL string) (*releaseFeed, error) {
-	reqCtx, cancel := context.WithTimeout(ctx, feedRequestTimeout)
+	return u.fetchFeedWithTimeout(ctx, feedURL, feedRequestTimeout)
+}
+
+func (u *releaseUpdater) fetchFeedWithTimeout(ctx context.Context, feedURL string, timeout time.Duration) (*releaseFeed, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	req, err := u.newRequest(reqCtx, feedURL, "application/vnd.github+json, application/json")
 	if err != nil {
@@ -340,10 +382,133 @@ func (u *releaseUpdater) fetchFeed(ctx context.Context, feedURL string) (*releas
 	return &feed, nil
 }
 
+type feedFetchResult struct {
+	feed *releaseFeed
+	err  error
+	dur  time.Duration
+}
+
+func (u *releaseUpdater) resolvedSecondaryGrace() time.Duration {
+	if u.secondaryGrace > 0 {
+		return u.secondaryGrace
+	}
+	return secondaryFeedGraceTimeout
+}
+
+func (u *releaseUpdater) resolvedMirrorRefreshTimeout() time.Duration {
+	if u.mirrorRefreshTimeout > 0 {
+		return u.mirrorRefreshTimeout
+	}
+	return mirrorRefreshTimeout
+}
+
+func (u *releaseUpdater) resolvedDownloadWorkers() int {
+	if u.downloadWorkers > 0 {
+		if u.downloadWorkers > maxUpdateDownloadWorkers {
+			return maxUpdateDownloadWorkers
+		}
+		return u.downloadWorkers
+	}
+	return defaultUpdateDownloadWorkers
+}
+
+func (u *releaseUpdater) resolvedMinRangeBytes() int64 {
+	if u.minRangeDownloadBytes > 0 {
+		return u.minRangeDownloadBytes
+	}
+	return defaultMinRangeDownloadBytes
+}
+
+func isUsableFeed(feed *releaseFeed, err error) bool {
+	if err != nil || feed == nil || feed.Draft || feed.Prerelease {
+		return false
+	}
+	_, ok := parseSemver(feed.TagName)
+	return ok
+}
+
+// fetchFeeds queries all configured feeds concurrently. Once the primary feed
+// (index 0, the domestic mirror) returns a valid release manifest, secondary
+// feeds (GitHub) are given a short grace period so domestic users without a
+// proxy never block for the full 10s GitHub timeout on every check.
+func (u *releaseUpdater) fetchFeeds(ctx context.Context) []feedFetchResult {
+	n := len(u.feeds)
+	if n == 0 {
+		return nil
+	}
+	results := make([]feedFetchResult, n)
+	if n == 1 {
+		start := time.Now()
+		results[0].feed, results[0].err = u.fetchFeed(ctx, u.feeds[0])
+		results[0].dur = time.Since(start)
+		return results
+	}
+
+	secondaryCtx, secondaryCancel := context.WithCancel(ctx)
+	defer secondaryCancel()
+
+	primaryDone := make(chan struct{})
+	allDone := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(n)
+	for i, rawURL := range u.feeds {
+		idx := i
+		feedURL := rawURL
+		go func() {
+			defer wg.Done()
+			if idx == 0 {
+				defer close(primaryDone)
+			}
+			fctx := secondaryCtx
+			if idx == 0 {
+				fctx = ctx
+			}
+			start := time.Now()
+			feed, err := u.fetchFeed(fctx, feedURL)
+			results[idx] = feedFetchResult{
+				feed: feed,
+				err:  err,
+				dur:  time.Since(start),
+			}
+		}()
+	}
+	go func() {
+		wg.Wait()
+		close(allDone)
+	}()
+
+	select {
+	case <-allDone:
+		return results
+	case <-primaryDone:
+	}
+
+	if isUsableFeed(results[0].feed, results[0].err) {
+		grace := u.resolvedSecondaryGrace()
+		timer := time.NewTimer(grace)
+		select {
+		case <-allDone:
+			timer.Stop()
+		case <-timer.C:
+			secondaryCancel()
+			<-allDone
+		case <-ctx.Done():
+			timer.Stop()
+			secondaryCancel()
+			<-allDone
+		}
+		return results
+	}
+
+	<-allDone
+	return results
+}
+
 type releaseCandidate struct {
-	installer releaseAsset
-	checksum  releaseAsset
-	signature releaseAsset
+	installer   releaseAsset
+	checksum    releaseAsset
+	signature   releaseAsset
+	fromPrimary bool
 }
 
 type installerLaunchError struct {
@@ -355,6 +520,101 @@ func (e *installerLaunchError) Error() string {
 }
 
 func (e *installerLaunchError) Unwrap() error { return e.err }
+
+func (u *releaseUpdater) resolvedArch() string {
+	if u.goarch != "" {
+		return u.goarch
+	}
+	return runtime.GOARCH
+}
+
+func (u *releaseUpdater) extractWindowsCandidate(feed *releaseFeed, remoteVer semver, fromPrimary bool) (releaseCandidate, error) {
+	wantInstaller := fmt.Sprintf("jvideo-setup-%s-%s.exe", remoteVer.String(), u.resolvedArch())
+	installerAsset, okInst := findAsset(feed.Assets, wantInstaller)
+	checksumAsset, okSum := findAsset(feed.Assets, checksumAssetName)
+	signatureAsset, okSig := findAsset(feed.Assets, signatureAssetName)
+	var missing []string
+	if !okInst {
+		missing = append(missing, wantInstaller)
+	}
+	if !okSum {
+		missing = append(missing, checksumAssetName)
+	}
+	if !okSig {
+		missing = append(missing, signatureAssetName)
+	}
+	if len(missing) > 0 {
+		return releaseCandidate{}, fmt.Errorf("发布清单缺少 %s", strings.Join(missing, "、"))
+	}
+	if err := u.validateURL(installerAsset.BrowserDownloadURL); err != nil {
+		return releaseCandidate{}, err
+	}
+	if err := u.validateURL(checksumAsset.BrowserDownloadURL); err != nil {
+		return releaseCandidate{}, err
+	}
+	if err := u.validateURL(signatureAsset.BrowserDownloadURL); err != nil {
+		return releaseCandidate{}, err
+	}
+	return releaseCandidate{
+		installer:   installerAsset,
+		checksum:    checksumAsset,
+		signature:   signatureAsset,
+		fromPrimary: fromPrimary,
+	}, nil
+}
+
+func (u *releaseUpdater) findDarwinDMGURL(feed *releaseFeed, remoteVer semver) (string, bool) {
+	if u.goos != "darwin" {
+		return "", false
+	}
+	wantDMG := fmt.Sprintf("jvideo-%s-%s.dmg", remoteVer.String(), u.resolvedArch())
+	if dmgAsset, ok := findAsset(feed.Assets, wantDMG); ok && u.validateURL(dmgAsset.BrowserDownloadURL) == nil {
+		return strings.TrimSpace(dmgAsset.BrowserDownloadURL), true
+	}
+	return "", false
+}
+
+// probePrimaryCandidate re-checks u.feeds[0] right before downloading so a
+// release initially discovered from GitHub (e.g. during a mirror sync lag)
+// automatically upgrades to the fast domestic mirror once it catches up.
+func (u *releaseUpdater) probePrimaryCandidate(ctx context.Context, wantVer semver) (releaseCandidate, bool) {
+	if len(u.feeds) < 2 {
+		return releaseCandidate{}, false
+	}
+	feed, err := u.fetchFeedWithTimeout(ctx, u.feeds[0], u.resolvedMirrorRefreshTimeout())
+	if !isUsableFeed(feed, err) {
+		return releaseCandidate{}, false
+	}
+	remoteVer, ok := parseSemver(feed.TagName)
+	if !ok || remoteVer.compare(wantVer) != 0 {
+		return releaseCandidate{}, false
+	}
+	cand, err := u.extractWindowsCandidate(feed, remoteVer, true)
+	if err != nil {
+		return releaseCandidate{}, false
+	}
+	log.Printf("jvideo: update: refreshed primary mirror %s for v%s", updateHostForLog(u.feeds[0]), wantVer.String())
+	return cand, true
+}
+
+func (u *releaseUpdater) probePrimaryDMG(ctx context.Context, wantVer semver) (string, bool) {
+	if len(u.feeds) < 2 || u.goos != "darwin" {
+		return "", false
+	}
+	feed, err := u.fetchFeedWithTimeout(ctx, u.feeds[0], u.resolvedMirrorRefreshTimeout())
+	if !isUsableFeed(feed, err) {
+		return "", false
+	}
+	remoteVer, ok := parseSemver(feed.TagName)
+	if !ok || remoteVer.compare(wantVer) != 0 {
+		return "", false
+	}
+	dmgURL, ok := u.findDarwinDMGURL(feed, remoteVer)
+	if ok {
+		log.Printf("jvideo: update: refreshed primary mirror DMG %s for v%s", updateHostForLog(dmgURL), wantVer.String())
+	}
+	return dmgURL, ok
+}
 
 func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 	curRaw := ""
@@ -371,6 +631,7 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 		}
 	}
 
+	fetched := u.fetchFeeds(ctx)
 	var lastErr, assetErr error
 	var checked bool
 	var best *release
@@ -378,12 +639,14 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 	var bestNotes, bestPageURL string
 	var bestDirectAsset bool
 	var bestCandidates []releaseCandidate
-	for _, feedURL := range u.feeds {
-		feed, err := u.fetchFeed(ctx, feedURL)
-		if err != nil {
-			lastErr = err
+	for idx, feedURL := range u.feeds {
+		res := fetched[idx]
+		if res.err != nil {
+			log.Printf("jvideo: update: feed %s failed in %dms: %v", updateHostForLog(feedURL), res.dur.Milliseconds(), res.err)
+			lastErr = res.err
 			continue
 		}
+		feed := res.feed
 		if feed.Draft || feed.Prerelease {
 			lastErr = errors.New("未找到正式版发布记录")
 			continue
@@ -393,6 +656,7 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 			lastErr = fmt.Errorf("无效发布版本号：%q", feed.TagName)
 			continue
 		}
+		log.Printf("jvideo: update: feed %s -> v%s in %dms", updateHostForLog(feedURL), remoteVer.String(), res.dur.Milliseconds())
 		if hasCur && remoteVer.compare(curVer) <= 0 {
 			checked = true
 			continue
@@ -416,16 +680,9 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 		if !inApp {
 			targetURL := pageURL
 			directAsset := false
-			if u.goos == "darwin" {
-				arch := u.goarch
-				if arch == "" {
-					arch = runtime.GOARCH
-				}
-				wantDMG := fmt.Sprintf("jvideo-%s-%s.dmg", remoteVer.String(), arch)
-				if dmgAsset, ok := findAsset(feed.Assets, wantDMG); ok && u.validateURL(dmgAsset.BrowserDownloadURL) == nil {
-					targetURL = strings.TrimSpace(dmgAsset.BrowserDownloadURL)
-					directAsset = true
-				}
+			if dmgURL, ok := u.findDarwinDMGURL(feed, remoteVer); ok {
+				targetURL = dmgURL
+				directAsset = true
 			}
 			notes := strings.TrimSpace(feed.Body)
 			if hasBest && cmpVer == 0 {
@@ -444,13 +701,22 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 				openFn = mygo.Shell.OpenExternal
 			}
 			openTarget := targetURL
+			targetVer := remoteVer
+			fromPrimary := idx == 0
+			isDirect := directAsset
 			best = &release{
 				Version:  remoteVer.String(),
 				Notes:    notes,
 				openOnly: true,
 				pageURL:  openTarget,
-				install: func(context.Context, func(int64, int64)) error {
-					return openFn(openTarget)
+				install: func(installCtx context.Context, _ func(int64, int64)) error {
+					finalURL := openTarget
+					if u.goos == "darwin" && (!fromPrimary || !isDirect) {
+						if refreshed, ok := u.probePrimaryDMG(installCtx, targetVer); ok {
+							finalURL = refreshed
+						}
+					}
+					return openFn(finalURL)
 				},
 			}
 			bestVer = remoteVer
@@ -459,37 +725,8 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 			continue
 		}
 
-		arch := u.goarch
-		if arch == "" {
-			arch = runtime.GOARCH
-		}
-		wantInstaller := fmt.Sprintf("jvideo-setup-%s-%s.exe", remoteVer.String(), arch)
-		installerAsset, okInst := findAsset(feed.Assets, wantInstaller)
-		checksumAsset, okSum := findAsset(feed.Assets, checksumAssetName)
-		signatureAsset, okSig := findAsset(feed.Assets, signatureAssetName)
-		var missing []string
-		if !okInst {
-			missing = append(missing, wantInstaller)
-		}
-		if !okSum {
-			missing = append(missing, checksumAssetName)
-		}
-		if !okSig {
-			missing = append(missing, signatureAssetName)
-		}
-		if len(missing) > 0 {
-			assetErr = fmt.Errorf("发布清单缺少 %s", strings.Join(missing, "、"))
-			continue
-		}
-		if err := u.validateURL(installerAsset.BrowserDownloadURL); err != nil {
-			assetErr = err
-			continue
-		}
-		if err := u.validateURL(checksumAsset.BrowserDownloadURL); err != nil {
-			assetErr = err
-			continue
-		}
-		if err := u.validateURL(signatureAsset.BrowserDownloadURL); err != nil {
+		cand, err := u.extractWindowsCandidate(feed, remoteVer, idx == 0)
+		if err != nil {
 			assetErr = err
 			continue
 		}
@@ -502,20 +739,20 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 		} else if bestNotes == "" {
 			bestNotes = strings.TrimSpace(feed.Body)
 		}
-		bestCandidates = append(bestCandidates, releaseCandidate{
-			installer: installerAsset,
-			checksum:  checksumAsset,
-			signature: signatureAsset,
-		})
+		bestCandidates = append(bestCandidates, cand)
 	}
 	if len(bestCandidates) > 0 {
 		candidates := append([]releaseCandidate(nil), bestCandidates...)
+		targetVer := bestVer
 		best = &release{
 			Version: bestVer.String(),
 			Notes:   bestNotes,
 			pageURL: bestPageURL,
 			install: func(ctx context.Context, progress func(done, total int64)) error {
-				return u.downloadAndInstallCandidates(ctx, candidates, progress)
+				return u.downloadAndInstallCandidates(ctx, targetVer, candidates, progress, nil)
+			},
+			installEx: func(ctx context.Context, progress func(done, total int64), onSource func(source string)) error {
+				return u.downloadAndInstallCandidates(ctx, targetVer, candidates, progress, onSource)
 			},
 		}
 	}
@@ -534,12 +771,31 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 	return nil, lastErr
 }
 
-func (u *releaseUpdater) downloadAndInstallCandidates(ctx context.Context, candidates []releaseCandidate, progress func(done, total int64)) error {
+func (u *releaseUpdater) downloadAndInstallCandidates(
+	ctx context.Context,
+	targetVer semver,
+	candidates []releaseCandidate,
+	progress func(done, total int64),
+	onSource func(source string),
+) error {
+	ordered := append([]releaseCandidate(nil), candidates...)
+	if len(ordered) > 0 && !ordered[0].fromPrimary {
+		if refreshed, ok := u.probePrimaryCandidate(ctx, targetVer); ok {
+			ordered = append([]releaseCandidate{refreshed}, ordered...)
+		}
+	}
+
 	var lastErr error
-	for _, cand := range candidates {
+	for idx, cand := range ordered {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		srcLabel := updateSourceLabel(cand.installer.BrowserDownloadURL)
+		if onSource != nil {
+			onSource(srcLabel)
+		}
+		log.Printf("jvideo: update: downloading %s from %s (attempt %d/%d)",
+			cand.installer.Name, updateHostForLog(cand.installer.BrowserDownloadURL), idx+1, len(ordered))
 		err := u.downloadAndInstall(ctx, cand.installer, cand.checksum, cand.signature, progress)
 		if err == nil {
 			return nil
@@ -551,6 +807,7 @@ func (u *releaseUpdater) downloadAndInstallCandidates(ctx context.Context, candi
 		if errors.As(err, &launchErr) {
 			return err
 		}
+		log.Printf("jvideo: update: source %s failed: %v", updateHostForLog(cand.installer.BrowserDownloadURL), err)
 		lastErr = err
 	}
 	if lastErr == nil {
@@ -620,79 +877,140 @@ func (u *releaseUpdater) fetchChecksum(ctx context.Context, checksumAsset, signa
 	return sum, nil
 }
 
-func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset, checksumAsset, signatureAsset releaseAsset, progress func(done, total int64)) error {
-	expectedSum, err := u.fetchChecksum(ctx, checksumAsset, signatureAsset, installerAsset.Name)
-	if err != nil {
-		return err
-	}
+var errRangeUnsupported = errors.New("range download unsupported")
 
-	stallTimeout := u.bodyStallTimeout
-	if stallTimeout <= 0 {
-		stallTimeout = updateBodyStallTimeout
-	}
-	dlCtx, dlCancel := context.WithCancel(ctx)
-	defer dlCancel()
+type byteChunk struct {
+	start int64
+	end   int64 // inclusive
+}
 
-	req, err := u.newRequest(dlCtx, installerAsset.BrowserDownloadURL, "application/octet-stream, */*")
-	if err != nil {
-		return err
+func splitByteRanges(total int64, workers int) []byteChunk {
+	if total <= 0 || workers <= 1 {
+		return nil
 	}
-	resp, err := u.client().Do(req)
-	if err != nil {
-		return fmt.Errorf("下载安装包失败：%w", err)
+	if int64(workers) > total {
+		workers = int(total)
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("下载安装包失败：HTTP %d", resp.StatusCode)
+	chunks := make([]byteChunk, 0, workers)
+	base := total / int64(workers)
+	rem := total % int64(workers)
+	var offset int64
+	for i := 0; i < workers; i++ {
+		sz := base
+		if int64(i) < rem {
+			sz++
+		}
+		chunks = append(chunks, byteChunk{start: offset, end: offset + sz - 1})
+		offset += sz
 	}
+	return chunks
+}
 
-	total := resp.ContentLength
-	if total <= 0 {
-		total = installerAsset.Size
+func parseContentRange(header string) (start, end, total int64, ok bool) {
+	raw := strings.TrimSpace(header)
+	if len(raw) < len("bytes ") || !strings.EqualFold(raw[:6], "bytes ") {
+		return 0, 0, 0, false
 	}
-	if total > maxInstallerBytes {
-		return errors.New("安装包体积超出限制")
+	rest := strings.TrimSpace(raw[6:])
+	rangePart, totalPart, found := strings.Cut(rest, "/")
+	if !found || totalPart == "" || totalPart == "*" {
+		return 0, 0, 0, false
 	}
+	startStr, endStr, found := strings.Cut(rangePart, "-")
+	if !found || startStr == "" || endStr == "" {
+		return 0, 0, 0, false
+	}
+	s, err1 := strconv.ParseInt(startStr, 10, 64)
+	e, err2 := strconv.ParseInt(endStr, 10, 64)
+	t, err3 := strconv.ParseInt(totalPart, 10, 64)
+	if err1 != nil || err2 != nil || err3 != nil || s < 0 || e < s || t <= e {
+		return 0, 0, 0, false
+	}
+	return s, e, t, true
+}
 
-	tmpDir, err := os.MkdirTemp(u.tempDir, updateTempPrefix+"*")
-	if err != nil {
-		return fmt.Errorf("创建临时目录失败：%w", err)
-	}
-	keepTmp := false
-	defer func() {
-		if !keepTmp {
-			_ = os.RemoveAll(tmpDir)
+func startStallWatchdog(dlCtx context.Context, dlCancel context.CancelFunc, stallTimeout time.Duration) (lastProgress *atomic.Int64, stalled *atomic.Bool, stop func()) {
+	lastProgress = &atomic.Int64{}
+	lastProgress.Store(time.Now().UnixNano())
+	stalled = &atomic.Bool{}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(stallTimeout)
+		defer timer.Stop()
+		for {
+			select {
+			case <-dlCtx.Done():
+				return
+			case <-timer.C:
+				elapsed := time.Since(time.Unix(0, lastProgress.Load()))
+				if elapsed >= stallTimeout {
+					stalled.Store(true)
+					dlCancel()
+					return
+				}
+				timer.Reset(stallTimeout - elapsed)
+			}
 		}
 	}()
+	stop = func() {
+		dlCancel()
+		<-done
+	}
+	return lastProgress, stalled, stop
+}
 
-	dstPath := filepath.Join(tmpDir, filepath.Base(installerAsset.Name))
-	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+func hashFileSHA256(path string) (string, int64, error) {
+	f, err := os.Open(path)
 	if err != nil {
-		return fmt.Errorf("创建安装包临时文件失败：%w", err)
+		return "", 0, fmt.Errorf("校验安装包失败：%w", err)
+	}
+	defer f.Close()
+	h := sha256.New()
+	n, err := io.CopyBuffer(h, f, make([]byte, 128*1024))
+	if err != nil {
+		return "", 0, fmt.Errorf("校验安装包失败：%w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), n, nil
+}
+
+func (u *releaseUpdater) consumeSingleStream(
+	resp *http.Response,
+	expectedSize int64,
+	dstPath string,
+	stallTimeout time.Duration,
+	lastProgress *atomic.Int64,
+	stalled *atomic.Bool,
+	progress func(done, total int64),
+) (int64, string, error) {
+	total := resp.ContentLength
+	if total <= 0 {
+		total = expectedSize
+	}
+	if total > maxInstallerBytes {
+		return 0, "", errors.New("安装包体积超出限制")
 	}
 
-	var stalled atomic.Bool
-	stallTimer := time.AfterFunc(stallTimeout, func() {
-		stalled.Store(true)
-		dlCancel()
-	})
-	defer stallTimer.Stop()
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	if err != nil {
+		return 0, "", fmt.Errorf("创建安装包临时文件失败：%w", err)
+	}
 
 	hasher := sha256.New()
 	var written int64
-	buf := make([]byte, 64*1024)
+	buf := make([]byte, 128*1024)
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
-			stallTimer.Reset(stallTimeout)
+			lastProgress.Store(time.Now().UnixNano())
 			written += int64(n)
 			if written > maxInstallerBytes {
 				_ = f.Close()
-				return errors.New("安装包体积超出限制")
+				return 0, "", errors.New("安装包体积超出限制")
 			}
 			if _, werr := f.Write(buf[:n]); werr != nil {
 				_ = f.Close()
-				return fmt.Errorf("写入安装包失败：%w", werr)
+				return 0, "", fmt.Errorf("写入安装包失败：%w", werr)
 			}
 			_, _ = hasher.Write(buf[:n])
 			if progress != nil && total > 0 {
@@ -713,14 +1031,336 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 		if rerr != nil {
 			_ = f.Close()
 			if stalled.Load() {
-				return fmt.Errorf("下载安装包超时（%s 未收到新数据）", stallTimeout)
+				return 0, "", fmt.Errorf("下载安装包超时（%s 未收到新数据）", stallTimeout)
 			}
-			return fmt.Errorf("下载安装包中断：%w", rerr)
+			return 0, "", fmt.Errorf("下载安装包中断：%w", rerr)
 		}
 	}
-	stallTimer.Stop()
 	if err := f.Close(); err != nil {
-		return fmt.Errorf("保存安装包失败：%w", err)
+		return 0, "", fmt.Errorf("保存安装包失败：%w", err)
+	}
+	return written, hex.EncodeToString(hasher.Sum(nil)), nil
+}
+
+func (u *releaseUpdater) downloadSingleStream(
+	ctx context.Context,
+	installerAsset releaseAsset,
+	dstPath string,
+	stallTimeout time.Duration,
+	progress func(done, total int64),
+) (int64, string, error) {
+	dlCtx, dlCancel := context.WithCancel(ctx)
+	lastProgress, stalled, stopWatch := startStallWatchdog(dlCtx, dlCancel, stallTimeout)
+	defer stopWatch()
+
+	req, err := u.newRequest(dlCtx, installerAsset.BrowserDownloadURL, "application/octet-stream, */*")
+	if err != nil {
+		return 0, "", err
+	}
+	resp, err := u.client().Do(req)
+	if err != nil {
+		if stalled.Load() {
+			return 0, "", fmt.Errorf("下载安装包超时（%s 未收到新数据）", stallTimeout)
+		}
+		return 0, "", fmt.Errorf("下载安装包失败：%w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return 0, "", fmt.Errorf("下载安装包失败：HTTP %d", resp.StatusCode)
+	}
+	lastProgress.Store(time.Now().UnixNano())
+	return u.consumeSingleStream(resp, installerAsset.Size, dstPath, stallTimeout, lastProgress, stalled, progress)
+}
+
+func (u *releaseUpdater) downloadRangeParallel(
+	ctx context.Context,
+	installerAsset releaseAsset,
+	dstPath string,
+	stallTimeout time.Duration,
+	workers int,
+	progress func(done, total int64),
+) (int64, string, bool, error) {
+	total := installerAsset.Size
+	chunks := splitByteRanges(total, workers)
+	if len(chunks) < 2 {
+		return 0, "", false, errRangeUnsupported
+	}
+
+	dlCtx, dlCancel := context.WithCancel(ctx)
+	lastProgress, stalled, stopWatch := startStallWatchdog(dlCtx, dlCancel, stallTimeout)
+	defer stopWatch()
+
+	req0, err := u.newRequest(dlCtx, installerAsset.BrowserDownloadURL, "application/octet-stream, */*")
+	if err != nil {
+		return 0, "", false, err
+	}
+	req0.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", chunks[0].start, chunks[0].end))
+	resp0, err := u.client().Do(req0)
+	if err != nil {
+		if stalled.Load() {
+			return 0, "", false, fmt.Errorf("下载安装包超时（%s 未收到新数据）", stallTimeout)
+		}
+		return 0, "", false, fmt.Errorf("下载安装包失败：%w", err)
+	}
+	if resp0.StatusCode == http.StatusOK {
+		// Server ignored Range: stream this response directly without wasting a request.
+		defer resp0.Body.Close()
+		lastProgress.Store(time.Now().UnixNano())
+		written, sum, serr := u.consumeSingleStream(resp0, total, dstPath, stallTimeout, lastProgress, stalled, progress)
+		return written, sum, false, serr
+	}
+	if resp0.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		_ = resp0.Body.Close()
+		return 0, "", false, errRangeUnsupported
+	}
+	if resp0.StatusCode != http.StatusPartialContent {
+		_ = resp0.Body.Close()
+		return 0, "", false, fmt.Errorf("下载安装包失败：HTTP %d", resp0.StatusCode)
+	}
+
+	crStart, crEnd, crTotal, ok := parseContentRange(resp0.Header.Get("Content-Range"))
+	if !ok || crStart != chunks[0].start || crEnd != chunks[0].end || crTotal != total {
+		_ = resp0.Body.Close()
+		return 0, "", false, errRangeUnsupported
+	}
+
+	etag := strings.TrimSpace(resp0.Header.Get("ETag"))
+	resolvedURL := installerAsset.BrowserDownloadURL
+	if resp0.Request != nil && resp0.Request.URL != nil {
+		if candURL := resp0.Request.URL.String(); u.validateURL(candURL) == nil {
+			resolvedURL = candURL
+		}
+	}
+
+	f, err := os.OpenFile(dstPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	if err != nil {
+		_ = resp0.Body.Close()
+		return 0, "", false, fmt.Errorf("创建安装包临时文件失败：%w", err)
+	}
+	if err := f.Truncate(total); err != nil {
+		_ = resp0.Body.Close()
+		_ = f.Close()
+		return 0, "", false, fmt.Errorf("预分配安装包临时文件失败：%w", err)
+	}
+
+	lastProgress.Store(time.Now().UnixNano())
+
+	var (
+		totalDone    atomic.Int64
+		progressMu   sync.Mutex
+		lastReported int64
+		errMu        sync.Mutex
+		firstErr     error
+	)
+	recordErr := func(e error) {
+		if e == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+		}
+		errMu.Unlock()
+		dlCancel()
+	}
+	report := func(n int64) {
+		done := totalDone.Add(n)
+		if progress == nil || total <= 0 {
+			return
+		}
+		reported := done
+		if reported >= total {
+			reported = total - 1
+		}
+		if reported <= 0 {
+			return
+		}
+		progressMu.Lock()
+		if reported > lastReported {
+			lastReported = reported
+			progress(reported, total)
+		}
+		progressMu.Unlock()
+	}
+
+	readChunkBody := func(body io.Reader, offset *int64, end int64, buf []byte) error {
+		for *offset <= end {
+			remain := end - *offset + 1
+			readBuf := buf
+			if int64(len(readBuf)) > remain {
+				readBuf = buf[:remain]
+			}
+			n, rerr := body.Read(readBuf)
+			if n > 0 {
+				lastProgress.Store(time.Now().UnixNano())
+				if _, werr := f.WriteAt(readBuf[:n], *offset); werr != nil {
+					return fmt.Errorf("写入安装包失败：%w", werr)
+				}
+				*offset += int64(n)
+				report(int64(n))
+			}
+			if errors.Is(rerr, io.EOF) {
+				if *offset <= end {
+					return io.ErrUnexpectedEOF
+				}
+				return nil
+			}
+			if rerr != nil {
+				return rerr
+			}
+		}
+		return nil
+	}
+
+	downloadChunk := func(idx int, ch byteChunk, initialResp *http.Response) error {
+		buf := make([]byte, 128*1024)
+		offset := ch.start
+		if initialResp != nil {
+			err := readChunkBody(initialResp.Body, &offset, ch.end, buf)
+			_ = initialResp.Body.Close()
+			if err == nil {
+				return nil
+			}
+			if dlCtx.Err() != nil {
+				return err
+			}
+		}
+
+		for attempt := 0; attempt <= maxRangeChunkRetries && offset <= ch.end; attempt++ {
+			if dlCtx.Err() != nil {
+				return dlCtx.Err()
+			}
+			targetURL := resolvedURL
+			if attempt > 0 {
+				targetURL = installerAsset.BrowserDownloadURL
+			}
+			req, rerr := u.newRequest(dlCtx, targetURL, "application/octet-stream, */*")
+			if rerr != nil {
+				return rerr
+			}
+			req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", offset, ch.end))
+			resp, derr := u.client().Do(req)
+			if derr != nil {
+				if attempt == maxRangeChunkRetries || dlCtx.Err() != nil {
+					return fmt.Errorf("下载安装包分片 %d 失败：%w", idx+1, derr)
+				}
+				continue
+			}
+			if resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+				_ = resp.Body.Close()
+				return errRangeUnsupported
+			}
+			if resp.StatusCode != http.StatusPartialContent {
+				_ = resp.Body.Close()
+				return fmt.Errorf("下载安装包失败：HTTP %d", resp.StatusCode)
+			}
+			s, e, t, ok := parseContentRange(resp.Header.Get("Content-Range"))
+			if !ok || s != offset || e != ch.end || t != total {
+				_ = resp.Body.Close()
+				return errRangeUnsupported
+			}
+			if respETag := strings.TrimSpace(resp.Header.Get("ETag")); etag != "" && respETag != "" && respETag != etag {
+				_ = resp.Body.Close()
+				return errors.New("安装包文件在下载期间发生变化，请重试")
+			}
+
+			rerr = readChunkBody(resp.Body, &offset, ch.end, buf)
+			_ = resp.Body.Close()
+			if rerr == nil {
+				return nil
+			}
+			if attempt == maxRangeChunkRetries || dlCtx.Err() != nil {
+				return fmt.Errorf("下载安装包中断：%w", rerr)
+			}
+		}
+		if offset <= ch.end {
+			return io.ErrUnexpectedEOF
+		}
+		return nil
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(len(chunks))
+	for i, ch := range chunks {
+		idx := i
+		chunk := ch
+		var initResp *http.Response
+		if idx == 0 {
+			initResp = resp0
+		}
+		go func() {
+			defer wg.Done()
+			if err := downloadChunk(idx, chunk, initResp); err != nil {
+				recordErr(err)
+			}
+		}()
+	}
+	wg.Wait()
+	stopWatch()
+	closeErr := f.Close()
+
+	if firstErr != nil {
+		if stalled.Load() {
+			return 0, "", false, fmt.Errorf("下载安装包超时（%s 未收到新数据）", stallTimeout)
+		}
+		if ctx.Err() != nil {
+			return 0, "", false, ctx.Err()
+		}
+		return 0, "", false, firstErr
+	}
+	if closeErr != nil {
+		return 0, "", false, fmt.Errorf("保存安装包失败：%w", closeErr)
+	}
+
+	actualSum, fileSize, err := hashFileSHA256(dstPath)
+	if err != nil {
+		return 0, "", false, err
+	}
+	return fileSize, actualSum, true, nil
+}
+
+func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset, checksumAsset, signatureAsset releaseAsset, progress func(done, total int64)) error {
+	expectedSum, err := u.fetchChecksum(ctx, checksumAsset, signatureAsset, installerAsset.Name)
+	if err != nil {
+		return err
+	}
+
+	stallTimeout := u.bodyStallTimeout
+	if stallTimeout <= 0 {
+		stallTimeout = updateBodyStallTimeout
+	}
+
+	tmpDir, err := os.MkdirTemp(u.tempDir, updateTempPrefix+"*")
+	if err != nil {
+		return fmt.Errorf("创建临时目录失败：%w", err)
+	}
+	keepTmp := false
+	defer func() {
+		if !keepTmp {
+			_ = os.RemoveAll(tmpDir)
+		}
+	}()
+
+	dstPath := filepath.Join(tmpDir, filepath.Base(installerAsset.Name))
+	workers := u.resolvedDownloadWorkers()
+	minRange := u.resolvedMinRangeBytes()
+	startAt := time.Now()
+	var (
+		written   int64
+		actualSum string
+		usedRange bool
+	)
+	if workers > 1 && installerAsset.Size >= minRange && installerAsset.Size <= maxInstallerBytes {
+		written, actualSum, usedRange, err = u.downloadRangeParallel(ctx, installerAsset, dstPath, stallTimeout, workers, progress)
+		if errors.Is(err, errRangeUnsupported) {
+			usedRange = false
+			written, actualSum, err = u.downloadSingleStream(ctx, installerAsset, dstPath, stallTimeout, progress)
+		}
+	} else {
+		written, actualSum, err = u.downloadSingleStream(ctx, installerAsset, dstPath, stallTimeout, progress)
+	}
+	if err != nil {
+		return err
 	}
 	if written == 0 {
 		return errors.New("下载的安装包为空")
@@ -728,7 +1368,6 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 	if installerAsset.Size > 0 && written != installerAsset.Size {
 		return fmt.Errorf("安装包大小不匹配（实际 %d 字节，预期 %d 字节）", written, installerAsset.Size)
 	}
-	actualSum := hex.EncodeToString(hasher.Sum(nil))
 	if actualSum != expectedSum {
 		return errors.New("安装包 SHA-256 校验失败，已取消安装")
 	}
@@ -736,8 +1375,20 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 		return err
 	}
 
+	elapsed := time.Since(startAt)
+	if elapsed > 0 {
+		mbps := float64(written) / (1 << 20) / elapsed.Seconds()
+		mode := "single"
+		if usedRange {
+			mode = fmt.Sprintf("range×%d", workers)
+		}
+		log.Printf("jvideo: update: verified %s (%d bytes, %s) from %s in %s (%.2f MB/s)",
+			installerAsset.Name, written, mode, updateHostForLog(installerAsset.BrowserDownloadURL),
+			elapsed.Round(time.Millisecond), mbps)
+	}
+
 	if progress != nil {
-		done := total
+		done := installerAsset.Size
 		if done <= 0 {
 			done = written
 		}

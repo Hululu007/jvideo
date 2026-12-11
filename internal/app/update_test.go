@@ -147,6 +147,7 @@ func TestParseSemverAndTrustedURL(t *testing.T) {
 
 	for _, good := range []string{
 		"https://download.imfourj.cn/jvideo/latest.json",
+		"https://jvideo.imfourj.cn/",
 		"https://api.github.com/repos/deepfry666/jvideo/releases/latest",
 		"https://github.com/deepfry666/jvideo/releases/download/v0.3.0/jvideo-setup-0.3.0-amd64.exe",
 		"https://release-assets.githubusercontent.com/github-production-release-asset/123",
@@ -154,6 +155,15 @@ func TestParseSemverAndTrustedURL(t *testing.T) {
 		if err := isTrustedUpdateURL(good); err != nil {
 			t.Fatalf("expected trusted URL %q, got %v", good, err)
 		}
+	}
+	if got := updateSourceLabel("https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-setup-0.6.0-amd64.exe"); got != "国内镜像" {
+		t.Fatalf("updateSourceLabel mirror = %q, want 国内镜像", got)
+	}
+	if got := updateSourceLabel("https://github.com/deepfry666/jvideo/releases/download/v0.6.0/jvideo-setup-0.6.0-amd64.exe"); got != "GitHub" {
+		t.Fatalf("updateSourceLabel github = %q, want GitHub", got)
+	}
+	if got := updateSourceLabel("http://127.0.0.1:8080/setup.exe"); got != "" {
+		t.Fatalf("updateSourceLabel loopback = %q, want empty", got)
 	}
 	for _, bad := range []string{
 		"http://download.imfourj.cn/jvideo/latest.json",
@@ -1657,5 +1667,593 @@ func TestReleaseUpdaterCancelBeforeLaunchSkipsSetup(t *testing.T) {
 	}
 	if launched.Load() {
 		t.Fatal("launchSetup must not run when canceled before launch")
+	}
+}
+
+func TestReleaseUpdaterParallelFeedsSecondaryGraceTimeout(t *testing.T) {
+	t.Parallel()
+
+	t.Run("mirror_succeeds_slow_github_cut_off_after_grace", func(t *testing.T) {
+		var secondaryCanceled atomic.Bool
+		mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(releaseFeed{
+				TagName: "v0.6.0",
+				Body:    "- Mirror fast response",
+			})
+		}))
+		defer mirror.Close()
+
+		slowGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			<-r.Context().Done()
+			secondaryCanceled.Store(true)
+		}))
+		defer slowGH.Close()
+
+		u := &releaseUpdater{
+			feeds:          []string{mirror.URL, slowGH.URL},
+			currentVersion: func() string { return "0.5.0" },
+			goos:           "darwin",
+			goarch:         "arm64",
+			allowAnyHost:   true,
+			secondaryGrace: 80 * time.Millisecond,
+		}
+		start := time.Now()
+		rel, err := u.Check(context.Background())
+		elapsed := time.Since(start)
+		if err != nil || rel == nil || rel.Version != "0.6.0" {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		if elapsed > 2*time.Second {
+			t.Fatalf("Check took %s, expected cut-off near secondaryGrace (80ms)", elapsed)
+		}
+		// Give server handler a brief moment to observe cancellation.
+		deadline := time.Now().Add(time.Second)
+		for !secondaryCanceled.Load() && time.Now().Before(deadline) {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if !secondaryCanceled.Load() {
+			t.Fatal("expected blocked secondary feed request to be canceled after grace period")
+		}
+	})
+
+	t.Run("mirror_fails_slow_github_still_succeeds", func(t *testing.T) {
+		mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "mirror down", http.StatusServiceUnavailable)
+		}))
+		defer mirror.Close()
+
+		slowGH := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-time.After(150 * time.Millisecond):
+			case <-r.Context().Done():
+				return
+			}
+			_ = json.NewEncoder(w).Encode(releaseFeed{TagName: "v0.6.0"})
+		}))
+		defer slowGH.Close()
+
+		u := &releaseUpdater{
+			feeds:          []string{mirror.URL, slowGH.URL},
+			currentVersion: func() string { return "0.5.0" },
+			goos:           "darwin",
+			goarch:         "arm64",
+			allowAnyHost:   true,
+			secondaryGrace: 40 * time.Millisecond,
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil || rel.Version != "0.6.0" {
+			t.Fatalf("Check should wait for GitHub when primary mirror failed: rel=%+v err=%v", rel, err)
+		}
+	})
+}
+
+func TestReleaseUpdaterRefreshesMirrorBeforeInstall(t *testing.T) {
+	t.Parallel()
+
+	t.Run("windows_upgrades_github_cached_release_to_mirror_on_install", func(t *testing.T) {
+		pubB64, priv := newTestUpdateKeyPair(t)
+		installerName := "jvideo-setup-0.6.0-amd64.exe"
+		mirrorPayload := []byte("fresh-mirror-payload-0.6.0")
+		ghPayload := []byte("slow-github-payload-0.6.0")
+
+		makeMeta := func(data []byte) ([]byte, []byte) {
+			sum := sha256.Sum256(data)
+			sums := []byte(fmt.Sprintf("%x  %s\n", sum, installerName))
+			return sums, []byte(signTestChecksum(priv, sums))
+		}
+		mirrorSums, mirrorSig := makeMeta(mirrorPayload)
+		ghSums, ghSig := makeMeta(ghPayload)
+
+		var mirrorSynced atomic.Bool
+		var mirrorDownloads, ghDownloads atomic.Int32
+
+		var mirrorSrv *httptest.Server
+		mirrorSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/latest.json":
+				if !mirrorSynced.Load() {
+					_ = json.NewEncoder(w).Encode(releaseFeed{TagName: "v0.4.0"})
+					return
+				}
+				_ = json.NewEncoder(w).Encode(releaseFeed{
+					TagName: "v0.6.0",
+					Assets: []releaseAsset{
+						{Name: installerName, Size: int64(len(mirrorPayload)), BrowserDownloadURL: mirrorSrv.URL + "/files/" + installerName},
+						{Name: checksumAssetName, Size: int64(len(mirrorSums)), BrowserDownloadURL: mirrorSrv.URL + "/files/" + checksumAssetName},
+						{Name: signatureAssetName, Size: int64(len(mirrorSig)), BrowserDownloadURL: mirrorSrv.URL + "/files/" + signatureAssetName},
+					},
+				})
+			case "/files/" + checksumAssetName:
+				_, _ = w.Write(mirrorSums)
+			case "/files/" + signatureAssetName:
+				_, _ = w.Write(mirrorSig)
+			case "/files/" + installerName:
+				mirrorDownloads.Add(1)
+				w.Header().Set("Content-Length", fmt.Sprint(len(mirrorPayload)))
+				_, _ = w.Write(mirrorPayload)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer mirrorSrv.Close()
+
+		var ghSrv *httptest.Server
+		ghSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/latest.json":
+				_ = json.NewEncoder(w).Encode(releaseFeed{
+					TagName: "v0.6.0",
+					Assets: []releaseAsset{
+						{Name: installerName, Size: int64(len(ghPayload)), BrowserDownloadURL: ghSrv.URL + "/files/" + installerName},
+						{Name: checksumAssetName, Size: int64(len(ghSums)), BrowserDownloadURL: ghSrv.URL + "/files/" + checksumAssetName},
+						{Name: signatureAssetName, Size: int64(len(ghSig)), BrowserDownloadURL: ghSrv.URL + "/files/" + signatureAssetName},
+					},
+				})
+			case "/files/" + checksumAssetName:
+				_, _ = w.Write(ghSums)
+			case "/files/" + signatureAssetName:
+				_, _ = w.Write(ghSig)
+			case "/files/" + installerName:
+				ghDownloads.Add(1)
+				w.Header().Set("Content-Length", fmt.Sprint(len(ghPayload)))
+				_, _ = w.Write(ghPayload)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer ghSrv.Close()
+
+		var launched string
+		u := &releaseUpdater{
+			feeds:          []string{mirrorSrv.URL + "/latest.json", ghSrv.URL + "/latest.json"},
+			currentVersion: func() string { return "0.4.0" },
+			goos:           "windows",
+			goarch:         "amd64",
+			packaged:       func() bool { return true },
+			httpClient:     mirrorSrv.Client(),
+			allowAnyHost:   true,
+			publicKey:      pubB64,
+			tempDir:        t.TempDir(),
+			launchSetup:    func(p string) error { launched = p; return nil },
+		}
+
+		// Mirror lags behind during Check -> release discovered via GitHub.
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil || rel.Version != "0.6.0" {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+
+		// Mirror finishes syncing before user clicks install.
+		mirrorSynced.Store(true)
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("install failed: %v", err)
+		}
+		if mirrorDownloads.Load() != 1 || ghDownloads.Load() != 0 {
+			t.Fatalf("expected download from refreshed mirror, got mirror=%d github=%d", mirrorDownloads.Load(), ghDownloads.Load())
+		}
+		got, err := os.ReadFile(launched)
+		if err != nil || !bytes.Equal(got, mirrorPayload) {
+			t.Fatalf("launched payload mismatch: err=%v got=%q", err, got)
+		}
+	})
+
+	t.Run("darwin_upgrades_github_cached_release_to_mirror_dmg_on_open", func(t *testing.T) {
+		var mirrorSynced atomic.Bool
+		mirrorDMG := "https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-0.6.0-arm64.dmg"
+		ghDMG := "https://github.com/deepfry666/jvideo/releases/download/v0.6.0/jvideo-0.6.0-arm64.dmg"
+
+		mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			if !mirrorSynced.Load() {
+				_ = json.NewEncoder(w).Encode(releaseFeed{TagName: "v0.4.0"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(releaseFeed{
+				TagName: "v0.6.0",
+				Assets:  []releaseAsset{{Name: "jvideo-0.6.0-arm64.dmg", BrowserDownloadURL: mirrorDMG}},
+			})
+		}))
+		defer mirrorSrv.Close()
+
+		ghSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(releaseFeed{
+				TagName: "v0.6.0",
+				Assets:  []releaseAsset{{Name: "jvideo-0.6.0-arm64.dmg", BrowserDownloadURL: ghDMG}},
+			})
+		}))
+		defer ghSrv.Close()
+
+		var opened string
+		u := &releaseUpdater{
+			feeds:          []string{mirrorSrv.URL, ghSrv.URL},
+			currentVersion: func() string { return "0.4.0" },
+			goos:           "darwin",
+			goarch:         "arm64",
+			allowAnyHost:   true,
+			openURL:        func(raw string) error { opened = raw; return nil },
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil || rel.pageURL != ghDMG {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		mirrorSynced.Store(true)
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("open failed: %v", err)
+		}
+		if opened != mirrorDMG {
+			t.Fatalf("expected refreshed mirror DMG %q, opened %q", mirrorDMG, opened)
+		}
+	})
+}
+
+func TestReleaseUpdaterRangeParallelDownload(t *testing.T) {
+	t.Parallel()
+
+	pubB64, priv := newTestUpdateKeyPair(t)
+	installerName := "jvideo-setup-0.7.0-amd64.exe"
+	payload := make([]byte, 32*1024+137) // non-multiple of 4 to test uneven chunk sizes
+	for i := range payload {
+		payload[i] = byte((i*31 + i/17) & 0xff)
+	}
+	sumBytes := sha256.Sum256(payload)
+	sums := []byte(fmt.Sprintf("%x  %s\n", sumBytes, installerName))
+	sig := []byte(signTestChecksum(priv, sums))
+
+	newRangeServer := func(t *testing.T, handler http.HandlerFunc) *httptest.Server {
+		t.Helper()
+		var srv *httptest.Server
+		srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/latest.json":
+				_ = json.NewEncoder(w).Encode(releaseFeed{
+					TagName: "v0.7.0",
+					Assets: []releaseAsset{
+						{Name: installerName, Size: int64(len(payload)), BrowserDownloadURL: srv.URL + "/files/" + installerName},
+						{Name: checksumAssetName, Size: int64(len(sums)), BrowserDownloadURL: srv.URL + "/files/" + checksumAssetName},
+						{Name: signatureAssetName, Size: int64(len(sig)), BrowserDownloadURL: srv.URL + "/files/" + signatureAssetName},
+					},
+				})
+			case "/files/" + checksumAssetName:
+				_, _ = w.Write(sums)
+			case "/files/" + signatureAssetName:
+				_, _ = w.Write(sig)
+			case "/files/" + installerName:
+				handler(w, r)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	t.Run("parallel_range_download_reassembles_and_verifies_sha256", func(t *testing.T) {
+		var rangeHits atomic.Int32
+		srv := newRangeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Range") != "" {
+				rangeHits.Add(1)
+			}
+			w.Header().Set("ETag", `"v070-etag"`)
+			http.ServeContent(w, r, installerName, time.Unix(1700000000, 0), bytes.NewReader(payload))
+		})
+		var launched string
+		u := &releaseUpdater{
+			feeds:                 []string{srv.URL + "/latest.json"},
+			currentVersion:        func() string { return "0.6.0" },
+			goos:                  "windows",
+			goarch:                "amd64",
+			packaged:              func() bool { return true },
+			httpClient:            srv.Client(),
+			allowAnyHost:          true,
+			publicKey:             pubB64,
+			tempDir:               t.TempDir(),
+			downloadWorkers:       4,
+			minRangeDownloadBytes: 4096,
+			launchSetup:           func(p string) error { launched = p; return nil },
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		var prevDone int64
+		var sawFinal bool
+		if err := rel.install(context.Background(), func(done, total int64) {
+			if done < prevDone {
+				t.Errorf("progress went backwards: %d < %d", done, prevDone)
+			}
+			prevDone = done
+			if total > 0 && done == total {
+				sawFinal = true
+			}
+		}); err != nil {
+			t.Fatalf("parallel range install failed: %v", err)
+		}
+		if rangeHits.Load() < 4 {
+			t.Fatalf("expected >=4 range requests, got %d", rangeHits.Load())
+		}
+		if !sawFinal || launched == "" {
+			t.Fatalf("missing final progress or launch: sawFinal=%v launched=%q", sawFinal, launched)
+		}
+		got, err := os.ReadFile(launched)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("reassembled payload mismatch: err=%v len=%d want=%d", err, len(got), len(payload))
+		}
+	})
+
+	t.Run("range_chunk_midstream_drop_retries_and_succeeds", func(t *testing.T) {
+		var droppedOnce atomic.Bool
+		var rangeHits atomic.Int32
+		srv := newRangeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			rng := r.Header.Get("Range")
+			if rng == "" {
+				http.ServeContent(w, r, installerName, time.Unix(1700000000, 0), bytes.NewReader(payload))
+				return
+			}
+			rangeHits.Add(1)
+			// Parse bytes=start-end and truncate one non-zero chunk once to trigger resume retry.
+			spec := strings.TrimPrefix(rng, "bytes=")
+			sStr, eStr, _ := strings.Cut(spec, "-")
+			var start, end int64
+			_, _ = fmt.Sscanf(sStr+"-"+eStr, "%d-%d", &start, &end)
+			if start > 0 && droppedOnce.CompareAndSwap(false, true) {
+				fullLen := end - start + 1
+				half := fullLen / 2
+				w.Header().Set("ETag", `"v070-retry"`)
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+				w.Header().Set("Content-Length", fmt.Sprint(fullLen))
+				w.WriteHeader(http.StatusPartialContent)
+				_, _ = w.Write(payload[start : start+half])
+				return // close early -> client gets unexpected EOF and resumes from start+half
+			}
+			w.Header().Set("ETag", `"v070-retry"`)
+			http.ServeContent(w, r, installerName, time.Unix(1700000000, 0), bytes.NewReader(payload))
+		})
+		var launched string
+		u := &releaseUpdater{
+			feeds:                 []string{srv.URL + "/latest.json"},
+			currentVersion:        func() string { return "0.6.0" },
+			goos:                  "windows",
+			goarch:                "amd64",
+			packaged:              func() bool { return true },
+			httpClient:            srv.Client(),
+			allowAnyHost:          true,
+			publicKey:             pubB64,
+			tempDir:               t.TempDir(),
+			downloadWorkers:       4,
+			minRangeDownloadBytes: 4096,
+			launchSetup:           func(p string) error { launched = p; return nil },
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("chunk retry install failed: %v", err)
+		}
+		if !droppedOnce.Load() || rangeHits.Load() < 5 {
+			t.Fatalf("expected truncated chunk + retry (>=5 hits), dropped=%v hits=%d", droppedOnce.Load(), rangeHits.Load())
+		}
+		got, err := os.ReadFile(launched)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("resumed payload mismatch: err=%v len=%d want=%d", err, len(got), len(payload))
+		}
+	})
+
+	t.Run("server_ignoring_range_falls_back_to_single_stream", func(t *testing.T) {
+		var hits atomic.Int32
+		srv := newRangeServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			hits.Add(1)
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			_, _ = w.Write(payload)
+		})
+		var launched string
+		u := &releaseUpdater{
+			feeds:                 []string{srv.URL + "/latest.json"},
+			currentVersion:        func() string { return "0.6.0" },
+			goos:                  "windows",
+			goarch:                "amd64",
+			packaged:              func() bool { return true },
+			httpClient:            srv.Client(),
+			allowAnyHost:          true,
+			publicKey:             pubB64,
+			tempDir:               t.TempDir(),
+			downloadWorkers:       4,
+			minRangeDownloadBytes: 4096,
+			launchSetup:           func(p string) error { launched = p; return nil },
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("200 OK fallback install failed: %v", err)
+		}
+		if hits.Load() != 1 {
+			t.Fatalf("expected single GET without wasted retry when server ignores Range, got %d hits", hits.Load())
+		}
+		got, err := os.ReadFile(launched)
+		if err != nil || !bytes.Equal(got, payload) {
+			t.Fatalf("payload mismatch: err=%v", err)
+		}
+	})
+
+	t.Run("range_etag_mismatch_aborts_and_falls_back_to_next_source", func(t *testing.T) {
+		primary := newRangeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			rng := r.Header.Get("Range")
+			if strings.HasPrefix(rng, "bytes=0-") {
+				w.Header().Set("ETag", `"etag-a"`)
+			} else {
+				w.Header().Set("ETag", `"etag-b"`)
+			}
+			http.ServeContent(w, r, installerName, time.Unix(1700000000, 0), bytes.NewReader(payload))
+		})
+		var fallbackHits atomic.Int32
+		fallback := newRangeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			fallbackHits.Add(1)
+			w.Header().Set("ETag", `"etag-ok"`)
+			http.ServeContent(w, r, installerName, time.Unix(1700000000, 0), bytes.NewReader(payload))
+		})
+		var launched string
+		u := &releaseUpdater{
+			feeds:                 []string{primary.URL + "/latest.json", fallback.URL + "/latest.json"},
+			currentVersion:        func() string { return "0.6.0" },
+			goos:                  "windows",
+			goarch:                "amd64",
+			packaged:              func() bool { return true },
+			httpClient:            fallback.Client(),
+			allowAnyHost:          true,
+			publicKey:             pubB64,
+			tempDir:               t.TempDir(),
+			downloadWorkers:       4,
+			minRangeDownloadBytes: 4096,
+			launchSetup:           func(p string) error { launched = p; return nil },
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("expected fallback after ETag mismatch: %v", err)
+		}
+		if fallbackHits.Load() < 4 || launched == "" {
+			t.Fatalf("expected fallback source to complete parallel download: hits=%d launched=%q", fallbackHits.Load(), launched)
+		}
+	})
+
+	t.Run("range_parallel_stall_aborts_and_falls_back", func(t *testing.T) {
+		stalled := newRangeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			rng := r.Header.Get("Range")
+			if strings.HasPrefix(rng, "bytes=0-") {
+				http.ServeContent(w, r, installerName, time.Unix(1700000000, 0), bytes.NewReader(payload))
+				return
+			}
+			// Stall non-zero chunks after headers.
+			spec := strings.TrimPrefix(rng, "bytes=")
+			sStr, eStr, _ := strings.Cut(spec, "-")
+			var start, end int64
+			_, _ = fmt.Sscanf(sStr+"-"+eStr, "%d-%d", &start, &end)
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.Header().Set("Content-Length", fmt.Sprint(end-start+1))
+			w.WriteHeader(http.StatusPartialContent)
+			if fl, ok := w.(http.Flusher); ok {
+				fl.Flush()
+			}
+			<-r.Context().Done()
+		})
+		healthy := newRangeServer(t, func(w http.ResponseWriter, r *http.Request) {
+			http.ServeContent(w, r, installerName, time.Unix(1700000000, 0), bytes.NewReader(payload))
+		})
+		var launched string
+		u := &releaseUpdater{
+			feeds:                 []string{stalled.URL + "/latest.json", healthy.URL + "/latest.json"},
+			currentVersion:        func() string { return "0.6.0" },
+			goos:                  "windows",
+			goarch:                "amd64",
+			packaged:              func() bool { return true },
+			httpClient:            healthy.Client(),
+			allowAnyHost:          true,
+			publicKey:             pubB64,
+			tempDir:               t.TempDir(),
+			downloadWorkers:       4,
+			minRangeDownloadBytes: 4096,
+			bodyStallTimeout:      80 * time.Millisecond,
+			launchSetup:           func(p string) error { launched = p; return nil },
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatalf("expected fallback after parallel range stall: %v", err)
+		}
+		if launched == "" {
+			t.Fatal("healthy fallback did not launch")
+		}
+	})
+}
+
+func TestUpdateDialogShowsSourceAndSpeed(t *testing.T) {
+	doneCh := make(chan struct{})
+	a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 16)})
+	a.upd.found = &release{
+		Version: "0.7.0",
+		Notes:   "- 多段并发加速下载",
+		installEx: func(ctx context.Context, progress func(done, total int64), onSource func(source string)) error {
+			onSource("国内镜像")
+			time.Sleep(120 * time.Millisecond)
+			progress(14<<20, 28<<20)
+			select {
+			case <-doneCh:
+				return errors.New("stop")
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	a.upd.dialogOpen = true
+	tt := newTester(a)
+	tt.Frame()
+
+	if err := tt.Click("更新并重启"); err != nil {
+		t.Fatal(err)
+	}
+	// Wait for both onSource and progress posts.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		drainPosted(t, a.posted)
+		tt.Frame()
+		if a.upd.source == "国内镜像" && a.upd.speedBPS > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !tt.HasText("来源：国内镜像") || !tt.HasText("正在下载更新…") || !tt.HasText("50%") {
+		t.Fatalf("expected source and progress in dialog: source=%q speed=%d texts=%q", a.upd.source, a.upd.speedBPS, tt.Texts())
+	}
+	hasTransferSpeed := false
+	for _, txt := range tt.Texts() {
+		if strings.Contains(txt, "14.0 / 28.0 MB") && strings.Contains(txt, "/s") {
+			hasTransferSpeed = true
+			break
+		}
+	}
+	if !hasTransferSpeed {
+		t.Fatalf("expected transfer size and speed in dialog texts: %q", tt.Texts())
+	}
+
+	setUILang(langEnglish)
+	t.Cleanup(func() { setUILang(langChinese) })
+	tt.Frame()
+	if !tt.HasText("Source: CN mirror") {
+		t.Fatalf("expected English source translation, texts=%q", tt.Texts())
+	}
+
+	close(doneCh)
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		drainPosted(t, a.posted)
+		if !a.upd.busy {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

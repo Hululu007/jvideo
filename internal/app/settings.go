@@ -2393,7 +2393,7 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 			row("发布页面", "在浏览器中查看 Jvideo 正式版与完整更新日志", func() {
 				if ui.Button(c.Key("update-open-releases"), tl("打开发布页")).Clicked() {
-					if err := mygo.Shell.OpenExternal(defaultReleasesPageURL); err != nil {
+					if err := mygo.Shell.OpenExternal(defaultWebsiteURL); err != nil {
 						a.toast = "无法打开发布页：" + err.Error()
 					}
 				}

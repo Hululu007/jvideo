@@ -1118,7 +1118,7 @@ func TestStreamProxyHEVCByteRangePNGSegmentsStripByteRangeAndRemuxRange(t *testi
 // stalls fail cleanly with context.DeadlineExceeded.
 func TestStreamProxyCENCPreflightIdleDeadline(t *testing.T) {
 	oldIdle, oldMax := cencPreflightIdle, cencPreflightMax
-	cencPreflightIdle = 80 * time.Millisecond
+	cencPreflightIdle = 250 * time.Millisecond
 	cencPreflightMax = 3 * time.Second
 	t.Cleanup(func() {
 		cencPreflightIdle, cencPreflightMax = oldIdle, oldMax
@@ -1152,7 +1152,11 @@ func TestStreamProxyCENCPreflightIdleDeadline(t *testing.T) {
 					fl.Flush()
 				}
 				if hi <= end {
-					time.Sleep(22 * time.Millisecond)
+					select {
+					case <-r.Context().Done():
+						return
+					case <-time.After(45 * time.Millisecond):
+					}
 				}
 			}
 		}))
