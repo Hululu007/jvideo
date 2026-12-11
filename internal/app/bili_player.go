@@ -1275,12 +1275,15 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 							minTriedQN = cand.Video.ID
 						}
 						dashSrc.Duration = cur.Duration
+						// SplitAudio: on Windows, play DASH audio via mygo/audio so
+						// hold-boost speed changes and +5s seeks do not stall Media Foundation (#475).
 						opts := media.StreamOptions{
-							Headers:   cur.MediaHeaders,
-							Client:    svc.MediaClient(),
-							DASH:      dashSrc,
-							Loudness:  cur.Loudness,
-							FastRates: fastRates,
+							Headers:    cur.MediaHeaders,
+							Client:     svc.MediaClient(),
+							DASH:       dashSrc,
+							Loudness:   cur.Loudness,
+							SplitAudio: true,
+							FastRates:  fastRates,
 						}
 						attemptCtx := ctx
 						var attemptCancel context.CancelFunc
@@ -1340,9 +1343,10 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 				// Last-resort fallback to single-file durl when DASH fails on all tracks.
 				if lastErr != nil && pb.DurlURL != "" && ctx.Err() == nil {
 					opts := media.StreamOptions{
-						Headers:  pb.MediaHeaders,
-						Client:   svc.MediaClient(),
-						Loudness: pb.Loudness,
+						Headers:       pb.MediaHeaders,
+						Client:        svc.MediaClient(),
+						Loudness:      pb.Loudness,
+						SplitMP4Audio: true,
 					}
 					for i, u := range biliOrderedMediaURLs(pb.DurlURL, pb.DurlBackupURLs) {
 						if ctx.Err() != nil {
@@ -1370,9 +1374,10 @@ func (a *app) biliLoadStream(bp *biliPlayer, cid int64, resume time.Duration) {
 			} else {
 				candidates := biliOrderedMediaURLs(pb.URL, pb.BackupURLs)
 				opts := media.StreamOptions{
-					Headers:  pb.MediaHeaders,
-					Client:   svc.MediaClient(),
-					Loudness: pb.Loudness,
+					Headers:       pb.MediaHeaders,
+					Client:        svc.MediaClient(),
+					Loudness:      pb.Loudness,
+					SplitMP4Audio: true,
 				}
 				var lastErr error
 				for i, u := range candidates {
@@ -1926,11 +1931,15 @@ func (a *app) biliTryFallbackDASH(bp *biliPlayer) {
 	openFn := a.biliStreamOpener(bp.video.BVID)
 	accelize := a.biliAccelStart(bp)
 
+	fastRates := bp.fastRates
 	go func() {
 		opts := media.StreamOptions{
-			Headers:  nextPB.MediaHeaders,
-			Client:   svc.MediaClient(),
-			Loudness: nextPB.Loudness,
+			Headers:       nextPB.MediaHeaders,
+			Client:        svc.MediaClient(),
+			Loudness:      nextPB.Loudness,
+			SplitAudio:    !useDurl,
+			SplitMP4Audio: useDurl,
+			FastRates:     fastRates,
 		}
 		targetURL := nextPB.URL
 		if !useDurl {
@@ -2987,17 +2996,20 @@ func (a *app) biliProgress(c *ui.Context, bp *biliPlayer, at, dur time.Duration)
 // biliFly is the bullet comments flying over bp's picture, w×h, for a
 // frame late as danmakuLayer gives it.
 func (a *app) biliFly(bp *biliPlayer, w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+	rate := a.biliRateFor(bp)
+	if rate <= 0 {
+		rate = 1
+	}
 	if bp.seeking && bp.isSeeking() {
-		flying, _ := flyDanmakuArea(a, &bp.dm, bp.danmaku, func(d bili.Danmaku) dy.Danmaku {
+		flying, _ := flyDanmakuAreaForRate(a, &bp.dm, bp.danmaku, func(d bili.Danmaku) dy.Danmaku {
 			return dy.Danmaku{At: d.At, Text: d.Text}
-		}, bp.seekTo, w, h, dmPointer{})
+		}, bp.seekTo, w, h, rate, dmPointer{})
 		return flying, seekPollEvery
 	}
-	rate := a.biliRateFor(bp)
 	t := bp.at() - time.Duration(float64(late)*rate)
-	flying, next := flyDanmakuArea(a, &bp.dm, bp.danmaku, func(d bili.Danmaku) dy.Danmaku {
+	flying, next := flyDanmakuAreaForRate(a, &bp.dm, bp.danmaku, func(d bili.Danmaku) dy.Danmaku {
 		return dy.Danmaku{At: d.At, Text: d.Text}
-	}, t, w, h, pt)
+	}, t, w, h, rate, pt)
 	if next > 0 {
 		next = time.Duration(float64(next) / rate)
 	}

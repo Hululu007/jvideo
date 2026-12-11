@@ -1434,7 +1434,7 @@ func (a *app) biliOpenLocalStream(bp *biliPlayer, resume time.Duration) {
 	pauseOnOpen := a.pauseOnOpen()
 
 	go func() {
-		pl, err := openFn(ctx, playURL, media.StreamOptions{}, native)
+		pl, err := openFn(ctx, playURL, media.StreamOptions{SplitMP4Audio: true}, native)
 		a.post(func() {
 			if a.bili != b || b.player != bp || bp.loadGen != gen || ctx.Err() != nil {
 				pl.close()
