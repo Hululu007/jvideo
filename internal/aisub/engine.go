@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
 	"douyin/internal/media"
@@ -18,7 +19,9 @@ type subtitleAudio interface {
 }
 
 type subtitleEngine struct {
-	openAudio func(context.Context, StreamSource) (subtitleAudio, error)
+	openAudio  func(context.Context, StreamSource) (subtitleAudio, error)
+	freeHTTP   *http.Client
+	retryDelay time.Duration
 }
 
 // NewEngine connects subtitle sessions to the playback proxy and desktop decoders.
@@ -35,10 +38,10 @@ func (e subtitleEngine) Start(ctx context.Context, cfg Config, src StreamSource,
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	return newSession(ctx, cfg, src, e.openAudio, onUpdate), nil
+	return newSession(ctx, cfg, src, e.openAudio, e.freeHTTP, e.retryDelay, onUpdate), nil
 }
 
-func (subtitleEngine) TestConfig(ctx context.Context, cfg Config) (string, error) {
+func (e subtitleEngine) TestConfig(ctx context.Context, cfg Config) (string, error) {
 	cfg = cfg.Normalized()
 	if err := cfg.Validate(); err != nil {
 		return "", err
@@ -53,13 +56,25 @@ func (subtitleEngine) TestConfig(ctx context.Context, cfg Config) (string, error
 	if err != nil {
 		return "", err
 	}
-	if cfg.TranslateMode == TranslateLLM {
+	switch cfg.TranslateMode {
+	case TranslateLLM:
 		if _, err := translateLLM(ctx, client, cfg, nil, []string{"Hello."}); err != nil {
 			return "", err
 		}
 		return "语音识别和 AI 翻译接口连接成功", nil
+	case TranslateFree:
+		probeText, probeSource := "Hello.", "en"
+		if languageCode(cfg.TargetLang) == "en" {
+			probeText, probeSource = "Bonjour.", "fr"
+		}
+		res, err := newFreeTranslator(freeTranslationClient(e.freeHTTP, 4*time.Second)).translateLines(ctx, []string{probeText}, probeSource, cfg.TargetLang)
+		if err != nil || len(res) == 0 || strings.TrimSpace(res[0]) == "" {
+			return "", errors.New("语音识别可用，但内置免费翻译连接失败，请检查海外代理或改用自定义 AI 翻译")
+		}
+		return "语音识别和免费翻译连接成功", nil
+	default:
+		return "语音识别接口连接成功", nil
 	}
-	return "语音识别接口连接成功", nil
 }
 
 var systemClient = func() *http.Client {
