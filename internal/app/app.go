@@ -406,6 +406,7 @@ type app struct {
 
 	speeds              [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
 	speedStep           float64            // 调速步进, one of speedSteps; 0 for the default
+	boostRate           float64            // 长按前进倍速, one of boostRates; 0 for the default (#518)
 	keys                keyBindings        // every action's keys (shortcuts.go); zero for the defaults
 	keyOverrides        map[string]string
 	keyRec              *keyRecording     // 快捷键 waiting for a key, nil otherwise
