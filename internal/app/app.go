@@ -644,6 +644,10 @@ type app struct {
 	settingsDirtyAt      time.Time
 	settingsPending      settings
 	settingsPendingValid bool
+	// settingsLoadBlocked is the settings file that existed but could not be
+	// read at startup (nor recovered from its .bak): saving defaults over it
+	// would wipe the user's settings, so writes to it are held back (#504).
+	settingsLoadBlocked string
 
 	hub    *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
 	hubUI  hubUIState // its 历史 / 全部来源搜索 panel
@@ -4789,6 +4793,7 @@ func Run() error {
 	a.openLivePhoto = a.openLiveClip
 	a.web.a = a
 	a.loadSettings(settingsFile())
+	log.Printf("settings: portable=%v path=%s", portableConfigRoot() != "", a.settingsFile)
 	if applySoftwareRenderEnv(runtime.GOOS, a.softwareRender) {
 		log.Print("jvideo: software UI rendering enabled (MYGO_GPU=0)")
 	}
@@ -4903,6 +4908,11 @@ func Run() error {
 		a.followWhileMinimized(a.win)
 		a.win.OnMinimize(func() { a.post(a.minimizedToTray) }) // out of the minimize's own messages
 		a.win.OnClosed(func() {
+			// Flush settings before closing players and WebViews so a slow
+			// teardown cannot drop pending changes (#504).
+			if err := a.flushSettings(); err != nil {
+				log.Printf("settings: flush on close: %v", err)
+			}
 			a.quitting = true
 			a.blurResume, a.blurPip = nil, false
 			a.unregisterBossKey()

@@ -986,6 +986,11 @@ func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
 			}
 		}
 	}
+	// Persist settings when hiding to tray so an installer closing the main
+	// window and later terminating the tray process cannot lose them (#504).
+	if err := a.flushSettings(); err != nil {
+		log.Printf("settings: flush on hide to tray: %v", err)
+	}
 	a.setInTray(true)
 	a.trayHibernated = !keepPlaying
 	if a.tray != nil {
