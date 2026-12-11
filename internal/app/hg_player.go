@@ -2052,7 +2052,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		bounds := box.Bounds()
 		now := c.Now()
 		px, py, over := box.PointerPosition()
-		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
+		overBar := over && bounds.H > 0 && py >= bounds.H-72
 		overOverlay := over && !a.clear && hp.hud.overlayHovered
 		pinned := hp.paused || hp.dragging ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
@@ -2399,11 +2399,15 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 	}
 	fit := a.fitFor(c, hp.pl.vp, w, base, a.drawerPanel(&hp.drawerOpen, hgDrawerWidth))
 	widths := hgBarWidth
+	if !a.canShowRotateButton() {
+		widths[hgBarRotate] = 0
+	}
 	if portrait {
 		widths[hgBarPortrait] = 0
 		widths[hgBarSplit] = 0
 		widths[hgBarPip] = 0
 		widths[hgBarExt] = 0
+		widths[hgBarRotate] = 0
 	}
 	show := fitBar(w-fit.width(), base, widths[:])
 	col := ui.Column(c.Key("hg-controls")).Absolute().Left(0).Right(0).Bottom(0).
@@ -2498,6 +2502,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				if iconButton(c.Key("hg-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
 					a.toggleTheater()
 				}
+				if show[hgBarRotate] {
+					a.rotateVideoButton(c)
+				}
 				full := a.fullScreen()
 				if iconButton(c.Key("hg-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
 					a.toggleFullScreen()
@@ -2518,7 +2525,6 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				}
 			}
 		})
-		a.rotateVideoButton(c, rotationVODBottom)
 	})
 }
 
@@ -2544,21 +2550,26 @@ const (
 	hgBarInput
 	hgBarDownload // 下载这一集 (#315), first to give way: 选集's 下载全部 and the shortcut also save
 	hgBarStealth  // 隐身模式 (#370), gives way on narrow stages before 弹幕 input
+	hgBarRotate
 	hgBarItems
 )
 
 // hgBarWidth is how much of the bar each takes with the gap before it, as
 // laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
 // 弹幕 input as Douyin's barInput).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 36, 49, 49, 36, 76, 49, 34, 73, 270, 36, 36}
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 36, 49, 49, 36, 76, 49, 34, 73, 270, 36, 36, rotationButtonSize + 4}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.
 const hgBarBase = 20 + 32 + 88 + 33 + 32 + 32 + 5*4 + 8
 
 // hgBarFit is which items a bar w wide shows.
-func hgBarFit(w float32) []bool {
-	return fitBar(w, hgBarBase, hgBarWidth[:])
+func hgBarFit(w float32, canRotate bool) []bool {
+	widths := hgBarWidth
+	if !canRotate {
+		widths[hgBarRotate] = 0
+	}
+	return fitBar(w, hgBarBase, widths[:])
 }
 
 // fitBar is which of a bar's items show in w: as many as fit after base,

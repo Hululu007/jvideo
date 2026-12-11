@@ -1469,7 +1469,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		now := c.Now()
 		px, py, over := box.PointerPosition()
-		overBar := over && bounds.H > 0 && (py >= bounds.H-68 || a.overVideoRotation(px, py, bounds, onOff(s.v.Live != nil, rotationLiveBottom, rotationVODBottom)))
+		overBar := over && bounds.H > 0 && py >= bounds.H-68
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
 		autoHide := a.autoHideHUD || a.clear
 		pinned := !autoHide || (!a.clear && s.descOpen) || a.paused || a.dragging || a.listen || a.pipOn ||
@@ -1968,7 +1968,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	fit := a.fitFor(c, s.vp, w, base, a.commentsPanel(c))
 	ordered := len(a.pages) > 0 && a.cur().ordered()
 	hasChapters := !live && !s.v.IsAlbum() && len(s.v.Chapters) > 0
-	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait, ordered, hasChapters, !a.dyScale.isDefault())
+	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait, ordered, hasChapters, !a.dyScale.isDefault(), a.canShowRotateButton())
 	of := slotDuration(s)
 	shown := at
 	if !live && a.dragging {
@@ -2101,13 +2101,15 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 				if iconButton(c.Key("theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
 					a.toggleTheater()
 				}
+				if show[barRotate] {
+					a.rotateVideoButton(c)
+				}
 				full := a.fullScreen()
 				if iconButton(c.Key("full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
 					a.toggleFullScreen()
 				}
 			}
 		})
-		a.rotateVideoButton(c, onOff(live, rotationLiveBottom, rotationVODBottom))
 	})
 }
 
@@ -2130,6 +2132,7 @@ const (
 	barPip
 	barPortrait
 	barLater
+	barRotate
 	barInput
 	barDanmakuSet
 	barStealth // 隐身模式 (#370)
@@ -2152,6 +2155,7 @@ var barWidth = [barItems]float32{
 	barPip:        39,
 	barPortrait:   39,
 	barLater:      39,
+	barRotate:     rotationButtonSize + 6,
 	barInput:      270,
 	barDanmakuSet: 36,
 	barStealth:    39,
@@ -2162,11 +2166,11 @@ var barWidth = [barItems]float32{
 // drops the least needed first rather than pushing 全屏 out of sight. A
 // live stream's bar has its own few, and none of the rest; before the bar
 // is laid out (w 0) all show. 倒序 shows in an ordered page alone.
-func barFit(w float32, live, canSkipLive, ordered, hasChapters, scaleExpanded bool) (show [barItems]bool) {
-	return barFitWithBase(w, barBase(live), live, canSkipLive, false, ordered, hasChapters, scaleExpanded)
+func barFit(w float32, live, canSkipLive, ordered, hasChapters, scaleExpanded, canRotate bool) (show [barItems]bool) {
+	return barFitWithBase(w, barBase(live), live, canSkipLive, false, ordered, hasChapters, scaleExpanded, canRotate)
 }
 
-func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasChapters, scaleExpanded bool) (show [barItems]bool) {
+func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasChapters, scaleExpanded, canRotate bool) (show [barItems]bool) {
 	room := w - base
 	for it := range barItems {
 		if it == barReverse && (live || !ordered) {
@@ -2175,11 +2179,14 @@ func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasCh
 		if it == barChapters && (live || !hasChapters) {
 			continue
 		}
-		if portrait && (it == barPip || it == barPortrait || it == barStealth || it == barInput) {
+		if it == barRotate && !canRotate {
+			continue
+		}
+		if portrait && (it == barPip || it == barPortrait || it == barStealth || it == barInput || it == barRotate) {
 			continue
 		}
 		if live {
-			okLive := it == barQuality || it == barScale || it == barClear || it == barPip || it == barPortrait || it == barStealth || it == barDanmakuSet ||
+			okLive := it == barQuality || it == barScale || it == barClear || it == barPip || it == barPortrait || it == barRotate || it == barStealth || it == barDanmakuSet ||
 				(portrait && it == barDanmaku) || (canSkipLive && it == barSkipLive)
 			if !okLive {
 				continue

@@ -1018,7 +1018,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 		bounds := box.Bounds()
 		now := c.Now()
 		px, py, over := box.PointerPosition()
-		overBar := over && bounds.H > 0 && (py >= bounds.H-64 || a.overVideoRotation(px, py, bounds, rotationLiveBottom))
+		overBar := over && bounds.H > 0 && py >= bounds.H-64
 		pinned := lp.paused || lp.errMsg != "" || a.pipOn || lp.qualityOpen || lp.volumeOpen || lp.subtitleOpen || lp.dmSettingsOpen || overBar
 		wantControls, hideIn := lp.hud.want(now, px, py, over, pinned)
 		a.clearStage = true
@@ -1149,6 +1149,7 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				biliLiveBarDrawer: onOff(a.theater, float32(63), 0), biliLiveBarSplit: onOff(portrait, float32(0), 38), biliLiveBarPip: onOff(portrait, float32(0), 38), biliLiveBarPortrait: onOff(portrait, float32(0), 38),
 				biliLiveBarExt: onOff(portrait, float32(0), 38),
 				biliLiveBarDanmaku: 38, biliLiveBarQuality: 82, biliLiveBarSubtitle: 49, biliLiveBarReload: 37, biliLiveBarDanmakuSet: 36, biliLiveBarClear: 75,
+				biliLiveBarRotate: onOff(!portrait && a.canShowRotateButton(), float32(rotationButtonSize+6), 0),
 			})
 			bar.Children(func() {
 				if iconButton(c.Key("blive-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "继续", "暂停")).Clicked() {
@@ -1213,6 +1214,9 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 					if iconButton(c.Key("blive-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, "网页全屏").Clicked() {
 						a.toggleTheater()
 					}
+					if show[biliLiveBarRotate] {
+						a.rotateVideoButton(c)
+					}
 					full := a.fullScreen()
 					if iconButton(c.Key("blive-full"), onOff(full, iconShrink, iconExpand), 16, white, "全屏").Clicked() {
 						a.toggleFullScreen()
@@ -1221,7 +1225,6 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 				if a.theater && show[biliLiveBarDrawer] && chip(c.Key("blive-drawer-toggle"), onOff(lp.drawerOpen, "收起栏", "展开栏"), lp.drawerOpen).Label(tl("切换侧栏")).Clicked() {
 					lp.drawerOpen = !lp.drawerOpen
 				}
-				a.rotateVideoButton(c, rotationLiveBottom)
 			})
 		}
 		a.stageIndicator(c)
@@ -1293,6 +1296,7 @@ const (
 	biliLiveBarReload
 	biliLiveBarDanmakuSet
 	biliLiveBarClear
+	biliLiveBarRotate
 )
 
 // biliLiveBarBase is what the live bar always shows: padding, play, volume,
