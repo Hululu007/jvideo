@@ -849,7 +849,22 @@ func (a *app) neteasePlaylistDetailView(c *ui.Context, n *neteaseApp, p *netease
 		return
 	}
 
+	totalTracks := p.totalTrackCount()
+	hasFooter := p.kind == neteasePagePlaylist && len(pl.Tracks) > 0
 	totalRows := 1 + len(pl.Tracks)
+	if hasFooter {
+		totalRows++
+	}
+	if p.kind == neteasePagePlaylist {
+		p.trackList.EndReached = func(int) {
+			if p.remainingTrackCount() > 0 && !p.moreLoading && p.moreErr == "" {
+				a.neteaseLoadMorePlaylistTracks(p)
+			}
+		}
+		p.trackList.NearEnd = 5
+	} else {
+		p.trackList.EndReached = nil
+	}
 	ui.List(c.Key(fmt.Sprintf("npl-tracks:%d:%d", p.kind, pl.ID)), &p.trackList, totalRows, func(row int) {
 		if row == 0 {
 			ui.Column(c.Key("npl-detail-head")).Padding(12, inset+barGutter, 16, inset).Gap(14).Children(func() {
@@ -861,8 +876,8 @@ func (a *app) neteasePlaylistDetailView(c *ui.Context, n *neteaseApp, p *netease
 						if pl.Creator != "" {
 							metaParts = append(metaParts, pl.Creator)
 						}
-						if len(pl.Tracks) > 0 {
-							metaParts = append(metaParts, fmt.Sprintf("%d 首歌曲", len(pl.Tracks)))
+						if totalTracks > 0 {
+							metaParts = append(metaParts, fmt.Sprintf("%d 首歌曲", totalTracks))
 						}
 						if cnt := neteaseFormatCount(pl.PlayCount); cnt != "" {
 							metaParts = append(metaParts, cnt+" 次播放")
@@ -903,6 +918,27 @@ func (a *app) neteasePlaylistDetailView(c *ui.Context, n *neteaseApp, p *netease
 			return
 		}
 		idx := row - 1
+		if hasFooter && idx == len(pl.Tracks) {
+			ui.Row(c.Key("npl-tracks-foot")).Height(52).Padding(0, inset+barGutter, 0, inset).Gap(10).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
+				switch {
+				case p.moreLoading:
+					ui.Text(c, tl("正在加载更多歌曲…")).FontSize(12.5).TextColor(pal.muted)
+				case p.moreErr != "":
+					ui.Text(c, tl("加载更多失败："+p.moreErr)).FontSize(12).TextColor(pal.accent).MaxLines(1)
+					if ui.Button(c.Key("npl-tracks-retry"), tl("重试")).Clicked() {
+						a.neteaseLoadMorePlaylistTracks(p)
+					}
+				case p.remainingTrackCount() > 0:
+					ui.Text(c, tl(fmt.Sprintf("已加载 %d / %d 首", len(pl.Tracks), totalTracks))).FontSize(12).TextColor(pal.faint)
+					if ui.Button(c.Key("npl-tracks-more"), tl("加载更多")).Clicked() {
+						a.neteaseLoadMorePlaylistTracks(p)
+					}
+				default:
+					ui.Text(c, tl(fmt.Sprintf("共 %d 首歌曲", totalTracks))).FontSize(12).TextColor(pal.faint)
+				}
+			})
+			return
+		}
 		a.neteaseTrackRow(c, n, fmt.Sprintf("npl-tr:%d:%d", idx, pl.Tracks[idx].ID), idx, pl.Tracks[idx], pl.Tracks, inset)
 	}).Grow(1).MinHeight(0)
 }
@@ -966,12 +1002,90 @@ func (a *app) neteaseTrackRow(c *ui.Context, n *neteaseApp, key string, idx int,
 	})
 }
 
+type neteaseBarLayout struct {
+	padX         float32
+	gap          float32
+	leftW        float32
+	rightW       float32
+	coverSize    float32
+	transportGap float32
+	scrubberGap  float32
+	rightGap     float32
+	showCover    bool
+	showLike     bool
+	compactRight bool
+}
+
+// neteasePlayerBarLayout computes adaptive widths for the bottom audio player
+// bar so split-screen and narrow windows always keep transport controls and the
+// progress scrubber usable without clipping or overflow.
+func neteasePlayerBarLayout(winW float32) neteaseBarLayout {
+	if winW <= 0 || winW >= 1060 {
+		return neteaseBarLayout{
+			padX:         18,
+			gap:          16,
+			leftW:        260,
+			rightW:       184,
+			coverSize:    48,
+			transportGap: 14,
+			scrubberGap:  10,
+			rightGap:     8,
+			showCover:    true,
+			showLike:     true,
+		}
+	}
+	if winW >= 820 {
+		return neteaseBarLayout{
+			padX:         14,
+			gap:          12,
+			leftW:        210,
+			rightW:       156,
+			coverSize:    44,
+			transportGap: 10,
+			scrubberGap:  8,
+			rightGap:     6,
+			showCover:    true,
+			showLike:     true,
+		}
+	}
+	if winW >= 620 {
+		return neteaseBarLayout{
+			padX:         12,
+			gap:          10,
+			leftW:        156,
+			rightW:       134,
+			coverSize:    40,
+			transportGap: 8,
+			scrubberGap:  6,
+			rightGap:     5,
+			showCover:    true,
+			showLike:     true,
+		}
+	}
+	leftW := max(float32(96), min(float32(140), winW*0.24))
+	return neteaseBarLayout{
+		padX:         8,
+		gap:          8,
+		leftW:        leftW,
+		rightW:       114,
+		coverSize:    36,
+		transportGap: 6,
+		scrubberGap:  6,
+		rightGap:     4,
+		showCover:    winW >= 540,
+		showLike:     winW >= 500,
+		compactRight: true,
+	}
+}
+
 // neteasePlayerBar renders the persistent bottom glass audio player bar.
 func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 	p := n.player
 	if p == nil {
 		return
 	}
+	winW, _ := a.roomSize(c)
+	lay := neteasePlayerBarLayout(winW)
 	cur := p.current
 	pos := a.neteasePosition()
 	dur := a.neteaseDuration()
@@ -981,35 +1095,39 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 		c.After(250 * time.Millisecond)
 	}
 
-	ui.Row(c.Key("netease-player-bar")).Height(neteasePlayerBarH).Padding(0, 18).Gap(16).AlignItems(ui.Center).
+	ui.Row(c.Key("netease-player-bar")).Height(neteasePlayerBarH).Padding(0, lay.padX).Gap(lay.gap).AlignItems(ui.Center).
 		Background(pal.dockTint).Border(1, pal.hairline).ZIndex(45).Children(func() {
 		// Left: cover + title + artist + like
-		ui.Row(c.Key("np-left")).Width(280).Gap(12).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("np-left")).Width(lay.leftW).Shrink(0).Gap(onOff(lay.leftW < 180, float32(8), 12)).AlignItems(ui.Center).Children(func() {
 			if cur == nil {
-				a.neteaseCover(c, n, "", 48, 48, 8)
+				if lay.showCover {
+					a.neteaseCover(c, n, "", lay.coverSize, lay.coverSize, 8)
+				}
 				ui.Column(c).Gap(3).Grow(1).MinWidth(0).Children(func() {
 					ui.Text(c, tl("网易云音乐")).FontSize(13.5).FontWeight(600).TextColor(pal.text).SingleLine()
 					ui.Text(c, tl("点击任意歌曲开始播放")).FontSize(11.5).TextColor(pal.faint).SingleLine()
 				})
 				return
 			}
-			covBtn := ui.ButtonBase(c.Key("np-open-lyrics")).Size(48, 48).Radius(8).Clip().FocusRing(false).Label(tl("展开歌词"))
-			covBtn.Children(func() {
-				a.neteaseCover(c, n, cur.CoverURL, 48, 48, 8)
-				if covBtn.Hovered() {
-					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.45)).Center().Children(func() {
-						ui.Icon(c, onOff(n.lyricsOpen, iconShrink, iconExpand)).Size(16, 16).TextColor(white)
-					})
+			if lay.showCover {
+				covBtn := ui.ButtonBase(c.Key("np-open-lyrics")).Size(lay.coverSize, lay.coverSize).Radius(8).Clip().FocusRing(false).Label(tl("展开歌词"))
+				covBtn.Children(func() {
+					a.neteaseCover(c, n, cur.CoverURL, lay.coverSize, lay.coverSize, 8)
+					if covBtn.Hovered() {
+						ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(0, 0, 0, 0.45)).Center().Children(func() {
+							ui.Icon(c, onOff(n.lyricsOpen, iconShrink, iconExpand)).Size(16, 16).TextColor(white)
+						})
+					}
+				})
+				if covBtn.Clicked() {
+					n.lyricsOpen = !n.lyricsOpen
 				}
-			})
-			if covBtn.Clicked() {
-				n.lyricsOpen = !n.lyricsOpen
 			}
 
 			ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, tl(cur.Name)).FontSize(13.5).FontWeight(600).TextColor(pal.strong).SingleLine().Shrink(1).MinWidth(0)
-					if p.stream.FreeTrial {
+					if p.stream.FreeTrial && !lay.compactRight {
 						ui.Row(c).Height(15).PaddingX(4).Radius(3).AlignItems(ui.Center).Background(pal.accent.Alpha(0.15)).Children(func() {
 							ui.Text(c, tl("试听")).FontSize(9.5).FontWeight(700).TextColor(pal.accent)
 						})
@@ -1028,15 +1146,17 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 				ui.Text(c, tl(sub)).FontSize(11.5).TextColor(onOff(p.err != "", pal.accent, pal.muted)).SingleLine()
 			})
 
-			liked := n.likedIDs[cur.ID]
-			if iconButton(c.Key("np-like"), onOff(liked, iconHeartFill, iconHeart), 16, onOff(liked, pal.accent, pal.muted), onOff(liked, "取消喜欢", "喜欢")).Clicked() {
-				a.neteaseToggleLike(*cur)
+			if lay.showLike {
+				liked := n.likedIDs[cur.ID]
+				if iconButton(c.Key("np-like"), onOff(liked, iconHeartFill, iconHeart), 16, onOff(liked, pal.accent, pal.muted), onOff(liked, "取消喜欢", "喜欢")).Clicked() {
+					a.neteaseToggleLike(*cur)
+				}
 			}
 		})
 
 		// Center: transport buttons + interactive progress scrubber
 		ui.Column(c.Key("np-center")).Grow(1).MinWidth(0).Gap(4).AlignItems(ui.Center).Children(func() {
-			ui.Row(c).Gap(14).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(lay.transportGap).AlignItems(ui.Center).Children(func() {
 				modeIcon := iconRepeat
 				switch p.playMode {
 				case neteaseModeSingleLoop:
@@ -1079,7 +1199,7 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 			})
 
 			// Scrubber row
-			ui.Row(c).FillWidth().MaxWidth(540).Gap(10).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).FillWidth().MaxWidth(540).Gap(lay.scrubberGap).AlignItems(ui.Center).Children(func() {
 				showPos := pos
 				if p.dragging && dur > 0 {
 					showPos = time.Duration(float64(dur) * float64(p.dragAt))
@@ -1091,15 +1211,15 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 		})
 
 		// Right: quality picker + volume + queue
-		ui.Row(c.Key("np-right")).Width(220).Gap(8).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+		ui.Row(c.Key("np-right")).Width(lay.rightW).Shrink(0).Gap(lay.rightGap).Justify(ui.End).AlignItems(ui.Center).Children(func() {
 			// Quality button + popover
-			qBtn := ui.ButtonBase(c.Key("np-quality")).Height(26).PaddingX(9).Radius(6).Center().
+			qBtn := ui.ButtonBase(c.Key("np-quality")).Height(26).PaddingX(onOff(lay.compactRight, float32(6), 9)).Radius(6).Center().
 				Border(1, onOff(n.qualityOpen, pal.accent, pal.hairline)).FocusRing(false).Label(tl("音质"))
 			if qBtn.Hovered() || n.qualityOpen {
 				qBtn.Background(pal.hover)
 			}
 			qBtn.Children(func() {
-				ui.Text(c, tl(p.quality.Label())).FontSize(11.5).FontWeight(600).TextColor(onOff(n.qualityOpen, pal.accent, pal.text))
+				ui.Text(c, tl(p.quality.Label())).FontSize(11.5).FontWeight(600).TextColor(onOff(n.qualityOpen, pal.accent, pal.text)).SingleLine()
 			})
 			if qBtn.Clicked() {
 				n.qualityOpen = !n.qualityOpen
@@ -1172,7 +1292,7 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 			})
 
 			// Queue drawer toggle
-			qToggle := ui.ButtonBase(c.Key("np-queue")).Row().Height(28).PaddingX(8).Gap(4).Radius(6).
+			qToggle := ui.ButtonBase(c.Key("np-queue")).Row().Height(28).PaddingX(onOff(lay.compactRight, float32(6), 8)).Gap(4).Radius(6).
 				AlignItems(ui.Center).FocusRing(false).Label(tl("播放列表"))
 			if n.queueOpen {
 				qToggle.Background(pal.accent.Alpha(0.16))
@@ -1181,7 +1301,7 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 			}
 			qToggle.Children(func() {
 				ui.Icon(c, iconQueue).Size(16, 16).TextColor(onOff(n.queueOpen, pal.accent, pal.text))
-				if len(p.queue) > 0 {
+				if len(p.queue) > 0 && !lay.compactRight {
 					ui.Text(c, fmt.Sprintf("%d", len(p.queue))).FontSize(11).TextColor(onOff(n.queueOpen, pal.accent, pal.muted))
 				}
 			})
@@ -1193,7 +1313,7 @@ func (a *app) neteasePlayerBar(c *ui.Context, n *neteaseApp) {
 }
 
 func (a *app) neteaseProgressBar(c *ui.Context, p *neteasePlayer, pos, dur time.Duration, playing bool) {
-	bar := ui.Box(c.Key("netease-progress")).Grow(1).Height(16).Cursor(ui.CursorPointer).Label(tl("播放进度"))
+	bar := ui.Box(c.Key("netease-progress")).Grow(1).MinWidth(32).Height(16).Cursor(ui.CursorPointer).Label(tl("播放进度"))
 	w := bar.Bounds().W
 	frac := func(x float32) float32 {
 		if w <= 0 {
@@ -1254,6 +1374,18 @@ func (a *app) neteaseProgressBar(c *ui.Context, p *neteasePlayer, pos, dur time.
 	})
 }
 
+func neteaseLyricsHeaderRightPad(horizSplit bool, titleBarRight float32) float32 {
+	right := float32(20)
+	if !horizSplit && titleBarRight > 0 {
+		right += titleBarRight
+	}
+	return right
+}
+
+func (a *app) neteaseLyricsHeaderRight(c *ui.Context) float32 {
+	return neteaseLyricsHeaderRightPad(a.splitHorizontal(), windowTitleBarRight(c))
+}
+
 // neteaseLyricsOverlay renders the immersive Now Playing + Synced Lyrics screen.
 func (a *app) neteaseLyricsOverlay(c *ui.Context, n *neteaseApp) {
 	p := n.player
@@ -1264,11 +1396,12 @@ func (a *app) neteaseLyricsOverlay(c *ui.Context, n *neteaseApp) {
 		p.lastLyricIdx = activeIdx
 		p.lyricList.ScrollTo(activeIdx, ui.Center)
 	}
+	winW, _ := a.roomSize(c)
 
 	ui.Column(c.Key("netease-lyrics-overlay")).Absolute().Top(0).Left(0).Right(0).Bottom(neteasePlayerBarH).
 		Background(pal.bg).ZIndex(42).Children(func() {
-		// Header bar
-		ui.Row(c.Key("nl-head")).Height(topBarHeight).Padding(0, 20, 0, brandBarLeft()).AlignItems(ui.Center).DragWindow().Children(func() {
+		// Header bar (clears OS caption buttons on Windows when main pane owns top-right)
+		ui.Row(c.Key("nl-head")).Height(topBarHeight).Padding(0, a.neteaseLyricsHeaderRight(c), 0, brandBarLeft()).AlignItems(ui.Center).DragWindow().Children(func() {
 			if iconButton(c.Key("nl-close"), iconChevronDown, 20, pal.text, "收起歌词").Clicked() {
 				n.lyricsOpen = false
 			}
@@ -1294,12 +1427,68 @@ func (a *app) neteaseLyricsOverlay(c *ui.Context, n *neteaseApp) {
 			}
 		})
 
-		// Body: Cover art on left, synced scrollable lyrics on right
-		ui.Row(c.Key("nl-body")).Grow(1).MinHeight(0).Padding(16, 48, 28, 48).Gap(48).AlignItems(ui.Center).Children(func() {
+		renderLyricsList := func() {
+			switch {
+			case p.lyricsLoading:
+				ui.Box(c).Grow(1).Center().Children(func() {
+					ui.Text(c, tl("正在加载歌词…")).FontSize(14).TextColor(pal.muted)
+				})
+			case len(p.lyrics) == 0:
+				ui.Box(c).Grow(1).Center().Children(func() {
+					ui.Text(c, tl("纯音乐，请欣赏")).FontSize(16).TextColor(pal.muted)
+				})
+			default:
+				ui.List(c.Key(fmt.Sprintf("nl-list:%d", cur.ID)), &p.lyricList, len(p.lyrics), func(i int) {
+					line := p.lyrics[i]
+					active := i == activeIdx
+					row := ui.ButtonBase(c.Key(fmt.Sprintf("nl-line:%d", i))).Column().FillWidth().Padding(10, 14).Gap(4).Radius(10).
+						AlignItems(ui.Start).FocusRing(false).Label(tl(line.Text))
+					if row.Hovered() {
+						row.Background(pal.hover)
+					}
+					row.Children(func() {
+						ui.Text(c, tl(line.Text)).FontSize(onOff(active, float32(20), float32(15.5))).
+							FontWeight(onOff(active, 700, 400)).
+							TextColor(onOff(active, pal.strong, pal.muted)).MaxLines(3)
+						if p.showTrans && line.Trans != "" {
+							ui.Text(c, tl(line.Trans)).FontSize(onOff(active, float32(14), float32(12.5))).
+								TextColor(onOff(active, pal.text, pal.faint)).MaxLines(2)
+						}
+					})
+					if row.Clicked() {
+						a.neteaseSeek(line.Time)
+					}
+				}).Grow(1).MinHeight(0)
+			}
+		}
+
+		// Body: stacked compact header on narrow/split panes, side-by-side art + lyrics on wider panes
+		if winW > 0 && winW < 680 {
+			ui.Column(c.Key("nl-body")).Grow(1).MinHeight(0).Padding(8, 20, 20, 20).Gap(14).Children(func() {
+				ui.Row(c.Key("nl-art-compact")).Gap(14).AlignItems(ui.Center).Children(func() {
+					a.neteaseCover(c, n, cur.CoverURL, 64, 64, 12)
+					ui.Column(c).Gap(3).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+						ui.Text(c, tl(cur.Name)).FontSize(17).FontWeight(700).TextColor(pal.strong).SingleLine()
+						ui.Text(c, tl(cur.ArtistText())).FontSize(12.5).TextColor(pal.muted).SingleLine()
+						if cur.Album != "" {
+							ui.Text(c, tl("专辑："+cur.Album)).FontSize(11.5).TextColor(pal.faint).SingleLine()
+						}
+					})
+				})
+				ui.Column(c.Key("nl-lyric-col")).Grow(1).MinHeight(0).FillWidth().Children(renderLyricsList)
+			})
+			return
+		}
+
+		padX, bodyGap, artColW, coverSize := float32(48), float32(48), float32(320), float32(290)
+		if winW > 0 && winW < 960 {
+			padX, bodyGap, artColW, coverSize = 28, 28, 220, 200
+		}
+		ui.Row(c.Key("nl-body")).Grow(1).MinHeight(0).Padding(16, padX, 28, padX).Gap(bodyGap).AlignItems(ui.Center).Children(func() {
 			// Left column: large album art & metadata
-			ui.Column(c.Key("nl-art-col")).Width(320).Gap(18).AlignItems(ui.Center).Children(func() {
-				ui.Box(c).Size(290, 290).Radius(20).Clip().Shadow(0, 20, 48, -10, pal.cardShadow).Border(1, pal.cardBorder).Children(func() {
-					a.neteaseCover(c, n, cur.CoverURL, 290, 290, 20)
+			ui.Column(c.Key("nl-art-col")).Width(artColW).Gap(18).AlignItems(ui.Center).Children(func() {
+				ui.Box(c).Size(coverSize, coverSize).Radius(20).Clip().Shadow(0, 20, 48, -10, pal.cardShadow).Border(1, pal.cardBorder).Children(func() {
+					a.neteaseCover(c, n, cur.CoverURL, coverSize, coverSize, 20)
 				})
 				ui.Column(c).Gap(6).FillWidth().AlignItems(ui.Center).Children(func() {
 					ui.Text(c, tl(cur.Name)).FontSize(20).FontWeight(700).TextColor(pal.strong).TextAlign(ui.Center).MaxLines(2)
@@ -1311,40 +1500,7 @@ func (a *app) neteaseLyricsOverlay(c *ui.Context, n *neteaseApp) {
 			})
 
 			// Right column: synced lyrics list
-			ui.Column(c.Key("nl-lyric-col")).Grow(1).MinWidth(0).FillHeight().Children(func() {
-				switch {
-				case p.lyricsLoading:
-					ui.Box(c).Grow(1).Center().Children(func() {
-						ui.Text(c, tl("正在加载歌词…")).FontSize(14).TextColor(pal.muted)
-					})
-				case len(p.lyrics) == 0:
-					ui.Box(c).Grow(1).Center().Children(func() {
-						ui.Text(c, tl("纯音乐，请欣赏")).FontSize(16).TextColor(pal.muted)
-					})
-				default:
-					ui.List(c.Key(fmt.Sprintf("nl-list:%d", cur.ID)), &p.lyricList, len(p.lyrics), func(i int) {
-						line := p.lyrics[i]
-						active := i == activeIdx
-						row := ui.ButtonBase(c.Key(fmt.Sprintf("nl-line:%d", i))).Column().FillWidth().Padding(10, 14).Gap(4).Radius(10).
-							AlignItems(ui.Start).FocusRing(false).Label(tl(line.Text))
-						if row.Hovered() {
-							row.Background(pal.hover)
-						}
-						row.Children(func() {
-							ui.Text(c, tl(line.Text)).FontSize(onOff(active, float32(20), float32(15.5))).
-								FontWeight(onOff(active, 700, 400)).
-								TextColor(onOff(active, pal.strong, pal.muted)).MaxLines(3)
-							if p.showTrans && line.Trans != "" {
-								ui.Text(c, tl(line.Trans)).FontSize(onOff(active, float32(14), float32(12.5))).
-									TextColor(onOff(active, pal.text, pal.faint)).MaxLines(2)
-							}
-						})
-						if row.Clicked() {
-							a.neteaseSeek(line.Time)
-						}
-					}).Grow(1).MinHeight(0)
-				}
-			})
+			ui.Column(c.Key("nl-lyric-col")).Grow(1).MinWidth(0).FillHeight().Children(renderLyricsList)
 		})
 	})
 }
@@ -1426,8 +1582,7 @@ func (a *app) neteaseQueueDrawer(c *ui.Context, n *neteaseApp) {
 			})
 			row.HandleInput(func(ev ui.InputEvent) bool {
 				if ev.Kind == ui.InputPointerDown && ev.Button == 0 && !removed {
-					p.queueIdx = i
-					a.neteaseLoadCurrent(0, true)
+					a.neteasePlayQueueIndex(i)
 					return true
 				}
 				return false

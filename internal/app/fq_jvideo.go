@@ -85,6 +85,28 @@ func (a *app) fqClose() {
 	a.fq = nil
 }
 
+// fqTTSPlaying reports whether MyFanqie's read-aloud TTS engine is actively
+// playing (or synthesizing) and not paused.
+func (a *app) fqTTSPlaying() bool {
+	if a.fq == nil || a.fq.tts.engine == nil {
+		return false
+	}
+	st := a.fq.tts.engine.State()
+	return st.Active && !st.Paused
+}
+
+// fqApplyVolume syncs the window's volume and mute state to an active MyFanqie
+// read-aloud TTS engine.
+func (a *app) fqApplyVolume(v float64, muted bool) {
+	if a.fq == nil || a.fq.tts.engine == nil {
+		return
+	}
+	if muted {
+		v = 0
+	}
+	a.fq.tts.engine.SetVolume(v)
+}
+
 // sideRoom is the room the side pane lays out in: what the main pane leaves
 // of the window, or all of it while the side is 全屏. MyFanqie is not offered
 // beside yet (sideModes), so fqRoom only reaches it once it is.

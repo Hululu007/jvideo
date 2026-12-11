@@ -965,6 +965,7 @@ type forward struct {
 	held, boosted bool
 	downAt        time.Time
 	backAt        time.Time // ← held repeats a step back at most every backEvery
+	fwdAt         time.Time // → held repeats a step forward at most every backEvery when boost is unsupported
 }
 
 const backEvery = 200 * time.Millisecond
@@ -1027,13 +1028,29 @@ var pipActs = map[keyActionID]bool{
 	actClear: true, actDanmaku: true, actAutoNext: true, actHGNextDrama: true,
 }
 
+// neteasePlayerActs are the scopePlayer actions with run callbacks valid in
+// NetEase Cloud Music's audio-only mode. Video-only actions (clear, fullscreen,
+// theater, portrait, playback speed, rotation) are intentionally excluded.
+var neteasePlayerActs = map[keyActionID]bool{
+	actVolumeUp:   true,
+	actVolumeDown: true,
+}
+
 // playerKeys registers the keys of the player showing unless blocked, as by
 // a dialog or a text field, and ends a held → once it is let go of. In 小窗
 // (pip) it registers pipActs alone.
 func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 	seek := a.seekBy()
+	canBoost := a.mode != modeNetease
 	if a.fwd.held {
-		if !anyKeyDown(c, a.bound(actSeekForward).combos) {
+		if !canBoost {
+			if a.fwd.boosted {
+				a.fwd.boosted = false
+				a.applyRate()
+			}
+			a.fwd.held = false
+			a.fwd.downAt = time.Time{}
+		} else if !anyKeyDown(c, a.bound(actSeekForward).combos) {
 			switch {
 			case a.fwd.boosted:
 				a.fwd.boosted = false
@@ -1065,6 +1082,7 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 		}
 	}
 	scope := scopePlayer // the players without keys of their own
+	neteaseMode := false
 	s := a.shownVideo()
 	switch {
 	case a.hgPlaying() && a.hg.player != nil:
@@ -1072,6 +1090,7 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 	case a.biliPlaying() || a.biliLivePlaying() || (pip && (a.biliHasVideoInPip() || a.biliHasLiveInPip())):
 		scope = scopeBili
 	case a.mode == modeNetease && a.neteaseHasTrack():
+		neteaseMode = true
 	case s != nil:
 		scope = scopeDouyin
 	default:
@@ -1090,13 +1109,16 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 	for id := range actCount {
 		run, in := keyActions[id].run, keyActions[id].scope
 		active := in == scopePlayer || in == scope
+		if neteaseMode {
+			active = neteasePlayerActs[id]
+		}
 		switch id {
 		case actNotInterested:
 			active = a.canMarkNotInterested(s)
 		case actRecommend:
 			active = a.canRecommend(s)
 		case actRotateVideo, actResetRotation:
-			active = a.videoRotation.player != nil
+			active = !neteaseMode && a.videoRotation.player != nil
 		case actLocalCategory, actLocalTrash:
 			active = false // over a local video alone, below
 		}
@@ -1127,6 +1149,13 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 		c.OnShortcut(k.mods, k.key, back)
 	}
 	forward := func() {
+		if !canBoost {
+			if now := time.Now(); !c.ShortcutRepeated() || now.Sub(a.fwd.fwdAt) >= backEvery {
+				a.fwd.fwdAt = now
+				seek(5 * time.Second)
+			}
+			return
+		}
 		if !c.ShortcutRepeated() && !a.fwd.held {
 			a.fwd.held = true
 			a.fwd.downAt = c.Now()
@@ -1201,6 +1230,8 @@ func (a *app) albumShowing() bool {
 // noSpeed says why the speed keys do nothing here, if they do nothing.
 func (a *app) noSpeed() bool {
 	switch {
+	case a.mode == modeNetease:
+		return true
 	case a.liveShowing():
 		a.indicate("直播不能调倍速", "")
 	case a.albumShowing():

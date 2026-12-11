@@ -376,6 +376,7 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 	var best *release
 	var bestVer semver
 	var bestNotes, bestPageURL string
+	var bestDirectAsset bool
 	var bestCandidates []releaseCandidate
 	for _, feedURL := range u.feeds {
 		feed, err := u.fetchFeed(ctx, feedURL)
@@ -399,12 +400,10 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 
 		inApp := u.goos == "windows" && (u.packaged == nil || u.packaged())
 		hasBest := best != nil || len(bestCandidates) > 0
+		cmpVer := 1
 		if hasBest {
-			cmpVer := remoteVer.compare(bestVer)
+			cmpVer = remoteVer.compare(bestVer)
 			if cmpVer < 0 {
-				continue
-			}
-			if cmpVer == 0 && !inApp {
 				continue
 			}
 		}
@@ -415,20 +414,47 @@ func (u *releaseUpdater) Check(ctx context.Context) (*release, error) {
 		}
 
 		if !inApp {
+			targetURL := pageURL
+			directAsset := false
+			if u.goos == "darwin" {
+				arch := u.goarch
+				if arch == "" {
+					arch = runtime.GOARCH
+				}
+				wantDMG := fmt.Sprintf("jvideo-%s-%s.dmg", remoteVer.String(), arch)
+				if dmgAsset, ok := findAsset(feed.Assets, wantDMG); ok && u.validateURL(dmgAsset.BrowserDownloadURL) == nil {
+					targetURL = strings.TrimSpace(dmgAsset.BrowserDownloadURL)
+					directAsset = true
+				}
+			}
+			notes := strings.TrimSpace(feed.Body)
+			if hasBest && cmpVer == 0 {
+				if bestDirectAsset || !directAsset {
+					if best != nil && best.Notes == "" && notes != "" {
+						best.Notes = notes
+					}
+					continue
+				}
+				if notes == "" && best != nil {
+					notes = best.Notes
+				}
+			}
 			openFn := u.openURL
 			if openFn == nil {
 				openFn = mygo.Shell.OpenExternal
 			}
+			openTarget := targetURL
 			best = &release{
 				Version:  remoteVer.String(),
-				Notes:    strings.TrimSpace(feed.Body),
+				Notes:    notes,
 				openOnly: true,
-				pageURL:  pageURL,
+				pageURL:  openTarget,
 				install: func(context.Context, func(int64, int64)) error {
-					return openFn(pageURL)
+					return openFn(openTarget)
 				},
 			}
 			bestVer = remoteVer
+			bestDirectAsset = directAsset
 			bestCandidates = nil
 			continue
 		}
@@ -706,6 +732,9 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 	if actualSum != expectedSum {
 		return errors.New("安装包 SHA-256 校验失败，已取消安装")
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 
 	if progress != nil {
 		done := total
@@ -713,6 +742,9 @@ func (u *releaseUpdater) downloadAndInstall(ctx context.Context, installerAsset,
 			done = written
 		}
 		progress(done, done)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	launch := u.launchSetup

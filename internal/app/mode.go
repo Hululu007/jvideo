@@ -751,8 +751,9 @@ func (a *app) ensureNetease() *neteaseApp {
 	return n
 }
 
-// neteaseSuspend pauses active NetEase audio playback and closes auth dialogs
-// when switching to another mode, preserving queue and current track position.
+// neteaseSuspend pauses active NetEase audio playback, closes auth dialogs,
+// and releases decoded cover bitmaps when switching to another mode, preserving
+// queue and current track position.
 func (a *app) neteaseSuspend() {
 	if a.netease == nil {
 		return
@@ -763,13 +764,19 @@ func (a *app) neteaseSuspend() {
 	a.netease.qualityOpen = false
 	a.netease.volumeOpen = false
 	a.neteasePauseForSuspend()
+	if a.netease.img != nil {
+		a.netease.img.clear()
+	}
 }
 
-// neteaseClose releases all NetEase audio resources on window close.
+// neteaseClose releases all NetEase audio resources and cover bitmaps on window close.
 func (a *app) neteaseClose() {
 	if a.netease != nil {
 		a.neteaseCloseLogin()
 		a.neteaseReleaseAudio()
+		if a.netease.img != nil {
+			a.netease.img.clear()
+		}
 		a.netease = nil
 	}
 }

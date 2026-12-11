@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -10,11 +11,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1360,3 +1363,299 @@ func TestReleaseUpdaterSlowProgressSucceedsAndStallFallsBack(t *testing.T) {
 type updateRoundTripFunc func(*http.Request) (*http.Response, error)
 
 func (f updateRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestReleaseUpdaterDarwinPrefersMirrorDMGAndFallsBack(t *testing.T) {
+	t.Parallel()
+
+	newMockFeed := func(t *testing.T, feed releaseFeed) *httptest.Server {
+		t.Helper()
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			_ = json.NewEncoder(w).Encode(feed)
+		}))
+		t.Cleanup(srv.Close)
+		return srv
+	}
+
+	t.Run("prefers_mirror_dmg_by_arch", func(t *testing.T) {
+		mirrorDMGArm := "https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-0.6.0-arm64.dmg"
+		mirrorDMGAmd := "https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-0.6.0-amd64.dmg"
+		ghDMGArm := "https://github.com/deepfry666/jvideo/releases/download/v0.6.0/jvideo-0.6.0-arm64.dmg"
+
+		mirror := newMockFeed(t, releaseFeed{
+			TagName: "v0.6.0",
+			Body:    "- Mirror release notes",
+			Assets: []releaseAsset{
+				{Name: "jvideo-0.6.0-arm64.dmg", BrowserDownloadURL: mirrorDMGArm},
+				{Name: "jvideo-0.6.0-amd64.dmg", BrowserDownloadURL: mirrorDMGAmd},
+			},
+		})
+		gh := newMockFeed(t, releaseFeed{
+			TagName: "v0.6.0",
+			HTMLURL: "https://github.com/deepfry666/jvideo/releases/tag/v0.6.0",
+			Assets: []releaseAsset{
+				{Name: "jvideo-0.6.0-arm64.dmg", BrowserDownloadURL: ghDMGArm},
+			},
+		})
+
+		for _, tc := range []struct {
+			arch string
+			want string
+		}{
+			{"arm64", mirrorDMGArm},
+			{"amd64", mirrorDMGAmd},
+		} {
+			var opened string
+			u := &releaseUpdater{
+				feeds:          []string{mirror.URL, gh.URL},
+				currentVersion: func() string { return "0.5.0" },
+				goos:           "darwin",
+				goarch:         tc.arch,
+				allowAnyHost:   true,
+				openURL:        func(raw string) error { opened = raw; return nil },
+			}
+			rel, err := u.Check(context.Background())
+			if err != nil || rel == nil || !rel.openOnly {
+				t.Fatalf("arch=%s Check failed: rel=%+v err=%v", tc.arch, rel, err)
+			}
+			if rel.pageURL != tc.want {
+				t.Fatalf("arch=%s pageURL = %q, want %q", tc.arch, rel.pageURL, tc.want)
+			}
+			if err := rel.install(context.Background(), nil); err != nil {
+				t.Fatalf("arch=%s open failed: %v", tc.arch, err)
+			}
+			if opened != tc.want {
+				t.Fatalf("arch=%s opened = %q, want %q", tc.arch, opened, tc.want)
+			}
+		}
+	})
+
+	t.Run("falls_back_to_github_when_no_matching_dmg", func(t *testing.T) {
+		mirror := newMockFeed(t, releaseFeed{
+			TagName: "v0.6.0",
+			Assets: []releaseAsset{
+				{Name: "jvideo-setup-0.6.0-amd64.exe", BrowserDownloadURL: "https://download.imfourj.cn/jvideo/releases/v0.6.0/jvideo-setup-0.6.0-amd64.exe"},
+			},
+		})
+		ghPage := "https://github.com/deepfry666/jvideo/releases/tag/v0.6.0"
+		gh := newMockFeed(t, releaseFeed{
+			TagName: "v0.6.0",
+			HTMLURL: ghPage,
+		})
+		var opened string
+		u := &releaseUpdater{
+			feeds:          []string{mirror.URL, gh.URL},
+			currentVersion: func() string { return "0.5.0" },
+			goos:           "darwin",
+			goarch:         "arm64",
+			allowAnyHost:   true,
+			openURL:        func(raw string) error { opened = raw; return nil },
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		if err := rel.install(context.Background(), nil); err != nil {
+			t.Fatal(err)
+		}
+		if opened != ghPage {
+			t.Fatalf("opened = %q, want %q", opened, ghPage)
+		}
+	})
+
+	t.Run("upgrades_to_newer_github_dmg_when_mirror_behind", func(t *testing.T) {
+		mirror := newMockFeed(t, releaseFeed{
+			TagName: "v0.5.0",
+			Assets: []releaseAsset{
+				{Name: "jvideo-0.5.0-arm64.dmg", BrowserDownloadURL: "https://download.imfourj.cn/jvideo/releases/v0.5.0/jvideo-0.5.0-arm64.dmg"},
+			},
+		})
+		ghDMG := "https://github.com/deepfry666/jvideo/releases/download/v0.6.0/jvideo-0.6.0-arm64.dmg"
+		gh := newMockFeed(t, releaseFeed{
+			TagName: "v0.6.0",
+			HTMLURL: "https://github.com/deepfry666/jvideo/releases/tag/v0.6.0",
+			Assets: []releaseAsset{
+				{Name: "jvideo-0.6.0-arm64.dmg", BrowserDownloadURL: ghDMG},
+			},
+		})
+		u := &releaseUpdater{
+			feeds:          []string{mirror.URL, gh.URL},
+			currentVersion: func() string { return "0.4.0" },
+			goos:           "darwin",
+			goarch:         "arm64",
+			allowAnyHost:   true,
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil || rel.Version != "0.6.0" || rel.pageURL != ghDMG {
+			t.Fatalf("expected newer GitHub DMG, got rel=%+v err=%v", rel, err)
+		}
+	})
+
+	t.Run("rejects_untrusted_dmg_host", func(t *testing.T) {
+		rt := updateRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+			raw, _ := json.Marshal(releaseFeed{
+				TagName: "v0.6.0",
+				Assets: []releaseAsset{
+					{Name: "jvideo-0.6.0-arm64.dmg", BrowserDownloadURL: "https://evil.example/jvideo-0.6.0-arm64.dmg"},
+				},
+			})
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(string(raw))),
+				Header:     make(http.Header),
+			}, nil
+		})
+		u := &releaseUpdater{
+			feeds:          []string{defaultMirrorFeedURL},
+			currentVersion: func() string { return "0.5.0" },
+			goos:           "darwin",
+			goarch:         "arm64",
+			httpClient:     &http.Client{Transport: rt},
+		}
+		rel, err := u.Check(context.Background())
+		if err != nil || rel == nil {
+			t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+		}
+		wantFallback := defaultReleasesPageURL + "/tag/v0.6.0"
+		if rel.pageURL != wantFallback {
+			t.Fatalf("untrusted DMG URL was not rejected: pageURL=%q, want %q", rel.pageURL, wantFallback)
+		}
+	})
+}
+
+func TestUpdateDialogCancelDownload(t *testing.T) {
+	started := make(chan struct{}, 2)
+	canceled := make(chan struct{}, 2)
+	var attempts int
+	a := withRoots(&app{
+		pages:  []*page{stub("推荐", 1)},
+		posted: make(chan func(), 32),
+	})
+	a.upd.found = &release{
+		Version: "0.6.0",
+		Notes:   "- 支持取消下载",
+		install: func(ctx context.Context, progress func(done, total int64)) error {
+			attempts++
+			progress(40, 100)
+			started <- struct{}{}
+			<-ctx.Done()
+			canceled <- struct{}{}
+			return ctx.Err()
+		},
+	}
+	a.upd.dialogOpen = true
+
+	tt := newTester(a)
+	tt.Frame()
+	if err := tt.Click("更新并重启"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(2 * time.Second):
+		t.Fatal("download did not start")
+	}
+	drainPosted(t, a.posted)
+	tt.Frame()
+	if !a.upd.busy || a.upd.progress <= 0 || a.upd.progress >= 1 {
+		t.Fatalf("expected busy download in progress: busy=%v progress=%v", a.upd.busy, a.upd.progress)
+	}
+	if !tt.HasText("取消下载") {
+		t.Fatalf("missing 取消下载 button while downloading: %q", tt.Texts())
+	}
+
+	if err := tt.Click("取消下载"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("install context was not canceled")
+	}
+	drainPosted(t, a.posted)
+	tt.Frame()
+
+	if a.upd.busy || a.upd.progress != 0 || a.upd.err != "" {
+		t.Fatalf("after cancel: busy=%v progress=%v err=%q", a.upd.busy, a.upd.progress, a.upd.err)
+	}
+	if !tt.HasText("更新并重启") {
+		t.Fatalf("expected 更新并重启 ready to retry after cancel: %q", tt.Texts())
+	}
+}
+
+func TestReleaseUpdaterCancelBeforeLaunchSkipsSetup(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubB64 := base64.StdEncoding.EncodeToString(pub)
+	payload := bytes.Repeat([]byte("jvideo-installer-chunk"), 128)
+	sum := sha256.Sum256(payload)
+	sumsContent := fmt.Sprintf("%x  jvideo-setup-0.9.0-amd64.exe\n", sum)
+	sigB64 := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(sumsContent)))
+
+	var srv *httptest.Server
+	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/latest.json":
+			_ = json.NewEncoder(w).Encode(releaseFeed{
+				TagName: "v0.9.0",
+				Assets: []releaseAsset{
+					{Name: "jvideo-setup-0.9.0-amd64.exe", Size: int64(len(payload)), BrowserDownloadURL: srv.URL + "/setup.exe"},
+					{Name: "SHA256SUMS.txt", Size: int64(len(sumsContent)), BrowserDownloadURL: srv.URL + "/SHA256SUMS.txt"},
+					{Name: "SHA256SUMS.txt.sig", Size: int64(len(sigB64)), BrowserDownloadURL: srv.URL + "/SHA256SUMS.txt.sig"},
+				},
+			})
+		case "/SHA256SUMS.txt":
+			_, _ = w.Write([]byte(sumsContent))
+		case "/SHA256SUMS.txt.sig":
+			_, _ = w.Write([]byte(sigB64))
+		case "/setup.exe":
+			w.Header().Set("Content-Length", fmt.Sprint(len(payload)))
+			_, _ = w.Write(payload)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+
+	var launched atomic.Bool
+	var sawComplete atomic.Bool
+	u := &releaseUpdater{
+		feeds:          []string{srv.URL + "/latest.json"},
+		currentVersion: func() string { return "0.8.0" },
+		goos:           "windows",
+		goarch:         "amd64",
+		packaged:       func() bool { return true },
+		httpClient:     srv.Client(),
+		allowAnyHost:   true,
+		publicKey:      pubB64,
+		tempDir:        t.TempDir(),
+		launchSetup: func(string) error {
+			launched.Store(true)
+			return nil
+		},
+	}
+	rel, err := u.Check(context.Background())
+	if err != nil || rel == nil {
+		t.Fatalf("Check failed: rel=%+v err=%v", rel, err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err = rel.install(ctx, func(done, total int64) {
+		if done >= total && total > 0 {
+			sawComplete.Store(true)
+		}
+		// Cancel during the final pre-EOF progress update before SHA-256/launch.
+		cancel()
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+	if sawComplete.Load() {
+		t.Fatal("progress(done, done) should not be reported after cancel")
+	}
+	if launched.Load() {
+		t.Fatal("launchSetup must not run when canceled before launch")
+	}
+}

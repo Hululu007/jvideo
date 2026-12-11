@@ -2135,6 +2135,9 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		}
 
 		a.hgControls(c, hp, at, dur, bounds.W, alpha, wantControls)
+		if !a.clear && hp.pl.vp != nil {
+			a.miniProgress(c, "hg-mini-progress", hp.at, dur, !hp.paused, alpha, pal.accent)
+		}
 		a.boostBadge(c)
 	})
 }
@@ -2656,12 +2659,12 @@ func (a *app) hgProgress(c *ui.Context, hp *hgPlayer, at, dur time.Duration) {
 	})
 	if hot && dur > 0 && w > 0 {
 		bar.Children(func() {
-			const tipW = 56
-			x := max(0, min(w-tipW, w*pointer-tipW/2))
-			ui.Box(c.Key("hg-tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(22).Radius(6).Center().
-				Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-				ui.Text(c, tl(clock(time.Duration(float64(dur)*float64(pointer))))).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white)
-			})
+			hoverAt := time.Duration(float64(dur) * float64(pointer))
+			var fr *media.Frames
+			if !a.pipOn {
+				fr = hp.pb.Frames
+			}
+			seekTip(c, a.hg.img, fr, w, pointer, hoverAt, clock(hoverAt))
 		})
 	}
 }

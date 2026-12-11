@@ -4,6 +4,12 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '已有正式版标签（例如 v0.6.0），用于发版失败后重跑构建与发布'
+        required: true
+        type: string
 
 concurrency:
   group: release-stable
@@ -19,18 +25,22 @@ jobs:
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.number }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
           persist-credentials: false
 
       - name: 校验标签、mygo.json、CHANGELOG 与 README 版本一致性
         id: version
         shell: bash
+        env:
+          TARGET_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
+          tag="${TARGET_TAG}"
           if [[ ! "$tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
             echo "::error::正式版标签必须使用 vX.Y.Z 格式，当前为: ${tag}"
             exit 1
@@ -78,6 +88,7 @@ jobs:
           PY_EOF
 
           echo "number=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
       - name: 上传发布说明
         uses: actions/upload-artifact@v7
@@ -95,19 +106,27 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
       - name: 安装 Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.27.x'
+          go-version-file: go.mod
           cache: true
 
       - name: 运行单元测试
         run: |
           set -euo pipefail
           go vet ./...
-          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/app ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/netease ./internal/sign ./internal/wv2
+          all_pkgs=$(go list ./...)
+          non_media_pkgs=()
+          while IFS= read -r pkg; do
+            if [ -n "$pkg" ] && [ "$pkg" != "douyin/internal/media" ]; then
+              non_media_pkgs+=("$pkg")
+            fi
+          done <<< "$all_pkgs"
+          go test -count=1 -p 1 -timeout 15m "${non_media_pkgs[@]}"
           # Skip TestFLVPlaysInAVPlayer on headless macOS runners where AppleM2ScalerParavirtDriver / live AVPlayer video frames time out.
           go test -count=1 -p 1 -timeout 15m -skip '^TestFLVPlaysInAVPlayer$' ./internal/media
 
@@ -146,12 +165,13 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
       - name: 安装 Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.27.x'
+          go-version-file: go.mod
           cache: true
 
       - name: 运行单元测试
@@ -159,7 +179,12 @@ jobs:
         run: |
           go vet ./...
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          go test -count=1 -p 1 -timeout 15m ./cmd/... ./internal/bili ./internal/dy ./internal/hg/... ./internal/hub ./internal/installer ./internal/media ./internal/netease ./internal/sign ./internal/wv2
+          $nonAppPkgs = @(go list ./... | Where-Object { $_ -ne 'douyin/internal/app' })
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -count=1 -p 1 -timeout 15m @nonAppPkgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Skip 4 pre-existing tests in internal/app that depend on macOS font metrics / keyframe seek / non-headless Media Foundation loop timing.
+          go test -count=1 -p 1 -timeout 15m -skip '^(TestPacedSeek|TestToastReadable|TestStreamPlayerDrawsAndLoops|TestUpdatePillAndDialog)$' ./internal/app
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: 构建 Windows 现代中文安装包
@@ -199,12 +224,13 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v7
         with:
+          ref: refs/tags/${{ needs.prepare.outputs.tag }}
           persist-credentials: false
 
       - name: 安装 Go
         uses: actions/setup-go@v7
         with:
-          go-version: '1.27.x'
+          go-version-file: go.mod
           cache: true
 
       - name: 下载发布说明与全平台产物
@@ -246,9 +272,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           JVIDEO_VERSION: ${{ needs.prepare.outputs.version }}
+          JVIDEO_TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
+          tag="${JVIDEO_TAG}"
           dmg_arm64="artifacts/jvideo-${JVIDEO_VERSION}-arm64.dmg"
           dmg_amd64="artifacts/jvideo-${JVIDEO_VERSION}-amd64.dmg"
           win_setup="artifacts/jvideo-setup-${JVIDEO_VERSION}-amd64.exe"
