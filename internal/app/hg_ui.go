@@ -690,6 +690,22 @@ type hgTrackVersion struct {
 	fqSignedIn     bool
 }
 
+type hgWaterfallSlabKey struct {
+	version      hgTrackVersion
+	tab          int
+	filter       int
+	sourceFilter int
+	cols        int
+	colW        int
+	dense       bool
+	expandedRev uint64
+	count       int
+}
+
+type hgWaterfallSlab struct {
+	buckets [][]int
+}
+
 // hgTrackCache holds 追剧's merged lists, each split under its pills and folded
 // into multi-season series groups (#509).
 type hgTrackCache struct {
@@ -703,6 +719,10 @@ type hgTrackCache struct {
 	resv                [3][]hgReservation
 	resvGroups          [3][]hgSeasonGroup[hgReservation]
 	unread              int
+	trackWFKey          hgWaterfallSlabKey
+	trackWFSlabs        []hgWaterfallSlab
+	resWFKey            hgWaterfallSlabKey
+	resWFSlabs          []hgWaterfallSlab
 }
 
 // hgSplitPills draws 全部 / A / B pills, names, each with its count of split;
@@ -796,13 +816,16 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		if a.hgUnderlineTab(c, "track-fav", label("我的追剧", favTotal), tab == 0) {
 			tab, h.trackTab, h.trackPicked = 0, 0, true
 			h.trackList = ui.ListState{}
+			h.trackWaterfallList = ui.ListState{}
 		}
 		if a.hgUnderlineTab(c, "track-recent", label("最近观看", len(recent)), tab == 1) {
 			tab, h.trackTab, h.trackPicked = 1, 1, true
 			h.trackList = ui.ListState{}
+			h.trackWaterfallList = ui.ListState{}
 		}
 		if a.hgUnderlineTab(c, "track-res", resLabel, tab == 2) {
 			tab, h.trackTab, h.trackPicked = 2, 2, true
+			h.resWaterfallList = ui.ListState{}
 		}
 		hgSignedIn := au.api != nil && au.signedIn
 		if !hgSignedIn && !fqSignedIn {
@@ -853,6 +876,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 			if f := hgSplitPills(a, c, "hg-track-filter", hgWatchPills, split, h.trackFilter); f != h.trackFilter {
 				h.trackFilter = f
 				h.trackList = ui.ListState{}
+				h.trackWaterfallList = ui.ListState{}
 			}
 		}
 		ui.Spacer(c)
@@ -867,6 +891,7 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 					if h.trackSourceFilter != i {
 						h.trackSourceFilter = i
 						h.trackList = ui.ListState{}
+						h.trackWaterfallList = ui.ListState{}
 					}
 				}
 			}
