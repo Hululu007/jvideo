@@ -490,10 +490,15 @@ type app struct {
 	volumeHeld          bool         // the volume slider pressed: it stays open while the drag strays
 	pip                 *mygo.Window // 小窗, which shows the current video over other windows
 	pipOn               bool
+	pipUnpinned         bool      // false keeps 小窗 pinned over other windows by default (#531)
 	pipRatio            float64   // the width/height 小窗 was last shaped to (fitPip), 0 for none yet
 	pipShape            string    // 小窗方向, a pipShapes value: "" follows the picture (#371)
 	pipNavAt            time.Time // 小窗's last wheel or ↑/↓ step (pipStep)
 	stealth             stealth   // 隐身模式 (#370)
+	globalPlayAcc       string    // 全局播放 / 暂停 registered accelerator (#531)
+	globalPlayErr       string
+	globalPausedSide    bool
+	globalPausedBoth    bool
 	biliAutoPipActive   bool      // true when the active 小窗 was opened automatically by Bilibili navigation
 	alwaysOnTop         bool      // 窗口置顶: session-only, resets to false on restart
 	seeThrough          float64   // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
@@ -1762,7 +1767,7 @@ func (a *app) setPipMode(on, inactive bool) {
 		opts.Position = &mygo.Point{X: pipRect.X, Y: pipRect.Y}
 	}
 	a.pip = mygo.NewWindow(opts)
-	a.pip.SetAlwaysOnTop(true)
+	a.pip.SetAlwaysOnTop(!a.pipUnpinned)
 	a.pip.SetOpacity(1 - a.seeThrough)
 	if inactive {
 		a.pip.ShowInactive()
@@ -1881,8 +1886,11 @@ func (a *app) syncAlwaysOnTop() {
 			a.win.SetOpacity(1 - onOff(a.alwaysOnTop, a.seeThrough, 0))
 		}
 	}
-	if a.pip != nil && !a.stealth.hides(a.pip) {
-		a.pip.SetOpacity(1 - a.seeThrough)
+	if a.pip != nil {
+		a.pip.SetAlwaysOnTop(!a.pipUnpinned)
+		if !a.stealth.hides(a.pip) {
+			a.pip.SetOpacity(1 - a.seeThrough)
+		}
 	}
 }
 
@@ -1923,6 +1931,20 @@ func (a *app) toggleAlwaysOnTop() {
 	a.alwaysOnTop = !a.alwaysOnTop
 	a.syncAlwaysOnTop()
 	a.toast = onOff(a.alwaysOnTop, "已置顶窗口，"+seeThroughKeyName+" 调透明度", "已取消置顶")
+}
+
+func (a *app) pipPinned() bool {
+	return !a.pipUnpinned
+}
+
+// togglePipAlwaysOnTop pins 小窗 over other windows, or lets other windows
+// cover it (#531).
+func (a *app) togglePipAlwaysOnTop() {
+	a.pipUnpinned = !a.pipUnpinned
+	if a.pip != nil {
+		a.pip.SetAlwaysOnTop(!a.pipUnpinned)
+	}
+	a.redraw()
 }
 
 // minSpeed and maxSpeed bound the speed; the menus' speeds are presets in it.
@@ -4793,6 +4815,7 @@ func Run() error {
 		if os.Getenv("DY_LIVE_WRITE") == "" {
 			_ = a.syncBossKey()
 			a.applyStealthKey()
+			a.applyGlobalPlayKey()
 		}
 		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
 			a.saveSettings()
@@ -4801,6 +4824,7 @@ func Run() error {
 				a.exitPortrait()
 			}
 			a.unregisterBossKey()
+			a.unregisterGlobalPlayKey()
 			a.stopStealth()
 		})
 		if runtime.GOOS == "windows" {
@@ -4842,6 +4866,7 @@ func Run() error {
 			a.quitting = true
 			a.blurResume, a.blurPip = nil, false
 			a.unregisterBossKey()
+			a.unregisterGlobalPlayKey()
 			a.stopStealth()
 			stopReleases()
 			a.stopMainWatch()

@@ -2312,6 +2312,11 @@ func (a *app) pipView(c *ui.Context) {
 		toggle = a.hgTogglePlay
 	}
 	c.OnShortcut(0, ui.KeyEscape, func() { a.leavePip(); a.redraw() })
+	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
+		if !c.ShortcutRepeated() {
+			a.togglePipAlwaysOnTop()
+		}
+	})
 	for _, k := range a.bound(actPlayPause).combos {
 		c.OnShortcut(k.mods, k.key, func() {
 			switch {
@@ -2484,6 +2489,7 @@ func (a *app) pipView(c *ui.Context) {
 				}
 				ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				a.pipShapeButton(c)
+				a.pipPinButton(c)
 				if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
 					a.toggleStealth()
 					a.redraw()
@@ -2502,6 +2508,15 @@ func (a *app) pipView(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// pipPinButton toggles whether 小窗 stays pinned above other windows (#531).
+func (a *app) pipPinButton(c *ui.Context) {
+	label := onOff(a.pipPinned(), "取消置顶", "窗口置顶")
+	if iconButton(c.Key("pip-pin"), onOff(a.pipPinned(), iconPinFilled, iconPin), 16, onOff(a.pipPinned(), vid.accent, white), label).
+		Tooltip(tl(label)).Clicked() {
+		a.togglePipAlwaysOnTop()
+	}
 }
 
 // pipShapeButton is 小窗方向 in 小窗's bar (#371): 自动, 竖屏 or 横屏, a

@@ -3775,6 +3775,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 					title := biliPipTitle(bp)
 					ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.88)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 					a.pipShapeButton(c)
+					a.pipPinButton(c)
 					if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
 						a.toggleStealth()
 						a.redraw()
@@ -3844,6 +3845,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 				title := biliFirstNonEmpty(lp.room.Title, lp.room.UName, fmt.Sprintf("直播间 %d", lp.room.RoomID))
 				ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.88)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				a.pipShapeButton(c)
+				a.pipPinButton(c)
 				if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
 					a.toggleStealth()
 					a.redraw()

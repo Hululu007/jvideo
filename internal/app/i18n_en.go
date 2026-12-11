@@ -3768,4 +3768,9 @@ var enText = map[string]string{
 	"已注入叠加层：%s":                    "Injected overlays: %s",
 	"全局 %s":                        "Global %s",
 	"本程序 %s":                       "App %s",
+
+	// 全局播放 / 暂停 (#531)
+	"全局播放 / 暂停": "Global play / pause",
+	"暂停或继续当前播放，不隐藏窗口；在别的程序里也能按":                   "Pauses or resumes current playback without hiding the window, from other apps too",
+	"全局播放 / 暂停在别的程序里也生效，要带 %s、%s 或 %s，或者用 F1～F12": "Global play / pause works in other apps too, so it needs %s, %s or %s, or use F1–F12",
 }

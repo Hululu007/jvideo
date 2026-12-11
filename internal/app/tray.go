@@ -278,6 +278,138 @@ func (a *app) playToggle() func() {
 	return nil
 }
 
+// globalPlayKeyNote is what 快捷键 says of 全局播放 / 暂停's key (#531).
+const globalPlayKeyNote = "暂停或继续当前播放，不隐藏窗口；在别的程序里也能按"
+
+func (a *app) mainPlayControl() (toggle func(), playing bool) {
+	switch {
+	case a.isShortVideo():
+		if p := a.cur(); p != nil && p.plays() {
+			return a.toggle, !a.paused
+		}
+	case a.hgPlaying():
+		hp := a.hg.player
+		return a.hgTogglePlay, hp != nil && !hp.paused && !hp.finished
+	case a.biliPlaying():
+		bp := a.bili.player
+		return a.biliTogglePlay, bp != nil && !bp.paused && !bp.finished
+	case a.biliLivePlaying():
+		lp := a.bili.live
+		return a.biliToggleLivePlay, lp != nil && !lp.paused
+	case a.mode == modeNetease && a.neteaseHasTrack():
+		return a.neteaseTogglePlay, a.neteasePlaying()
+	}
+	if a.neteaseHasTrack() {
+		return a.neteaseTogglePlay, a.neteasePlaying()
+	}
+	if a.fq != nil && a.fq.tts.engine != nil && a.fq.tts.state.Active {
+		return a.fq.tts.engine.Toggle, !a.fq.tts.state.Paused
+	}
+	return nil, false
+}
+
+// globalPlayPause pauses or resumes active playback across the main window,
+// 小窗, and split playback without hiding or focusing any window (#531).
+func (a *app) globalPlayPause() {
+	if a.trayHibernated {
+		return
+	}
+	a.blurResume = nil
+	mainToggle, mainPlaying := a.mainPlayControl()
+	var sideToggle func()
+	sidePlaying := false
+	if sp, ok := a.sidePlayback(); ok && sp.toggle != nil {
+		sideToggle, sidePlaying = sp.toggle, !sp.paused
+	}
+	switch {
+	case mainPlaying && sidePlaying:
+		a.globalPausedBoth, a.globalPausedSide = true, false
+		mainToggle()
+		sideToggle()
+	case mainPlaying:
+		a.globalPausedBoth, a.globalPausedSide = false, false
+		mainToggle()
+	case sidePlaying:
+		a.globalPausedBoth, a.globalPausedSide = false, true
+		sideToggle()
+	case a.globalPausedBoth && mainToggle != nil && sideToggle != nil:
+		a.globalPausedBoth = false
+		mainToggle()
+		sideToggle()
+	case a.globalPausedSide && sideToggle != nil:
+		a.globalPausedSide = false
+		sideToggle()
+	case mainToggle != nil:
+		mainToggle()
+	case sideToggle != nil:
+		sideToggle()
+	default:
+		return
+	}
+	a.syncFollowAway()
+	a.syncAwake()
+	a.redraw()
+}
+
+func (a *app) boundGlobalAccelerator(id keyActionID) string {
+	if ks := a.bound(id).combos; len(ks) > 0 && validGlobalKey(ks[0]) {
+		if acc, ok := ks[0].accelerator(); ok {
+			return acc
+		}
+	}
+	return ""
+}
+
+// applyGlobalActionKeys updates 隐身模式 and 全局播放 / 暂停 together, releasing
+// changed bindings first so swapping keys between them never collides (#531).
+func (a *app) applyGlobalActionKeys() {
+	if a.win == nil && a.registerGlobalKey == nil {
+		return
+	}
+	wantStealth := a.boundGlobalAccelerator(actStealth)
+	wantPlay := a.boundGlobalAccelerator(actGlobalPlay)
+	if a.stealth.acc != "" && a.stealth.acc != wantStealth {
+		a.unregisterGlobal(a.stealth.acc)
+		a.stealth.acc = ""
+	}
+	if a.globalPlayAcc != "" && a.globalPlayAcc != wantPlay {
+		a.unregisterGlobal(a.globalPlayAcc)
+		a.globalPlayAcc = ""
+	}
+	a.applyStealthKey()
+	a.applyGlobalPlayKey()
+}
+
+func (a *app) applyGlobalPlayKey() {
+	if a.win == nil && a.registerGlobalKey == nil {
+		return
+	}
+	want := a.boundGlobalAccelerator(actGlobalPlay)
+	if want == a.globalPlayAcc && a.globalPlayErr == "" {
+		return
+	}
+	if a.globalPlayAcc != "" {
+		a.unregisterGlobal(a.globalPlayAcc)
+	}
+	a.globalPlayAcc, a.globalPlayErr = "", ""
+	if want == "" {
+		return
+	}
+	if err := a.registerGlobal(want, a.globalPlayPause); err != nil {
+		log.Printf("jvideo: 全局播放 / 暂停 %s: %v", want, err)
+		a.globalPlayErr = "这个键被别的程序占用了，换一个"
+		return
+	}
+	a.globalPlayAcc = want
+}
+
+func (a *app) unregisterGlobalPlayKey() {
+	if a.globalPlayAcc != "" {
+		a.unregisterGlobal(a.globalPlayAcc)
+		a.globalPlayAcc = ""
+	}
+}
+
 // What leaving the app for another's window does to what plays, as
 // 切走窗口时 chooses (#220): nothing, a pause, or 小窗.
 const (
