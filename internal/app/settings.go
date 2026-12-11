@@ -136,6 +136,7 @@ type settings struct {
 	DockAway             bool               `json:"dockAway,omitempty"`         // 播放时隐藏侧栏: collapse the left dock while a video plays (#331)
 	SoftwareRender       bool               `json:"softwareRender,omitempty"`   // Windows 兼容渲染模式 (MYGO_GPU=0, #457)
 	UIScale              float32            `json:"uiScale,omitempty"`          // 界面大小, one of uiScales; 0 for 100%
+	UIFont               string             `json:"uiFont,omitempty"`           // 界面字体, "" for default, preset value, or custom family list (#498)
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
 	// by keyAction id, as "speedUp": "Shift+Period"; "" for none.
@@ -269,6 +270,7 @@ func (s settings) equal(other settings) bool {
 		s.DockAway == other.DockAway &&
 		s.SoftwareRender == other.SoftwareRender &&
 		s.UIScale == other.UIScale &&
+		strings.TrimSpace(s.UIFont) == strings.TrimSpace(other.UIFont) &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
 		s.BossKey == other.BossKey
 }
@@ -420,6 +422,7 @@ func (a *app) loadSettings(file string) {
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
 	}
+	a.setUIFont(s.UIFont)
 	a.backup.dav = loadWebDAV(webdavFile(file))
 	a.backup.saved = a.backup.dav
 	a.settingsFile, a.saved = file, a.current()
@@ -542,6 +545,7 @@ func (a *app) current() settings {
 		DockAway:           a.dockAwayWhilePlaying,
 		SoftwareRender:     a.softwareRender,
 		UIScale:            onOff(a.uiScale == 1, 0, a.uiScale),
+		UIFont:             strings.TrimSpace(a.uiFont),
 		KeyBindings:        a.keyOverrides,
 		BossKey:            bossKey,
 	}
@@ -1567,6 +1571,43 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.uiScale = uiScales[slices.Index(labels, v)]
 				})
 			})
+			row("界面字体", "优化文字显示清晰度，支持选择常用字体或输入系统已安装的自定义字体", func() {
+				labels := make([]string, 0, len(uiFontPresets)+1)
+				for _, p := range uiFontPresets {
+					labels = append(labels, p.label)
+				}
+				labels = append(labels, uiFontCustomLabel)
+				choice := a.uiFontSelectLabel()
+				if trSelect(c.Key("uiFont"), &choice, labels).Width(176).Label(tl("界面字体选择")).Changed() {
+					if choice == uiFontCustomLabel {
+						a.uiFontCustom = true
+						if strings.TrimSpace(a.uiFontDraft) == "" && a.uiFont != "" {
+							a.uiFontDraft = a.uiFont
+						}
+					} else {
+						for _, p := range uiFontPresets {
+							if p.label == choice {
+								a.setUIFont(p.value)
+								break
+							}
+						}
+					}
+				}
+			})
+			if a.uiFontCustom {
+				row("自定义字体", "输入系统已安装的字体族名称，支持逗号分隔多个回退字体，留空恢复默认", func() {
+					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						in := ui.TextInput(c.Key("uiFontCustom"), &a.uiFontDraft).Bind(&a.uiFontBox).Width(176).Height(28).
+							Placeholder(tl("例如 Sarasa Gothic SC")).Label(tl("自定义字体名称"))
+						if in.Submitted() {
+							a.applyCustomUIFont(a.uiFontDraft)
+						}
+						if ui.Button(c.Key("uiFontApply"), tl("应用")).Clicked() {
+							a.applyCustomUIFont(a.uiFontDraft)
+						}
+					})
+				})
+			}
 			row("侧栏显示文字", "左侧栏图标下方常驻名称，宽度不变", func() {
 				ui.Switch(c.Key("dockLabels"), &a.dockLabels).Label(tl("侧栏显示文字开关"))
 			})

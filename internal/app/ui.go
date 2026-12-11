@@ -53,8 +53,115 @@ var appFont = func() string {
 	if runtime.GOOS == "darwin" {
 		return "system-ui"
 	}
-	return "MiSans, system-ui, Microsoft YaHei UI"
+	return "MiSans, HarmonyOS Sans SC, PingFang SC, Noto Sans SC, Source Han Sans SC, system-ui, Microsoft YaHei UI"
 }()
+
+type uiFontPreset struct {
+	value  string // persisted in settings.UIFont ("" = default)
+	label  string // shown in Settings -> Appearance dropdown
+	family string // primary comma-separated family list
+}
+
+const uiFontCustomLabel = "自定义字体"
+
+var uiFontPresets = []uiFontPreset{
+	{value: "", label: "默认"},
+	{value: "HarmonyOS Sans SC", label: "HarmonyOS Sans SC", family: "HarmonyOS Sans SC"},
+	{value: "MiSans", label: "MiSans", family: "MiSans"},
+	{value: "LXGW WenKai", label: "霞鹜文楷", family: "LXGW WenKai, 霞鹜文楷, LXGW WenKai Screen"},
+	{value: "Noto Sans SC", label: "思源黑体 / Noto Sans SC", family: "Noto Sans SC, Source Han Sans SC, 思源黑体"},
+	{value: "PingFang SC", label: "苹方 / PingFang SC", family: "PingFang SC, 苹方-简, Hiragino Sans GB"},
+	{value: "Microsoft YaHei UI", label: "微软雅黑", family: "Microsoft YaHei UI, Microsoft YaHei"},
+}
+
+func isUIFontPreset(value string) bool {
+	value = strings.TrimSpace(value)
+	for _, p := range uiFontPresets {
+		if strings.EqualFold(p.value, value) {
+			return true
+		}
+	}
+	return false
+}
+
+func appendFontFallback(primary, fallback string) string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(list string) {
+		for _, part := range strings.Split(list, ",") {
+			name := strings.TrimSpace(part)
+			if name == "" {
+				continue
+			}
+			key := strings.ToLower(name)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			out = append(out, name)
+		}
+	}
+	add(primary)
+	add(fallback)
+	return strings.Join(out, ", ")
+}
+
+func resolveUIFont(choice string) string {
+	choice = strings.TrimSpace(choice)
+	if choice == "" {
+		return appFont
+	}
+	for _, p := range uiFontPresets {
+		if p.value != "" && strings.EqualFold(p.value, choice) {
+			return appendFontFallback(p.family, appFont)
+		}
+	}
+	return appendFontFallback(choice, appFont)
+}
+
+func (a *app) effectiveUIFont() string {
+	return resolveUIFont(a.uiFont)
+}
+
+func (a *app) setUIFont(raw string) {
+	v := strings.TrimSpace(raw)
+	for _, p := range uiFontPresets {
+		if p.value != "" && strings.EqualFold(v, p.value) {
+			v = p.value
+			break
+		}
+	}
+	a.uiFont = v
+	a.uiFontDraft = v
+	a.uiFontCustom = v != "" && !isUIFontPreset(v)
+}
+
+func (a *app) uiFontSelectLabel() string {
+	if a.uiFontCustom {
+		return uiFontCustomLabel
+	}
+	v := strings.TrimSpace(a.uiFont)
+	for _, p := range uiFontPresets {
+		if strings.EqualFold(p.value, v) {
+			return p.label
+		}
+	}
+	if v != "" {
+		return uiFontCustomLabel
+	}
+	return uiFontPresets[0].label
+}
+
+func (a *app) applyCustomUIFont(raw string) {
+	v := strings.TrimSpace(raw)
+	if v == "" {
+		a.setUIFont("")
+		a.toast = "界面字体已恢复默认"
+		return
+	}
+	a.setUIFont(v)
+	a.toast = "界面字体已切换：" + a.uiFont
+}
 
 var (
 	white     = ui.RGB(255, 255, 255)
@@ -137,7 +244,7 @@ func (a *app) view(c *ui.Context) {
 	t.Accent, t.AccentText = pal.accent, white
 	t.Inverse, t.InverseText = onOff(pal.dark, white, ui.Hex("#11141e")), onOff(pal.dark, ui.Hex("#11141e"), white) // toasts': by default the text is the Background, clear here
 	t.Selection = pal.accent.Alpha(0.35)
-	t.Font = appFont
+	t.Font = a.effectiveUIFont()
 	c.SetTheme(&t)
 	c.SetMenuPresentation(ui.PopoverMenus)
 	mt := a.menuTheme(t)
@@ -153,7 +260,7 @@ func (a *app) view(c *ui.Context) {
 	liveInputFocused := a.isShortVideo() && a.liveChat != nil && c.Focused(a.liveChat.input)
 	commentInputFocused := a.isShortVideo() && a.sheet != nil && a.sheet.tab == sheetTabComments && (c.Focused(a.sheet.draft.input) || a.sheet.draft.emojiOpen)
 	settingsInputFocused := c.Focused(a.hgSignerURLBox) || c.Focused(a.hgSignerTokenBox) || c.Focused(a.dmBlockBox) || c.Focused(a.sponsor.serverBox) ||
-		c.Focused(a.ext.argsBox) || c.Focused(a.settingsKeyBox) ||
+		c.Focused(a.ext.argsBox) || c.Focused(a.settingsKeyBox) || c.Focused(a.uiFontBox) ||
 		c.Focused(a.backup.urlBox) || c.Focused(a.backup.dirBox) || c.Focused(a.backup.userBox) || c.Focused(a.backup.passBox) ||
 		c.Focused(a.aiSub.urlBox) || c.Focused(a.aiSub.keyBox) || c.Focused(a.aiSub.modelBox) ||
 		c.Focused(a.aiSub.llmURLBox) || c.Focused(a.aiSub.llmKeyBox) || c.Focused(a.aiSub.llmModelBox)
@@ -248,7 +355,7 @@ func (a *app) view(c *ui.Context) {
 	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() { a.stepZoom(0) })
 	themed := ui.Themed(c.Key("app-themed"), &mt).Background(ui.Transparent).Fill()
 	themed.Children(func() {
-		root := ui.Box(c).Fill()
+		root := ui.Box(c).Fill().Font(t.Font)
 		a.dragTrack.watch(root)
 		shortVideoBlocked := modalOpen || textFocused
 		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
@@ -1653,7 +1760,14 @@ func (a *app) stage(c *ui.Context, p *page) {
 			c.After(controlsHideAfter)
 		}
 		a.controls(c, s, at, bounds.W, alpha, wantControls)
-		a.clearMiniProgress(c, s, at, alpha)
+		if !s.v.IsAlbum() && s.v.Live == nil {
+			a.miniProgress(c, "mini-progress", func() time.Duration {
+				if s.vp != nil {
+					return s.at()
+				}
+				return at
+			}, slotDuration(s), s.vp != nil && !a.paused, alpha, white)
+		}
 		a.drawLikeHearts(c, p, s)
 		a.boostBadge(c)
 		a.stageIndicator(c)
@@ -2344,12 +2458,12 @@ func (a *app) pipView(c *ui.Context) {
 	t := *ui.DarkTheme()
 	t.Background = ui.Color{}
 	t.Accent, t.AccentText = paletteFor(true, a.mode).accent, white
-	t.Font = appFont
+	t.Font = a.effectiveUIFont()
 	c.SetTheme(&t)
 	a.syncAwake() // paused here while the main window builds no frame
 	a.pipVideo.begin(a.pip)
 	defer a.pipVideo.end()
-	box := ui.Box(c).Fill().DragWindow().HandleInput(func(ev ui.InputEvent) bool {
+	box := ui.Box(c).Fill().Font(t.Font).DragWindow().HandleInput(func(ev ui.InputEvent) bool {
 		if nav == nil || ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
 			return false
 		}
@@ -3067,36 +3181,6 @@ func slotDuration(s *slot) time.Duration {
 	return s.v.Duration
 }
 
-// clearMiniProgress renders a subtle bottom-edge progress line during 清屏
-// playback while the full controls are faded out (#426). It never intercepts
-// clicks and cross-fades cleanly with the full controls bar.
-func (a *app) clearMiniProgress(c *ui.Context, s *slot, at time.Duration, alpha float32) {
-	if !a.clear || a.pipOn || s.v.IsAlbum() || s.v.Live != nil || alpha >= 0.99 {
-		return
-	}
-	of := slotDuration(s)
-	if of <= 0 {
-		return
-	}
-	ui.Box(c.Key("clear-mini-progress")).Absolute().Left(0).Right(0).Bottom(0).Height(2.5).
-		Opacity(1 - alpha).PassThrough().Label(tl("迷你进度条")).
-		Draw(func(p *ui.Painter, r ui.Rect) {
-			cur := at
-			if s.vp != nil {
-				cur = s.at()
-				if !a.paused {
-					p.AnimationFrameRate(progressFPS)
-				}
-			}
-			f := max(0, min(1, float32(cur)/float32(of)))
-			p.Fill(r, ui.RGBA(0, 0, 0, 0.28), 0)
-			p.Fill(r, ui.RGBA(255, 255, 255, 0.18), 0)
-			if f > 0 {
-				p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W * f, H: r.H}, ui.RGBA(255, 255, 255, 0.85), 0)
-			}
-		})
-}
-
 // progressFPS is how often the bar's fill moves on as the video plays: a few
 // px a second, smooth at it.
 const progressFPS = 30
@@ -3191,41 +3275,15 @@ func (a *app) progress(c *ui.Context, s *slot, at, of time.Duration, frames bool
 	if hot && of > 0 && w > 0 {
 		bar.Children(func() {
 			t := time.Duration(float64(of) * float64(pointer))
-			text, tipW := clock(t), float32(56)
+			text := clock(t)
 			if ch, ok := s.v.ChapterAt(t); ok {
 				text += " · " + ch.Title
-				tipW = min(max(90, float32(len([]rune(text))*11+20)), min(280, w))
 			}
-			x := max(0, min(w-tipW, w*pointer-tipW/2))
-			if url, fx, fy, fw, fh, ok := s.v.Thumbs.At(t); ok && frames {
-				// The sheet asked for at its whole size (680×1200 read), which
-				// decoding never scales, so the frame's box is in its pixels;
-				// a sheet cut short of the frame, as a last one may be, shows none.
-				sheet := s.v.Thumbs
-				bmp := a.img.getSized(url, max(sheet.Cols*sheet.W, sheet.Rows*sheet.H))
-				if bmp != nil {
-					if bw, bh := bmp.Size(); fx+fw > bw || fy+fh > bh {
-						bmp = nil
-					}
-				}
-				if bmp != nil {
-					src := ui.Rect{X: float32(fx), Y: float32(fy), W: float32(fw), H: float32(fh)}
-					th := float32(128)
-					tw := th * float32(fw) / float32(fh)
-					if tw > 200 { // a landscape video's frames
-						tw, th = 200, 200*float32(fh)/float32(fw)
-					}
-					tx := max(0, min(w-tw, w*pointer-tw/2))
-					ui.Box(c.Key("thumb")).Absolute().Bottom(46).Left(tx).Width(tw).Height(th).Radius(6).Clip().
-						Border(1, ui.RGBA(255, 255, 255, 0.6)).PassThrough().Draw(func(p *ui.Painter, r ui.Rect) {
-						p.ImageRegion(bmp, src, r, ui.ImageOptions{})
-					})
-				}
+			var fr *media.Frames
+			if frames {
+				fr = s.v.Thumbs
 			}
-			ui.Box(c.Key("tip")).Absolute().Bottom(20).Left(x).Width(tipW).Height(22).PaddingX(8).Radius(6).Center().
-				Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
-				ui.Text(c, tl(text)).FontSize(11.5).FontWeight(600).FontFeatures("tnum").TextColor(white).SingleLine()
-			})
+			seekTip(c, a.img, fr, w, pointer, t, text)
 		})
 	}
 }
