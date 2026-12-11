@@ -513,6 +513,7 @@ type app struct {
 	// trayKeepsPlaying keeps what plays playing there (#362).
 	minimizeToTray, trayKeepsPlaying bool
 	closePromptOpen                  bool
+	quitConfirmOpen                  bool // 确定退出 Jvideo？ for the single-mode top bar's 退出 (#523)
 	closePromptRemember              bool
 	inTray                           bool
 	inTrayAtom                       atomic.Bool
@@ -2641,6 +2642,10 @@ func (a *app) moreComments(sh *sheet) {
 func (a *app) escape() {
 	if a.closePromptOpen {
 		a.closePromptOpen = false
+		return
+	}
+	if a.quitConfirmOpen {
+		a.quitConfirmOpen = false
 		return
 	}
 	if a.hubUI.open {

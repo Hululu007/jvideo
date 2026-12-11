@@ -974,10 +974,29 @@ func (a *app) brandMenuLeft() float32 {
 	return brandBarLeft()
 }
 
+// singleVisibleMode reports whether only one mode is left to switch to, so
+// the brand menu would offer nothing but its actions (#523).
+func (a *app) singleVisibleMode() bool {
+	return len(a.visibleModes()) <= 1
+}
+
 // brandSwitcher renders the unified top-left brand pill button that opens the
 // mode-switching popover menu. Using ui.ButtonBase ensures clicks are handled
-// instead of being swallowed by a parent DragWindow region.
+// instead of being swallowed by a parent DragWindow region. With a single
+// visible mode there is nothing to switch to: the brand shows as a plain label
+// and the menu's actions sit beside it in the top bar instead (#523).
 func (a *app) brandSwitcher(c *ui.Context) {
+	if a.singleVisibleMode() {
+		a.brandMenuOpen = false
+		ui.Row(c.Key("brand-cluster")).Height(34).Gap(4).AlignItems(ui.Center).Children(func() {
+			ui.Row(c.Key("brand-label")).Height(34).Padding(0, 6, 0, 6).Gap(7).AlignItems(ui.Center).Children(func() {
+				ui.Image(c, a.brandLogo()).Size(22, 22)
+				ui.Text(c, tl(a.windowTitle())).FontSize(16).FontWeight(700).TextColor(pal.strong).SingleLine()
+			})
+			a.brandActions(c)
+		})
+		return
+	}
 	b := ui.ButtonBase(c.Key("brand-switcher")).Row().Height(34).Padding(0, 10, 0, 6).Gap(7).Radius(10).
 		AlignItems(ui.Center).FocusRing(false).Label(tl("切换模式"))
 	switch {
@@ -999,7 +1018,8 @@ func (a *app) brandSwitcher(c *ui.Context) {
 // brandMenu renders the floating glass mode-switcher popover and an outside
 // click-catcher backdrop while a.brandMenuOpen is true.
 func (a *app) brandMenu(c *ui.Context, x float32) {
-	if !a.brandMenuOpen {
+	if !a.brandMenuOpen || a.singleVisibleMode() {
+		a.brandMenuOpen = false
 		return
 	}
 	ui.Box(c.Key("brand-menu-backdrop")).Absolute().Top(0).Left(0).Right(0).Bottom(0).ZIndex(70).
@@ -1090,5 +1110,52 @@ func (a *app) brandMenu(c *ui.Context, x float32) {
 			a.brandMenuOpen = false
 			a.quit()
 		}
+	})
+}
+
+// brandActions are the brand menu's own actions as compact top-bar buttons,
+// for when a single visible mode leaves the menu nothing to switch (#523):
+// 管理功能模块 (or 添加更多功能 while modules are off) and 退出 Jvideo, which
+// asks first since it now sits one click away in the bar.
+func (a *app) brandActions(c *ui.Context) {
+	action := func(key string, icon *ui.SVG, title string, color ui.Color) bool {
+		b := iconButton(c.Key(key), icon, 16, color, title)
+		if width, _ := a.roomSize(c); width < 1100 {
+			b.Size(32, 32)
+		}
+		return b.Shrink(0).Tooltip(tl(title)).Clicked()
+	}
+	manage, manageIcon, manageColor := "管理功能模块", iconSettings, pal.muted
+	if len(a.disabledModeList()) > 0 {
+		manage, manageIcon, manageColor = "添加更多功能", iconPlus, pal.accent
+	}
+	if action("brand-manage-modules", manageIcon, manage, manageColor) {
+		a.openSettings(settingsChannels)
+	}
+	if action("brand-quit", iconLogout, "退出 Jvideo", pal.muted) {
+		a.quitConfirmOpen = true
+	}
+}
+
+// quitConfirmDialog asks before 退出 Jvideo from the single-mode top bar.
+func (a *app) quitConfirmDialog(c *ui.Context) {
+	if !a.quitConfirmOpen {
+		return
+	}
+	width, _ := c.Size()
+	ui.DialogBase(c.Key("quit-confirm"), &a.quitConfirmOpen, func(back, panel ui.Element) {
+		back.Background(ui.RGBA(0, 0, 0, 0.45))
+		panel.Width(min(360, max(240, width-32))).Radius(14).Padding(20).Gap(12).Background(pal.popover).
+			Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Label(tl("确定退出 Jvideo？"))
+		ui.Text(c, tl("确定退出 Jvideo？")).FontSize(16).FontWeight(700).TextColor(pal.strong)
+		ui.Row(c).Gap(8).Justify(ui.End).Children(func() {
+			if ui.Button(c.Key("cancel"), tl("取消")).Clicked() {
+				a.quitConfirmOpen = false
+			}
+			if ui.Button(c.Key("confirm"), tl("退出")).Clicked() && a.quitConfirmOpen {
+				a.quitConfirmOpen = false
+				a.quit()
+			}
+		})
 	})
 }

@@ -852,3 +852,74 @@ func TestBrandMenuQuits(t *testing.T) {
 		t.Fatalf("after 退出 Jvideo: quitCalled=%d brandMenuOpen=%v", quitCalled, a.brandMenuOpen)
 	}
 }
+
+// #523: with one visible mode the brand menu has nothing to switch, so the
+// brand shows as a label and its actions sit in the top bar; 退出 Jvideo asks
+// first. Two visible modes bring the switcher back.
+func TestSingleVisibleModeShowsBrandActionsDirectly(t *testing.T) {
+	quits := 0
+	a := withRoots(&app{
+		pages:        []*page{stub("推荐", 1)},
+		enabledModes: []appMode{modeDouyin},
+		quitFn:       func() { quits++ },
+	})
+	tt := newTester(a)
+	tt.Frame()
+	a.brandMenuOpen = true
+	tt.Frame()
+	if _, found := tt.Access("切换模式"); found || a.brandMenuOpen {
+		t.Fatalf("single mode still shows the switcher: open=%v texts=%q", a.brandMenuOpen, tt.Texts())
+	}
+	manage, hasManage := tt.Find("添加更多功能")
+	quit, hasQuit := tt.Find("退出 Jvideo")
+	if !hasManage || !hasQuit || manage.Y != quit.Y || manage.X >= quit.X {
+		t.Fatalf("expected inline 添加更多功能 then 退出 Jvideo, got manage=%+v quit=%+v texts=%q", manage, quit, tt.Texts())
+	}
+	if search, ok := tt.Access("搜索"); ok && quit.X+quit.W > search.Bounds.X {
+		t.Fatalf("退出 Jvideo %+v overlaps 搜索 %+v", quit, search.Bounds)
+	}
+
+	if err := tt.Click("退出 Jvideo"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if quits != 0 || !tt.HasText("确定退出 Jvideo？") {
+		t.Fatalf("expected confirmation before quitting, got %d quits and texts %q", quits, tt.Texts())
+	}
+	if err := tt.Click("取消"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if quits != 0 || a.quitConfirmOpen {
+		t.Fatalf("cancel: quit %d times, confirmation open %v", quits, a.quitConfirmOpen)
+	}
+	if err := tt.Click("退出 Jvideo"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("退出"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if quits != 1 || a.quitConfirmOpen {
+		t.Fatalf("confirm: quit %d times, confirmation open %v", quits, a.quitConfirmOpen)
+	}
+
+	if err := tt.Click("添加更多功能"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if !a.settingsOpen || a.settingsPage != settingsChannels {
+		t.Fatalf("添加更多功能 opened settings=%v page=%v", a.settingsOpen, a.settingsPage)
+	}
+	a.settingsOpen = false
+
+	a.enabledModes = []appMode{modeDouyin, modeBili}
+	tt.Frame()
+	if _, found := tt.Access("切换模式"); !found {
+		t.Fatalf("switcher missing with two visible modes: %q", tt.Texts())
+	}
+	if _, found := tt.Find("退出 Jvideo"); found {
+		t.Fatalf("退出 Jvideo shown outside the multi-mode menu: %q", tt.Texts())
+	}
+}
