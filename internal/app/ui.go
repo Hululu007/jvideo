@@ -1983,11 +1983,16 @@ func (a *app) stage(c *ui.Context, p *page) {
 			c.After(500 * time.Millisecond) // the time moves on
 		}
 		// 网页全屏 draws no top bar: the stage's top edge moves the window, as
-		// in the other players; the caption and rail above it keep their clicks.
+		// in the other players; the top back button, caption and rail above it
+		// keep their clicks.
 		if a.theater && !a.fullScreen() {
 			ui.Box(c.Key("theater-drag")).Absolute().Top(0).Left(0).Right(0).Height(theaterDragH).DragWindow()
 		}
 		overlayHovered := albumNavHovered
+		// 小竖屏 draws its own top bar with a back button; 网页全屏 gets one here (#549).
+		if a.theater && !a.portrait && !a.clear && a.stageTopOverlay(c, alpha, wantControls) {
+			overlayHovered = true
+		}
 		if a.portrait && !a.clear {
 			title := "@" + s.v.Author
 			badge := onOff(s.v.Live != nil, "直播中", "")
@@ -2042,6 +2047,34 @@ func (a *app) startMutedPill(c *ui.Context) {
 			ui.Text(c, tl("已静音，点击开启声音")).FontSize(13).FontWeight(600).TextColor(white).SingleLine()
 		})
 	})
+}
+
+// stageTopOverlay draws the top-left 退出网页全屏 back button over the
+// short-video stage in 网页全屏 (#549), matching biliStageTopOverlay. It fades
+// with the stage HUD, clears the OS window buttons, and keeps the HUD pinned
+// while hovered.
+func (a *app) stageTopOverlay(c *ui.Context, alpha float32, active bool) bool {
+	if alpha <= 0.01 && !active {
+		return false
+	}
+	padL, padR := a.windowButtonsInset(c, 16)
+	row := ui.Row(c.Key("stage-top")).Absolute().Top(0).Left(0).Right(0).Padding(14, padR, 28, padL).Gap(10).
+		AlignItems(ui.Center).Opacity(alpha).PassThrough().
+		Gradient(ui.RGBA(0, 0, 0, 0.56), ui.RGBA(0, 0, 0, 0), 180)
+	hovered := false
+	row.Children(func() {
+		back := iconButton(c.Key("theater-back"), iconBack, 18, white, "退出网页全屏")
+		if !active {
+			back.PassThrough()
+		}
+		if active && back.Hovered() {
+			hovered = true
+		}
+		if back.Clicked() {
+			a.setFullScreen(false)
+		}
+	})
+	return hovered
 }
 
 func (a *app) playbackCover(c *ui.Context, bmp *ui.Bitmap, fit ui.Fit) {

@@ -223,10 +223,10 @@ type page struct {
 }
 
 // stageHUD tracks auto-hide state for the video stage overlays (controls,
-// caption, rail) and cursor. Overlays show once when the stage first opens
-// (unless 清屏 is active); after that, switching videos does not wake the HUD
-// in 沉浸播放 so manual switches and auto-next stay unobstructed until the
-// pointer moves or the HUD is pinned (#247, #544).
+// caption, rail, top back button) and cursor. Overlays show once when the
+// stage first opens (unless 清屏 is active); after that, switching videos does
+// not wake the HUD in 沉浸播放 so manual switches and auto-next stay
+// unobstructed until the pointer moves or the HUD is pinned (#247, #544).
 type stageHUD struct {
 	opened         bool
 	activeAt       time.Time
