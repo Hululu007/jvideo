@@ -34,7 +34,8 @@ const (
 	hgEndStallWindow = 500 * time.Millisecond
 	// hgEndStallTimeout is how long playback must sit motionless near the end
 	// before the stall fallback ends the episode (#398).
-	hgEndStallTimeout = 1500 * time.Millisecond
+	hgEndStallTimeout     = 1500 * time.Millisecond
+	hgLoadingOverlayDelay = 450 * time.Millisecond
 )
 
 // hgClockPlayer is an optional interface implemented by test doubles for
@@ -126,7 +127,10 @@ type hgPlayer struct {
 	pl             players
 	holdPl         players // outgoing episode kept paused during same-series seamless switch until next opens
 	seamlessSwitch bool    // suppress cover flash during same-series episode cut-over (#502)
+	hadEpisode     bool
 	loading        bool
+	loadingDelay   bool
+	loadingSince   time.Time
 	cancel         context.CancelFunc
 	loadGen        int
 	errInfo        hg.ErrorInfo
@@ -238,6 +242,8 @@ func (hp *hgPlayer) releasePlayer() {
 		hp.cancel = nil
 	}
 	hp.loading = false
+	hp.loadingDelay = false
+	hp.loadingSince = time.Time{}
 	hp.loadGen++
 	hp.pl.close()
 	hp.pl = players{}
@@ -853,6 +859,9 @@ func (a *app) hgPlayEpisode(idx int) {
 		return
 	}
 
+	delayLoading := hp.hadEpisode
+	hp.hadEpisode = true
+
 	// Checkpoint the outgoing episode before switching away.
 	if hp.pl.vp != nil && !hp.finished {
 		a.hgCheckpoint(true)
@@ -877,6 +886,8 @@ func (a *app) hgPlayEpisode(idx int) {
 	} else {
 		hp.releasePlayer()
 	}
+	hp.loadingDelay = delayLoading
+	hp.loadingSince = time.Time{}
 
 	hp.epIdx = idx
 	hp.epGroup = idx / hgEpisodeGroupSize
@@ -987,8 +998,9 @@ func (a *app) hgSetQuality(q string) {
 	if !ok {
 		return
 	}
+	wasOpen := hp.pl.vp != nil
 	pos := hp.resume
-	if hp.pl.vp != nil {
+	if wasOpen {
 		pos = hp.currentPos()
 		a.hgCheckpoint(true)
 	}
@@ -998,6 +1010,7 @@ func (a *app) hgSetQuality(q string) {
 		cachedPB = &cp
 	}
 	hp.releasePlayer()
+	hp.loadingDelay = wasOpen
 	hp.errInfo = hg.ErrorInfo{}
 	hp.autoRetried = false
 	a.hgLoadEpisodeStream(hp, ep, cachedPB, nil, "", pos, hgPlaybackStart{})
@@ -1031,6 +1044,7 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool) {
 		hp.seasons[i].Current = hp.seasons[i].SeriesID == sn.SeriesID
 	}
 	hp.episodes = nil
+	hp.hadEpisode = false
 	hp.listLoaded = false
 	hp.listErr = hg.ErrorInfo{}
 	hp.fromStart = fromStart
@@ -1161,6 +1175,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	ctx, cancel := context.WithCancel(context.Background())
 	hp.cancel = cancel
 	hp.loading = true
+	hp.loadingSince = time.Time{}
 	hp.loadGen++
 	hp.errInfo = hg.ErrorInfo{}
 
@@ -1329,6 +1344,8 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				return
 			}
 			hp.loading = false
+			hp.loadingDelay = false
+			hp.loadingSince = time.Time{}
 			hp.cancel = nil
 			cancel()
 			hp.pb, hp.nextRendition, hp.readerRetry = pb, nextRendition, readerRetry
@@ -1743,6 +1760,7 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 				return
 			}
 			hp.releasePlayer()
+			hp.loadingDelay = true
 			hp.errInfo = hg.ErrorInfo{}
 			hp.finished = false
 			a.hgLoadEpisodeStream(hp, ep, cached, nil, "", pos, start)
@@ -2255,7 +2273,7 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer) {
 	if hp.seekWait.spinning(c, hp.pl.vp != nil && !hp.paused && !hp.finished, hp.currentPos()) {
 		seekSpinner(c, "hg-seek-wait")
 	}
-	if hp.listLoading || hp.loading {
+	if hp.showLoadingOverlay(c) {
 		msg := "正在解析播放地址…"
 		if hp.listLoading {
 			msg = "正在加载剧集列表…"
@@ -2266,6 +2284,27 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer) {
 			})
 		})
 	}
+}
+
+func (hp *hgPlayer) showLoadingOverlay(c *ui.Context) bool {
+	if hp.listLoading {
+		return true
+	}
+	if !hp.loading {
+		return false
+	}
+	if !hp.loadingDelay {
+		return true
+	}
+	now := c.Now()
+	if hp.loadingSince.IsZero() {
+		hp.loadingSince = now
+	}
+	if wait := hgLoadingOverlayDelay - now.Sub(hp.loadingSince); wait > 0 {
+		c.After(wait)
+		return false
+	}
+	return true
 }
 
 func (a *app) hgUnsupportedCodecBanner(c *ui.Context, info hg.ErrorInfo, onRetry func()) {
