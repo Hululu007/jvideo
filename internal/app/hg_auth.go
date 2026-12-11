@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 
@@ -116,7 +117,7 @@ func (a *app) hgLoginDialog(c *ui.Context) {
 				a.hgCloseLogin()
 			}
 		})
-		ui.Text(c, tl("登录后同步手机上的追剧、观看进度和预约")).FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
+		ui.Text(c, tl("登录后双向同步追剧、观看进度（含回传官方 App）和预约")).FontSize(12).TextColor(pal.muted).TextAlign(ui.Center)
 		ui.Box(c.Key("hg-qr-frame")).Size(216, 216).Padding(12).Radius(14).
 			Background(white).Border(1, pal.hairline).Center().Children(func() {
 			switch {
@@ -192,7 +193,7 @@ func (a *app) hgAccountDialog(c *ui.Context) {
 				au.accountOpen = false
 			}
 		})
-		if msg := hgFirstNonEmpty(au.profileErr, au.histErr, au.favErr, au.resvErr); msg != "" {
+		if msg := hgFirstNonEmpty(au.profileErr, au.histErr, au.favErr, au.resvErr, hgReportCooldownText(au.api)); msg != "" {
 			ui.Text(c, tl(msg)).FontSize(12).TextColor(ui.Hex("#ff9f43")).MaxLines(3)
 		}
 		ui.Box(c).Height(1).Background(pal.hairline)
@@ -206,6 +207,25 @@ func (a *app) hgAccountDialog(c *ui.Context) {
 			}
 		})
 	})
+}
+
+func hgReportCooldownText(api hgAccountAPI) string {
+	type cooldownReporter interface {
+		ReportCooldownRemaining() time.Duration
+	}
+	cr, ok := api.(cooldownReporter)
+	if !ok {
+		return ""
+	}
+	rem := cr.ReportCooldownRemaining()
+	if rem <= 0 {
+		return ""
+	}
+	secs := int((rem + time.Second - 1) / time.Second)
+	if secs >= 60 {
+		return fmt.Sprintf("进度同步正在限流冷却，约 %d 分钟后自动重试", (secs+59)/60)
+	}
+	return fmt.Sprintf("进度同步正在限流冷却，约 %d 秒后自动重试", secs)
 }
 
 func hgCloudSummary(au *hgAuth) string {

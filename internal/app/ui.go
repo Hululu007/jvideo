@@ -95,6 +95,9 @@ func (a *app) view(c *ui.Context) {
 	if s := a.shownVideo(); s == nil || s.v.Live != nil || s.v.IsAlbum() || len(s.v.Chapters) == 0 {
 		a.chaptersOpen = false
 	}
+	if a.bili != nil && a.bili.player != nil && (!a.biliPlaying() || len(a.bili.player.chapters) == 0) {
+		a.bili.player.chaptersOpen = false
+	}
 	if s := a.shownVideo(); s == nil || s.v.IsAlbum() {
 		a.scaleOpen = false
 	}
@@ -201,12 +204,24 @@ func (a *app) view(c *ui.Context) {
 	if a.biliPlaying() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, true, func() { a.biliStepPart(1) })
 		onArrow(c, ui.KeyUp, true, func() { a.biliStepPart(-1) })
+		if bp := a.bili.player; bp != nil && len(bp.chapters) > 0 {
+			c.OnShortcut(0, ui.KeyO, func() {
+				if !c.ShortcutRepeated() {
+					a.biliToggleChaptersMenu(bp)
+				}
+			})
+		}
 	}
 	if a.mode == modeNetease && a.neteaseHasTrack() && !modalOpen && !textFocused {
 		onArrow(c, ui.KeyDown, false, func() { a.neteaseStepTrack(1) })
 		onArrow(c, ui.KeyUp, false, func() { a.neteaseStepTrack(-1) })
 	}
-	c.OnShortcut(0, ui.KeyEscape, a.escape)
+	c.OnShortcut(0, ui.KeyEscape, func() {
+		if a.biliCloseChaptersOnEscape() {
+			return
+		}
+		a.escape()
+	})
 	a.playerKeys(c, modalOpen || textFocused, false)
 	// F5 reloads Bilibili's list showing (#351), after the player's keys so
 	// an action bound to F5 there keeps it.
@@ -371,63 +386,63 @@ func (a *app) view(c *ui.Context) {
 			a.split.search = false
 			c.Resolve(a.split.picker.searchBox).Focus()
 		}
-	if a.isShortVideo() && c.Focused(a.searchBox) {
-		a.searchList(c)
-	}
-	if a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox) {
-		a.hgSearchList(c)
-	}
-	if a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox) {
-		a.biliSearchList(c)
-	}
-	if a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox) {
-		a.neteaseSearchList(c)
-	}
-	if a.mode == modeFanqie && a.fq != nil && c.Focused(a.fq.searchBox) {
-		a.fqSearchList(c)
-	}
-	a.downloadProgressOverlay(c)
-	a.brandMenu(c, a.brandMenuLeft())
-	px, _, over := root.PointerPosition()
-	// The left edge brings back the page's dock while it is away (#331),
-	// which 网页全屏 does not draw: the mode dock waits.
-	a.edgeDock(c, px, over, a.showsPlayer() && !modalOpen && !a.brandMenuOpen && (a.theater || !a.dockAway()))
-	a.modeDropZone(c)
-	if a.dragTrack.settle() {
-		c.Invalidate()
-	}
-	a.settingsDialog(c)
-	a.closePromptDialog(c)
-	a.updateDialog(c)
-	a.whatsNewDialog(c)
-	a.picViewerDialog(c) // comment pictures, of whichever mode
-	a.downloadsDialog(c) // 抖音 and 红果's (#315)
-	if a.isShortVideo() {
-		a.commentGroupDialog(c)
-		a.relationsDialog(c)
-		a.downloadConfirmDialog(c)
-		a.localDialogs(c)
-		if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
-			a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
+		if a.isShortVideo() && c.Focused(a.searchBox) {
+			a.searchList(c)
 		}
-		a.loginPanel(c)
-	}
-	if a.mode == modeHongguo {
-		a.hgLoginDialog(c)
-		a.hgAccountDialog(c)
-	}
-	if a.mode == modeBili {
-		a.biliLoginDialog(c)
-		a.biliAccountDialog(c)
-		a.biliFavDialog(c)
-	}
-	if a.mode == modeNetease {
-		a.neteaseLoginDialog(c)
-		a.neteaseAccountDialog(c)
-	}
-	if a.mode == modeFanqie {
-		a.fqDialogs(c)
-	}
+		if a.mode == modeHongguo && a.hg != nil && c.Focused(a.hg.searchBox) {
+			a.hgSearchList(c)
+		}
+		if a.mode == modeBili && a.bili != nil && c.Focused(a.bili.searchBox) {
+			a.biliSearchList(c)
+		}
+		if a.mode == modeNetease && a.netease != nil && c.Focused(a.netease.searchBox) {
+			a.neteaseSearchList(c)
+		}
+		if a.mode == modeFanqie && a.fq != nil && c.Focused(a.fq.searchBox) {
+			a.fqSearchList(c)
+		}
+		a.downloadProgressOverlay(c)
+		a.brandMenu(c, a.brandMenuLeft())
+		px, _, over := root.PointerPosition()
+		// The left edge brings back the page's dock while it is away (#331),
+		// which 网页全屏 does not draw: the mode dock waits.
+		a.edgeDock(c, px, over, a.showsPlayer() && !modalOpen && !a.brandMenuOpen && (a.theater || !a.dockAway()))
+		a.modeDropZone(c)
+		if a.dragTrack.settle() {
+			c.Invalidate()
+		}
+		a.settingsDialog(c)
+		a.closePromptDialog(c)
+		a.updateDialog(c)
+		a.whatsNewDialog(c)
+		a.picViewerDialog(c) // comment pictures, of whichever mode
+		a.downloadsDialog(c) // 抖音 and 红果's (#315)
+		if a.isShortVideo() {
+			a.commentGroupDialog(c)
+			a.relationsDialog(c)
+			a.downloadConfirmDialog(c)
+			a.localDialogs(c)
+			if a.liveChat != nil && a.liveChat.gifts.open && p.idx < len(p.list) {
+				a.liveGiftDialog(c, a.liveChat, p.list[p.idx].v.Author)
+			}
+			a.loginPanel(c)
+		}
+		if a.mode == modeHongguo {
+			a.hgLoginDialog(c)
+			a.hgAccountDialog(c)
+		}
+		if a.mode == modeBili {
+			a.biliLoginDialog(c)
+			a.biliAccountDialog(c)
+			a.biliFavDialog(c)
+		}
+		if a.mode == modeNetease {
+			a.neteaseLoginDialog(c)
+			a.neteaseAccountDialog(c)
+		}
+		if a.mode == modeFanqie {
+			a.fqDialogs(c)
+		}
 		a.hubOverlay(c) // 历史 / 全部来源搜索, over whichever mode shows
 		a.indicatorElsewhere(c)
 		a.themeTransitionOverlay(c)
@@ -1469,7 +1484,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 		}
 		now := c.Now()
 		px, py, over := box.PointerPosition()
-		overBar := over && bounds.H > 0 && (py >= bounds.H-68 || a.overVideoRotation(px, py, bounds, onOff(s.v.Live != nil, rotationLiveBottom, rotationVODBottom)))
+		overBar := over && bounds.H > 0 && py >= bounds.H-68
 		overOverlay := over && !a.clear && a.stageHUD.overlayHovered
 		autoHide := a.autoHideHUD || a.clear
 		pinned := !autoHide || (!a.clear && s.descOpen) || a.paused || a.dragging || a.listen || a.pipOn ||
@@ -1804,8 +1819,8 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 		authorFont, descFont = 14, 12.5
 	}
 	col := ui.Column(c.Key("caption")).Absolute().Left(0).Right(0).Bottom(0).Padding(padT, padR, padB, padL).Gap(onOff(a.portrait, float32(4), 6)). // clear of the bar and its progress
-															Opacity(alpha).Translate(0, (1-alpha)*8).
-															Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
+																			Opacity(alpha).Translate(0, (1-alpha)*8).
+																			Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
 	if !active {
 		col.PassThrough()
 	}
@@ -1968,7 +1983,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	fit := a.fitFor(c, s.vp, w, base, a.commentsPanel(c))
 	ordered := len(a.pages) > 0 && a.cur().ordered()
 	hasChapters := !live && !s.v.IsAlbum() && len(s.v.Chapters) > 0
-	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait, ordered, hasChapters, !a.dyScale.isDefault())
+	show := barFitWithBase(w-fit.width(), base, live, canSkipLive, portrait, ordered, hasChapters, !a.dyScale.isDefault(), a.canShowRotateButton())
 	of := slotDuration(s)
 	shown := at
 	if !live && a.dragging {
@@ -2038,6 +2053,13 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 						danmakuField(c, "dm", &a.dmText, &a.dmBox, func() { a.sendBullet(s) })
 					}
 				}
+				if hasChapters && show[barChapters] {
+					chWas := a.chaptersOpen
+					a.chaptersMenu(c, s, shown, w)
+					if !chWas && a.chaptersOpen {
+						a.scaleOpen = false
+					}
+				}
 			}
 			ui.Box(c).Grow(1)
 			if !live && show[barNext] {
@@ -2065,9 +2087,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 			a.subtitleMenu(c, s)
 			if !subWas && a.subtitleOpen {
 				a.scaleOpen = false
-			}
-			if hasChapters && show[barChapters] {
-				a.chaptersMenu(c, s, shown, w)
+				a.chaptersOpen = false
 			}
 			if !live && show[barSpeed] {
 				a.speedMenu(c)
@@ -2101,13 +2121,15 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 				if iconButton(c.Key("theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
 					a.toggleTheater()
 				}
+				if show[barRotate] {
+					a.rotateVideoButton(c)
+				}
 				full := a.fullScreen()
 				if iconButton(c.Key("full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
 					a.toggleFullScreen()
 				}
 			}
 		})
-		a.rotateVideoButton(c, onOff(live, rotationLiveBottom, rotationVODBottom))
 	})
 }
 
@@ -2130,6 +2152,7 @@ const (
 	barPip
 	barPortrait
 	barLater
+	barRotate
 	barInput
 	barDanmakuSet
 	barStealth // 隐身模式 (#370)
@@ -2140,7 +2163,7 @@ const (
 // out (measured 2026-11-24, the definition's widest, 1080P).
 var barWidth = [barItems]float32{
 	barSkipLive:   76,
-	barChapters:   156,
+	barChapters:   chapterBarWideNeed,
 	barSpeed:      51,
 	barQuality:    72,
 	barScale:      104,
@@ -2152,6 +2175,7 @@ var barWidth = [barItems]float32{
 	barPip:        39,
 	barPortrait:   39,
 	barLater:      39,
+	barRotate:     rotationButtonSize + 6,
 	barInput:      270,
 	barDanmakuSet: 36,
 	barStealth:    39,
@@ -2162,11 +2186,11 @@ var barWidth = [barItems]float32{
 // drops the least needed first rather than pushing 全屏 out of sight. A
 // live stream's bar has its own few, and none of the rest; before the bar
 // is laid out (w 0) all show. 倒序 shows in an ordered page alone.
-func barFit(w float32, live, canSkipLive, ordered, hasChapters, scaleExpanded bool) (show [barItems]bool) {
-	return barFitWithBase(w, barBase(live), live, canSkipLive, false, ordered, hasChapters, scaleExpanded)
+func barFit(w float32, live, canSkipLive, ordered, hasChapters, scaleExpanded, canRotate bool) (show [barItems]bool) {
+	return barFitWithBase(w, barBase(live), live, canSkipLive, false, ordered, hasChapters, scaleExpanded, canRotate)
 }
 
-func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasChapters, scaleExpanded bool) (show [barItems]bool) {
+func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasChapters, scaleExpanded, canRotate bool) (show [barItems]bool) {
 	room := w - base
 	for it := range barItems {
 		if it == barReverse && (live || !ordered) {
@@ -2175,11 +2199,14 @@ func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasCh
 		if it == barChapters && (live || !hasChapters) {
 			continue
 		}
-		if portrait && (it == barPip || it == barPortrait || it == barStealth || it == barInput) {
+		if it == barRotate && !canRotate {
+			continue
+		}
+		if portrait && (it == barPip || it == barPortrait || it == barStealth || it == barInput || it == barRotate) {
 			continue
 		}
 		if live {
-			okLive := it == barQuality || it == barScale || it == barClear || it == barPip || it == barPortrait || it == barStealth || it == barDanmakuSet ||
+			okLive := it == barQuality || it == barScale || it == barClear || it == barPip || it == barPortrait || it == barRotate || it == barStealth || it == barDanmakuSet ||
 				(portrait && it == barDanmaku) || (canSkipLive && it == barSkipLive)
 			if !okLive {
 				continue
@@ -2188,8 +2215,8 @@ func barFitWithBase(w, base float32, live, canSkipLive, portrait, ordered, hasCh
 			continue
 		}
 		need := barWidth[it]
-		if it == barChapters && w > 0 && w < 700 {
-			need = 56
+		if it == barChapters {
+			need = chapterBarNeed(w)
 		}
 		if it == barScale && (!scaleExpanded || dyScaleCompact(w, live)) {
 			need = 51
@@ -2285,6 +2312,11 @@ func (a *app) pipView(c *ui.Context) {
 		toggle = a.hgTogglePlay
 	}
 	c.OnShortcut(0, ui.KeyEscape, func() { a.leavePip(); a.redraw() })
+	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyT, func() {
+		if !c.ShortcutRepeated() {
+			a.togglePipAlwaysOnTop()
+		}
+	})
 	for _, k := range a.bound(actPlayPause).combos {
 		c.OnShortcut(k.mods, k.key, func() {
 			switch {
@@ -2457,6 +2489,7 @@ func (a *app) pipView(c *ui.Context) {
 				}
 				ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				a.pipShapeButton(c)
+				a.pipPinButton(c)
 				if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
 					a.toggleStealth()
 					a.redraw()
@@ -2475,6 +2508,15 @@ func (a *app) pipView(c *ui.Context) {
 			})
 		})
 	})
+}
+
+// pipPinButton toggles whether 小窗 stays pinned above other windows (#531).
+func (a *app) pipPinButton(c *ui.Context) {
+	label := onOff(a.pipPinned(), "取消置顶", "窗口置顶")
+	if iconButton(c.Key("pip-pin"), onOff(a.pipPinned(), iconPinFilled, iconPin), 16, onOff(a.pipPinned(), vid.accent, white), label).
+		Tooltip(tl(label)).Clicked() {
+		a.togglePipAlwaysOnTop()
+	}
 }
 
 // pipShapeButton is 小窗方向 in 小窗's bar (#371): 自动, 竖屏 or 横屏, a
@@ -3485,20 +3527,14 @@ func (a *app) rail(c *ui.Context, p *page, s *slot, height, alpha float32, activ
 		} else {
 			shares = "分享"
 		}
-		if s.v.Live != nil { // a room's link is all there is to share
-			if action("share", iconShare, "分享：复制链接", shares, white).Clicked() {
-				a.copyLink(s.v)
+		share := action("share", iconShare, "分享", shares, onOff(a.shareOpen, vid.accent, white))
+		if share.Clicked() {
+			a.shareOpen, a.shareQuery = !a.shareOpen, ""
+			if a.shareOpen {
+				a.openShare(s.v)
 			}
-		} else {
-			share := action("share", iconShare, "分享", shares, onOff(a.shareOpen, vid.accent, white))
-			if share.Clicked() {
-				a.shareOpen, a.shareQuery = !a.shareOpen, ""
-				if a.shareOpen {
-					a.openShare(s.v)
-				}
-			}
-			a.sharePanel(c, share, s)
 		}
+		a.sharePanel(c, share, s)
 		color := white
 		if a.listen {
 			color = vid.accent
@@ -3560,7 +3596,7 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 						continue
 					}
 					shown++
-					state := a.shared[s.v.ID+"|"+u.ID]
+					state := a.shared[shareKey(s.v, u)]
 					ui.Row(c.Key("to:" + u.ID)).Height(56).PaddingX(16).Gap(12).AlignItems(ui.Center).Children(func() {
 						a.avatar(c, vid, u.Avatar, u.Name, 40)
 						ui.Row(c).Gap(6).AlignItems(ui.Center).Grow(1).Shrink(1).MinWidth(0).Children(func() {
@@ -3636,9 +3672,9 @@ func (a *app) sharePanel(c *ui.Context, anchor ui.Element, s *slot) {
 }
 
 // canSave reports whether s can be saved to Downloads now: a video once
-// opened, a 图文 post at once, neither while a save is on its way.
+// opened, a 图文 post at once, never a live room or while a save is on its way.
 func canSave(s *slot) bool {
-	return (s.vp != nil || s.v.IsAlbum()) && s.saved != "保存中…"
+	return s.v.Live == nil && (s.vp != nil || s.v.IsAlbum()) && s.saved != "保存中…"
 }
 
 // saveButton is the bottom bar's download button for videos and 图文 posts,
@@ -3796,6 +3832,10 @@ func (a *app) videoURL(v dy.Video) string {
 func (a *app) copyLink(v dy.Video) {
 	if err := copyText(a.videoURL(v)); err != nil {
 		a.toast = "复制失败：" + err.Error()
+		return
+	}
+	if v.Live != nil {
+		a.toast = "已复制直播间链接"
 		return
 	}
 	a.toast = "已复制视频链接"

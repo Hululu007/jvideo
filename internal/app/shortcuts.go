@@ -99,6 +99,7 @@ const (
 	actHGSeason
 	actCycleMode
 	actStealth
+	actGlobalPlay
 	actFQPrevChapter
 	actFQNextChapter
 	actFQPrevPage
@@ -142,15 +143,20 @@ func initKeyActions() [actCount]keyAction {
 		actPlayPause:   {"playPause", scopePlayer, "播放/暂停", key1(ui.KeySpace), nil},
 		actSeekBack:    {"seekBack", scopePlayer, "后退 5 秒，按住连续后退", []keyCombo{{0, ui.KeyLeft}, {0, ui.KeyA}}, nil},
 		actSeekForward: {"seekForward", scopePlayer, "前进 5 秒，按住 2 倍速播放", []keyCombo{{0, ui.KeyRight}, {0, ui.KeyD}}, nil},
-		actClear:       {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) { a.setClear(!a.clear) }},
-		actFullscreen:  {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
-		actTheater:     {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
-		actPortrait:    {"portrait", scopePlayer, "小竖屏", key1(ui.KeyV), func(a *app, _ *slot) { a.togglePortrait() }},
-		actVolumeUp:    {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(0.1) }},
-		actVolumeDown:  {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-0.1) }},
-		actSpeedUp:     {"speedUp", scopePlayer, "加速", key1(ui.KeyBracketRight), func(a *app, _ *slot) { a.nudgeSpeed(1) }},
-		actSpeedDown:   {"speedDown", scopePlayer, "减速", key1(ui.KeyBracketLeft), func(a *app, _ *slot) { a.nudgeSpeed(-1) }},
-		actSpeedReset:  {"speedReset", scopePlayer, "恢复 1 倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
+		actClear: {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) {
+			a.setClear(!a.clear)
+			if a.clear {
+				a.biliCloseChapters()
+			}
+		}},
+		actFullscreen: {"fullscreen", scopePlayer, "全屏", key1(ui.KeyH), func(a *app, _ *slot) { a.toggleFullScreen() }},
+		actTheater:    {"theater", scopePlayer, "网页全屏", key1(ui.KeyY), func(a *app, _ *slot) { a.toggleTheater() }},
+		actPortrait:   {"portrait", scopePlayer, "小竖屏", key1(ui.KeyV), func(a *app, _ *slot) { a.togglePortrait() }},
+		actVolumeUp:   {"volumeUp", scopePlayer, "增大音量", []keyCombo{{ui.Shift, ui.KeyEqual}}, func(a *app, _ *slot) { a.nudgeVolume(0.1) }},
+		actVolumeDown: {"volumeDown", scopePlayer, "减小音量", []keyCombo{{ui.Shift, ui.KeyMinus}}, func(a *app, _ *slot) { a.nudgeVolume(-0.1) }},
+		actSpeedUp:    {"speedUp", scopePlayer, "加速", key1(ui.KeyBracketRight), func(a *app, _ *slot) { a.nudgeSpeed(1) }},
+		actSpeedDown:  {"speedDown", scopePlayer, "减速", key1(ui.KeyBracketLeft), func(a *app, _ *slot) { a.nudgeSpeed(-1) }},
+		actSpeedReset: {"speedReset", scopePlayer, "恢复 1 倍速", key1(ui.KeyBackslash), func(a *app, _ *slot) { a.resetSpeed() }},
 
 		actLike: {"like", scopeDouyin, "点赞", key1(ui.KeyZ), func(a *app, s *slot) {
 			if s.v.Live == nil {
@@ -236,7 +242,8 @@ func initKeyActions() [actCount]keyAction {
 		actBiliBack:       {"biliBack", scopeBili, "返回上一页", biliDefaultBackKeys(), nil},
 		actSplit:          {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
 		actCycleMode:      {"cycleMode", scopeWindow, "循环切换模式", key1(ui.KeyM), nil},
-		actStealth:        {"stealth", scopeGlobal, "隐身模式", nil, nil}, // #370
+		actStealth:        {"stealth", scopeGlobal, "隐身模式", nil, nil},         // #370
+		actGlobalPlay:     {"globalPlay", scopeGlobal, "全局播放 / 暂停", nil, nil}, // #531
 		actFQPrevChapter:  {"fq_prev_chapter", scopeFanqie, "上一章", key1(ui.KeyBracketLeft), nil},
 		actFQNextChapter:  {"fq_next_chapter", scopeFanqie, "下一章", key1(ui.KeyBracketRight), nil},
 		actFQPrevPage:     {"fq_prev_page", scopeFanqie, "上一页", key1(ui.KeyPageUp), nil},
@@ -316,7 +323,7 @@ var keyGroups = []struct {
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, []keyActionID{actSplit, actCycleMode, actStealth}},
+	}, []keyActionID{actSplit, actCycleMode, actStealth, actGlobalPlay}},
 }
 
 // globalKeyOK reports whether k can be taken system wide: with Ctrl, Alt
@@ -560,7 +567,7 @@ func (a *app) setKeyBindings(b keyBindings) {
 		overrides = nil
 	}
 	a.keys, a.keyOverrides = b, overrides
-	a.applyStealthKey()
+	a.applyGlobalActionKeys()
 }
 
 // keyOwners returns every action other than id (and skip) that k triggers
@@ -629,6 +636,9 @@ func (a *app) recordKey(ev ui.InputEvent) {
 	if keyActions[r.id].scope == scopeGlobal {
 		if !globalKeyOK(k) {
 			r.note = "隐身模式在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F12"
+			if r.id == actGlobalPlay {
+				r.note = "全局播放 / 暂停在别的程序里也生效，要带 " + modNames[0].label + "、" + modNames[1].label + " 或 " + modNames[3].label + "，或者用 F1～F12"
+			}
 			return
 		}
 		if msg, ok := validateBossKey(k); !ok {

@@ -26,6 +26,7 @@ var (
 	hgCloudUploadRetryWait = 15 * time.Second
 	hgCloudRefreshInterval = 2 * time.Minute
 	hgCloudRefocusMinIdle  = 45 * time.Second
+	hgCloseFlushTimeout    = 2 * time.Second
 )
 
 const (
@@ -138,6 +139,7 @@ type hgAccountAPI interface {
 	SetCloudFavorite(ctx context.Context, seriesID string, add bool) ([]hg.CloudFavorite, error)
 	CloudReservations(ctx context.Context, online bool) ([]hg.CloudReservation, error)
 	CloudReserve(ctx context.Context, seriesID string) error
+	DeleteCloudReservations(ctx context.Context, itemIDs []string, online bool) ([]hg.CloudReservation, error)
 	SendDanmaku(ctx context.Context, seriesID, episodeID string, at time.Duration, text string) (hg.Danmaku, error)
 }
 
@@ -188,6 +190,8 @@ type hgAuth struct {
 	resvLoading    bool
 	resvErr        string
 	reserveBusy    map[string]bool
+	resvDeleting   map[string]bool
+	histSyncBusy   map[string]bool
 	trackRev       uint64
 	resRev         uint64
 
@@ -197,6 +201,7 @@ type hgAuth struct {
 	upRetryTimer *time.Timer
 	upRetries    int
 	upCancel     context.CancelFunc
+	upDone       chan struct{}
 	upLastAt     time.Time
 	upLastPos    time.Duration
 	upLastEp     string
@@ -522,19 +527,21 @@ func hgMergedProgress(h *hgApp, seriesID string) (hg.WatchEntry, bool) {
 // changes; the merge is redone each frame.
 type hgTrackEntry struct {
 	hg.WatchEntry
+	AlbumID          string
 	InLocal, InCloud bool
 }
 
 func (e *hgTrackEntry) fill(s hg.Series) {
 	e.Title = hgFirstNonEmpty(e.Title, s.Title)
 	e.CoverURL = hgFirstNonEmpty(e.CoverURL, s.CoverURL)
+	e.AlbumID = hgFirstNonEmpty(e.AlbumID, s.AlbumID)
 	if e.EpisodeCount == 0 {
 		e.EpisodeCount = s.EpisodeCount
 	}
 }
 
 func (e hgTrackEntry) series() hg.Series {
-	return hg.Series{ID: e.SeriesID, Title: e.Title, CoverURL: e.CoverURL, EpisodeCount: e.EpisodeCount}
+	return hg.Series{ID: e.SeriesID, Title: e.Title, CoverURL: e.CoverURL, AlbumID: e.AlbumID, EpisodeCount: e.EpisodeCount}
 }
 
 // hgFinishTail is how near the end of a known duration a single episode's
@@ -666,7 +673,9 @@ func hgMergedHistory(h *hgApp) []hgTrackEntry {
 type hgReservation struct {
 	Series           hg.Series
 	SeasonLabel      string
+	CloudItemID      string
 	InLocal, InCloud bool
+	CloudOnline      bool
 	Online, Unread   bool
 	Playable         bool // false for an account entry without a series id
 	When             string
@@ -705,11 +714,18 @@ func hgMergedReservations(h *hgApp) []hgReservation {
 			}
 			it := &out[i]
 			it.InCloud = true
+			it.CloudOnline = it.CloudOnline || r.Online
+			if r.ItemID != "" {
+				it.CloudItemID = r.ItemID
+			} else if it.CloudItemID == "" {
+				it.CloudItemID = key
+			}
 			if r.Playable && !it.Playable {
 				it.Series.ID, it.Playable = r.Series.ID, true
 			}
 			it.Series.Title = hgFirstNonEmpty(it.Series.Title, r.Series.Title)
 			it.Series.CoverURL = hgFirstNonEmpty(it.Series.CoverURL, r.Series.CoverURL)
+			it.Series.AlbumID = hgFirstNonEmpty(it.Series.AlbumID, r.Series.AlbumID)
 			it.Series.EpisodeCount = cmp.Or(it.Series.EpisodeCount, r.Series.EpisodeCount)
 			it.Online = it.Online || r.Online
 			if it.publish.IsZero() {
@@ -831,6 +847,20 @@ func (a *app) hgSyncProgress(series hg.Series, ep hg.Episode, pos, dur time.Dura
 		return
 	}
 	au := &h.auth
+	if series.Title == "" || series.CoverURL == "" || series.EpisodeCount == 0 {
+		if h.hist != nil {
+			if local, ok := h.hist.Get(series.ID); ok {
+				series.Title = hgFirstNonEmpty(series.Title, local.Title)
+				series.CoverURL = hgFirstNonEmpty(series.CoverURL, local.CoverURL)
+				series.EpisodeCount = cmp.Or(series.EpisodeCount, local.EpisodeCount)
+			}
+		}
+		if cloud, ok := au.histBy[series.ID]; ok {
+			series.Title = hgFirstNonEmpty(series.Title, cloud.Series.Title)
+			series.CoverURL = hgFirstNonEmpty(series.CoverURL, cloud.Series.CoverURL)
+			series.EpisodeCount = cmp.Or(series.EpisodeCount, cloud.EpisodeCount, cloud.Series.EpisodeCount)
+		}
+	}
 	now := time.Now()
 	p := hg.CloudProgress{
 		Series:       series,
@@ -876,15 +906,17 @@ func (a *app) hgSendProgress(p hg.CloudProgress) {
 	h := a.hg
 	au, api, gen := &h.auth, h.auth.api, h.auth.gen
 	ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
-	au.upBusy, au.upCancel = true, cancel
+	done := make(chan struct{})
+	au.upBusy, au.upCancel, au.upDone = true, cancel, done
 	go func() {
 		err := api.UploadCloudProgress(ctx, p)
 		cancel()
+		close(done)
 		a.post(func() {
 			if a.hg != h || h.auth.gen != gen {
 				return
 			}
-			au.upBusy, au.upCancel = false, nil
+			au.upBusy, au.upCancel, au.upDone = false, nil, nil
 			if err == nil {
 				au.upRetries = 0
 				au.upSentEp, au.upSentPos = p.EpisodeID, p.Position
@@ -925,6 +957,140 @@ func (a *app) hgSendProgress(p hg.CloudProgress) {
 			}
 		})
 	}()
+}
+
+// hgSyncLocalHistory uploads a local-only watch record to the signed-in
+// Hongguo account so progress watched before sign-in (or after retries were
+// exhausted) appears in the official app and other devices.
+func (a *app) hgSyncLocalHistory(e hgTrackEntry) {
+	h := a.hg
+	if h == nil || h.auth.api == nil || !h.auth.signedIn || e.SeriesID == "" {
+		return
+	}
+	if e.EpisodeIndex <= 0 {
+		a.toast = "暂无可同步的观看进度"
+		return
+	}
+	au, api, gen := &h.auth, h.auth.api, h.auth.gen
+	if au.histSyncBusy == nil {
+		au.histSyncBusy = map[string]bool{}
+	}
+	if au.histSyncBusy[e.SeriesID] {
+		return
+	}
+	au.histSyncBusy[e.SeriesID] = true
+	pos := e.Position
+	if e.Finished && pos <= 0 && e.Duration > 0 {
+		pos = e.Duration
+	}
+	updatedAt := e.UpdatedAt
+	if updatedAt.IsZero() {
+		updatedAt = time.Now()
+	}
+	bookType := au.histBy[e.SeriesID].BookType
+	if bookType == 0 && e.EpisodeCount == 1 && e.EpisodeID == e.SeriesID {
+		bookType = hg.BookTypeSingle
+	}
+	p := hg.CloudProgress{
+		Series:       e.series(),
+		EpisodeID:    e.EpisodeID,
+		EpisodeIndex: e.EpisodeIndex,
+		Position:     pos,
+		Duration:     e.Duration,
+		UpdatedAt:    updatedAt,
+		EpisodeCount: e.EpisodeCount,
+		BookType:     bookType,
+	}
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
+		err := api.UploadCloudProgress(ctx, p)
+		cancel()
+		a.post(func() {
+			if a.hg != h || h.auth.gen != gen {
+				return
+			}
+			delete(au.histSyncBusy, e.SeriesID)
+			if err != nil {
+				a.toast = "观看进度同步失败：" + err.Error()
+				return
+			}
+			delete(au.upDeferred, p.Series.ID)
+			if au.histBy == nil {
+				au.histBy = map[string]hg.CloudProgress{}
+			}
+			au.histBy[p.Series.ID] = p
+			au.hist = slices.DeleteFunc(au.hist, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID })
+			au.hist = slices.Insert(au.hist, 0, p)
+			au.trackRev++
+			a.hgSaveCloudHistoryCache(au.account.BizUserID, au.hist)
+			a.toast = "已同步观看进度到红果账号"
+		})
+	}()
+}
+
+// hgFlushSyncUploads waits briefly for any in-flight progress upload and
+// synchronously flushes remaining pending/deferred watch progress before exit.
+func (a *app) hgFlushSyncUploads(timeout time.Duration) {
+	h := a.hg
+	if h == nil || h.auth.api == nil || !h.auth.signedIn || timeout <= 0 {
+		return
+	}
+	au, api := &h.auth, h.auth.api
+	if au.upRetryTimer != nil {
+		au.upRetryTimer.Stop()
+		au.upRetryTimer = nil
+	}
+	deadline := time.Now().Add(timeout)
+	if au.upBusy && au.upDone != nil {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			if au.upCancel != nil {
+				au.upCancel()
+			}
+			return
+		}
+		timer := time.NewTimer(rem)
+		select {
+		case <-au.upDone:
+			timer.Stop()
+		case <-timer.C:
+			if au.upCancel != nil {
+				au.upCancel()
+			}
+			return
+		}
+	}
+	var batch []hg.CloudProgress
+	seen := map[string]bool{}
+	for _, p := range au.upPending {
+		seen[p.Series.ID] = true
+		batch = append(batch, p)
+	}
+	for _, id := range slices.Sorted(maps.Keys(au.upDeferred)) {
+		if !seen[id] {
+			batch = append(batch, au.upDeferred[id])
+		}
+	}
+	au.upPending = nil
+	clear(au.upDeferred)
+	for _, p := range batch {
+		rem := time.Until(deadline)
+		if rem <= 0 {
+			break
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), rem)
+		err := api.UploadCloudProgress(ctx, p)
+		cancel()
+		if err == nil {
+			if au.histBy == nil {
+				au.histBy = map[string]hg.CloudProgress{}
+			}
+			au.histBy[p.Series.ID] = p
+			au.hist = slices.DeleteFunc(au.hist, func(x hg.CloudProgress) bool { return x.Series.ID == p.Series.ID })
+			au.hist = slices.Insert(au.hist, 0, p)
+			a.hgSaveCloudHistoryCache(au.account.BizUserID, au.hist)
+		}
+	}
 }
 
 // hgSyncFavorite mirrors a 追剧 toggle on the account's shelf. The device's
@@ -1004,9 +1170,129 @@ func (a *app) hgReserve(series hg.Series) {
 }
 
 func hgCloudReservedIn(au *hgAuth, seriesID string) bool {
-	return slices.ContainsFunc(au.resvUpcoming, func(r hg.CloudReservation) bool {
-		return r.Series.ID == seriesID || r.Series.ID == "reservation:"+seriesID
-	})
+	_, ok := hgCloudReservationFor(au, seriesID, false)
+	return ok
+}
+
+func hgCloudReservationFor(au *hgAuth, seriesID string, online bool) (hg.CloudReservation, bool) {
+	if au == nil || seriesID == "" {
+		return hg.CloudReservation{}, false
+	}
+	list := au.resvUpcoming
+	if online {
+		list = au.resvOnline
+	}
+	key := strings.TrimPrefix(seriesID, "reservation:")
+	for _, r := range list {
+		if r.ItemID == key || r.Series.ID == seriesID || strings.TrimPrefix(r.Series.ID, "reservation:") == key {
+			return r, true
+		}
+	}
+	return hg.CloudReservation{}, false
+}
+
+func hgReservationCloudID(it hgReservation) string {
+	if it.CloudItemID != "" {
+		return it.CloudItemID
+	}
+	return strings.TrimPrefix(it.Series.ID, "reservation:")
+}
+
+func hgCloudReservationMatches(r hg.CloudReservation, keys map[string]bool) bool {
+	if r.ItemID != "" && keys[r.ItemID] {
+		return true
+	}
+	return keys[strings.TrimPrefix(r.Series.ID, "reservation:")]
+}
+
+// hgSyncDeleteReservations removes one or more cloud reservations from the
+// signed-in account (either 已上线 or 待上线), optimistically updating the UI
+// and rolling back if the server rejects or fails to confirm deletion.
+func (a *app) hgSyncDeleteReservations(items []hgReservation, online bool, okToast string) {
+	h := a.hg
+	if h == nil || h.auth.api == nil || !h.auth.signedIn || len(items) == 0 {
+		return
+	}
+	au, api, gen := &h.auth, h.auth.api, h.auth.gen
+	if au.resvDeleting == nil {
+		au.resvDeleting = map[string]bool{}
+	}
+	var ids []string
+	matchKeys := map[string]bool{}
+	for _, it := range items {
+		cid := hgReservationCloudID(it)
+		if cid == "" || au.resvDeleting[cid] {
+			continue
+		}
+		au.resvDeleting[cid] = true
+		ids = append(ids, cid)
+		matchKeys[cid] = true
+		if sk := strings.TrimPrefix(it.Series.ID, "reservation:"); sk != "" {
+			matchKeys[sk] = true
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+	target := &au.resvUpcoming
+	if online {
+		target = &au.resvOnline
+	}
+	var kept, removed []hg.CloudReservation
+	for _, r := range *target {
+		if hgCloudReservationMatches(r, matchKeys) {
+			removed = append(removed, r)
+		} else {
+			kept = append(kept, r)
+		}
+	}
+	*target = kept
+	au.resRev++
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*hgRequestTimeout)
+		updated, err := api.DeleteCloudReservations(ctx, ids, online)
+		cancel()
+		a.post(func() {
+			if a.hg != h || h.auth.gen != gen {
+				return
+			}
+			for _, id := range ids {
+				delete(au.resvDeleting, id)
+			}
+			dst := &au.resvUpcoming
+			if online {
+				dst = &au.resvOnline
+			}
+			if err != nil {
+				for _, r := range removed {
+					rKey := map[string]bool{strings.TrimPrefix(r.Series.ID, "reservation:"): true}
+					if r.ItemID != "" {
+						rKey[r.ItemID] = true
+					}
+					if !slices.ContainsFunc(*dst, func(x hg.CloudReservation) bool { return hgCloudReservationMatches(x, rKey) }) {
+						*dst = append(*dst, r)
+					}
+				}
+				au.resRev++
+				if online {
+					a.toast = "红果账号移除预约失败：" + err.Error()
+				} else {
+					a.toast = "红果账号取消预约失败：" + err.Error()
+				}
+				return
+			}
+			if len(au.resvDeleting) > 0 {
+				updated = slices.DeleteFunc(slices.Clone(updated), func(r hg.CloudReservation) bool {
+					return hgCloudReservationMatches(r, au.resvDeleting)
+				})
+			}
+			*dst, au.resvLoaded, au.resvErr = updated, true, ""
+			au.resRev++
+			if okToast != "" {
+				a.toast = okToast
+			}
+		})
+	}()
 }
 
 // hgStartQR fetches a fresh login code and polls it until it is confirmed,

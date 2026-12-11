@@ -59,9 +59,9 @@ type aiSubState struct {
 	autoEnable bool
 	on         bool
 
-	// dismissedKey remembers a stream the user explicitly turned AI subtitles
-	// off for so autoEnable does not immediately re-enable it on the next frame.
-	dismissedKey string
+	// Manual AI takes priority until the user closes it or selects a native track.
+	manualOn  bool
+	nativeKey string
 
 	activeKey   string
 	activeMedia *media.Live
@@ -108,22 +108,42 @@ func (a *app) closeAISubSession() {
 	a.aiSub.startErr = ""
 }
 
-func (a *app) setAISubEnabled(on bool, currentKey string) {
+func (s *aiSubState) wantsAI(key string, hasNative bool) bool {
+	return s.manualOn || (s.autoEnable && !hasNative && s.nativeKey != key)
+}
+
+func (a *app) setAISubEnabled(on bool) {
 	if on {
 		if err := a.aiSub.cfg.Validate(); err != nil {
 			a.toast = "请先配置 AI 字幕：" + err.Error()
 			a.openAISubSettings()
 			return
 		}
-		a.aiSub.on = true
-		a.aiSub.dismissedKey = ""
 		a.aiSub.startErr = ""
-		return
+	} else {
+		// The player and Settings share the persisted automatic opt-in.
+		a.aiSub.autoEnable = false
+		a.closeAISubSession()
 	}
+	a.aiSub.nativeKey = ""
+	a.aiSub.on = on
+	a.aiSub.manualOn = on
+}
+
+func (a *app) setAISubAuto(on bool) {
+	a.aiSub.autoEnable = on
+	a.aiSub.manualOn = false
+	a.aiSub.nativeKey = ""
+	if !on {
+		a.aiSub.on = false
+		a.closeAISubSession()
+	}
+}
+
+func (a *app) preferNativeSubtitles(key string) {
+	a.aiSub.manualOn = false
+	a.aiSub.nativeKey = key
 	a.aiSub.on = false
-	if currentKey != "" {
-		a.aiSub.dismissedKey = currentKey
-	}
 	a.closeAISubSession()
 }
 
@@ -307,7 +327,10 @@ func (a *app) aiSubRows(c *ui.Context, row func(string, string, func())) {
 		}
 	})
 	row("无字幕时自动开启", "视频没有自带字幕且上方接口已填好时自动启动（默认关闭，避免误消耗额度）", func() {
-		ui.Switch(c.Key("aisub-auto"), &a.aiSub.autoEnable).Label(tl("无字幕时自动开启 AI 字幕"))
+		auto := a.aiSub.autoEnable
+		if ui.Switch(c.Key("aisub-auto"), &auto).Label(tl("无字幕时自动开启 AI 字幕")).Changed() {
+			a.setAISubAuto(auto)
+		}
 	})
 	if a.aiSub.cfg.TranslateMode == aisub.TranslateLLM {
 		row("翻译接口地址", "将调用 /chat/completions 批量翻译字幕", func() {
@@ -340,7 +363,7 @@ func (a *app) aiSubTestSummary() string {
 
 // aiSubMenuItems appends the shared AI real-time subtitle toggle and settings
 // shortcut to any player's subtitle menu.
-func (a *app) aiSubMenuItems(c *ui.Context, keyPrefix, currentKey string, closeMenu, onEnable func()) {
+func (a *app) aiSubMenuItems(c *ui.Context, keyPrefix string, closeMenu, onEnable func()) {
 	ui.Box(c).FillWidth().Height(1).Margin(3, 0, 3, 0).Background(ui.RGBA(255, 255, 255, 0.12))
 	label := "AI 实时字幕"
 	if !a.aiSub.cfg.Ready() {
@@ -351,9 +374,9 @@ func (a *app) aiSubMenuItems(c *ui.Context, keyPrefix, currentKey string, closeM
 			closeMenu()
 		}
 		if a.aiSub.on {
-			a.setAISubEnabled(false, currentKey)
+			a.setAISubEnabled(false)
 		} else {
-			a.setAISubEnabled(true, currentKey)
+			a.setAISubEnabled(true)
 			if a.aiSub.on && onEnable != nil {
 				onEnable()
 			}
@@ -372,27 +395,19 @@ func (a *app) aiSubMenuItems(c *ui.Context, keyPrefix, currentKey string, closeM
 // It returns true while AI subtitles are enabled for this stream.
 func (a *app) syncAndDrawAISubtitle(c *ui.Context, keyPrefix string, src aisub.StreamSource, at time.Duration, paused, hasNativeSubtitle bool, bottomInset, stageH float32) bool {
 	if src.Key == "" {
-		a.closeAISubSession()
-		return false
-	}
-	if !a.aiSub.on {
-		if a.aiSub.autoEnable && !hasNativeSubtitle && a.aiSub.cfg.Ready() && a.aiSub.dismissedKey != src.Key {
-			a.aiSub.on = true
-		} else {
-			if a.aiSub.session != nil {
-				a.closeAISubSession()
-			}
-			return false
-		}
-	}
-
-	cfg := a.aiSub.cfg.Normalized()
-	if !cfg.Ready() {
 		a.aiSub.on = false
 		a.closeAISubSession()
 		return false
 	}
+	a.aiSub.on = a.aiSub.wantsAI(src.Key, hasNativeSubtitle) && a.aiSub.cfg.Ready()
+	if !a.aiSub.on {
+		if a.aiSub.activeKey != "" {
+			a.closeAISubSession()
+		}
+		return false
+	}
 
+	cfg := a.aiSub.cfg.Normalized()
 	playback, _ := src.Media.(*media.Live)
 	needStart := a.aiSub.activeKey != src.Key || a.aiSub.activeMedia != playback || !sameAISubSessionConfig(a.aiSub.activeCfg, cfg) || (a.aiSub.session == nil && a.aiSub.startErr == "")
 	if needStart {

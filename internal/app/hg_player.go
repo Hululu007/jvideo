@@ -34,7 +34,8 @@ const (
 	hgEndStallWindow = 500 * time.Millisecond
 	// hgEndStallTimeout is how long playback must sit motionless near the end
 	// before the stall fallback ends the episode (#398).
-	hgEndStallTimeout = 1500 * time.Millisecond
+	hgEndStallTimeout     = 1500 * time.Millisecond
+	hgLoadingOverlayDelay = 450 * time.Millisecond
 )
 
 // hgClockPlayer is an optional interface implemented by test doubles for
@@ -57,9 +58,12 @@ type hgEndReporter interface {
 	Ended() bool
 }
 
-// hgStageHUD tracks auto-hide state for the Hongguo player overlays and cursor.
+// hgStageHUD tracks auto-hide state for a player's overlays and cursor. They
+// show as the player opens, then only the pointer wakes them: a new episode,
+// part or room keeps hidden bars hidden, in the window as in 全屏 (#330,
+// #357, #524).
 type hgStageHUD struct {
-	key            string
+	opened         bool
 	activeAt       time.Time
 	pointerX       float32
 	pointerY       float32
@@ -67,15 +71,10 @@ type hgStageHUD struct {
 	overlayHovered bool
 }
 
-// want tracks overlay auto-hide and keeps 清屏 across episode switches (#247, #330):
-// with clear on, a new episode does not wake the controls until the pointer moves.
-// Hongguo passes it for 全屏 too (#357).
-func (h *hgStageHUD) want(key string, now time.Time, px, py float32, over, pinned, clear bool) (show bool, hideIn time.Duration) {
-	if h.key != key {
-		h.key = key
-		if !clear {
-			h.activeAt = now
-		}
+func (h *hgStageHUD) want(now time.Time, px, py float32, over, pinned bool) (show bool, hideIn time.Duration) {
+	if !h.opened {
+		h.opened = true
+		h.activeAt = now
 	}
 	switch {
 	case over && (!h.wasOver || px != h.pointerX || py != h.pointerY):
@@ -128,7 +127,10 @@ type hgPlayer struct {
 	pl             players
 	holdPl         players // outgoing episode kept paused during same-series seamless switch until next opens
 	seamlessSwitch bool    // suppress cover flash during same-series episode cut-over (#502)
+	hadEpisode     bool
 	loading        bool
+	loadingDelay   bool
+	loadingSince   time.Time
 	cancel         context.CancelFunc
 	loadGen        int
 	errInfo        hg.ErrorInfo
@@ -240,6 +242,8 @@ func (hp *hgPlayer) releasePlayer() {
 		hp.cancel = nil
 	}
 	hp.loading = false
+	hp.loadingDelay = false
+	hp.loadingSince = time.Time{}
 	hp.loadGen++
 	hp.pl.close()
 	hp.pl = players{}
@@ -855,6 +859,9 @@ func (a *app) hgPlayEpisode(idx int) {
 		return
 	}
 
+	delayLoading := hp.hadEpisode
+	hp.hadEpisode = true
+
 	// Checkpoint the outgoing episode before switching away.
 	if hp.pl.vp != nil && !hp.finished {
 		a.hgCheckpoint(true)
@@ -879,6 +886,8 @@ func (a *app) hgPlayEpisode(idx int) {
 	} else {
 		hp.releasePlayer()
 	}
+	hp.loadingDelay = delayLoading
+	hp.loadingSince = time.Time{}
 
 	hp.epIdx = idx
 	hp.epGroup = idx / hgEpisodeGroupSize
@@ -989,8 +998,9 @@ func (a *app) hgSetQuality(q string) {
 	if !ok {
 		return
 	}
+	wasOpen := hp.pl.vp != nil
 	pos := hp.resume
-	if hp.pl.vp != nil {
+	if wasOpen {
 		pos = hp.currentPos()
 		a.hgCheckpoint(true)
 	}
@@ -1000,6 +1010,7 @@ func (a *app) hgSetQuality(q string) {
 		cachedPB = &cp
 	}
 	hp.releasePlayer()
+	hp.loadingDelay = wasOpen
 	hp.errInfo = hg.ErrorInfo{}
 	hp.autoRetried = false
 	a.hgLoadEpisodeStream(hp, ep, cachedPB, nil, "", pos, hgPlaybackStart{})
@@ -1033,6 +1044,7 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool) {
 		hp.seasons[i].Current = hp.seasons[i].SeriesID == sn.SeriesID
 	}
 	hp.episodes = nil
+	hp.hadEpisode = false
 	hp.listLoaded = false
 	hp.listErr = hg.ErrorInfo{}
 	hp.fromStart = fromStart
@@ -1163,6 +1175,7 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 	ctx, cancel := context.WithCancel(context.Background())
 	hp.cancel = cancel
 	hp.loading = true
+	hp.loadingSince = time.Time{}
 	hp.loadGen++
 	hp.errInfo = hg.ErrorInfo{}
 
@@ -1331,6 +1344,8 @@ func (a *app) hgLoadEpisodeStream(hp *hgPlayer, ep hg.Episode, cachedPB *hg.Play
 				return
 			}
 			hp.loading = false
+			hp.loadingDelay = false
+			hp.loadingSince = time.Time{}
 			hp.cancel = nil
 			cancel()
 			hp.pb, hp.nextRendition, hp.readerRetry = pb, nextRendition, readerRetry
@@ -1745,6 +1760,7 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 				return
 			}
 			hp.releasePlayer()
+			hp.loadingDelay = true
 			hp.errInfo = hg.ErrorInfo{}
 			hp.finished = false
 			a.hgLoadEpisodeStream(hp, ep, cached, nil, "", pos, start)
@@ -2036,18 +2052,14 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		bounds := box.Bounds()
 		now := c.Now()
 		px, py, over := box.PointerPosition()
-		overBar := over && bounds.H > 0 && (py >= bounds.H-72 || a.overVideoRotation(px, py, bounds, rotationVODBottom))
+		overBar := over && bounds.H > 0 && py >= bounds.H-72
 		overOverlay := over && !a.clear && hp.hud.overlayHovered
-		// 清屏 and 全屏 keep the next episode picture-only: no bars woken
-		// by it, none pinned while it loads, as the cover and status overlay
-		// say it is loading (#330, #357).
-		quiet := a.clear || a.fullScreen()
-		pinned := hp.paused || hp.dragging || (!quiet && (hp.loading || hp.listLoading)) ||
+		pinned := hp.paused || hp.dragging ||
 			(len(hp.episodes) == 0 && (hp.series.IsUpcoming() || hp.listLoaded)) ||
 			hp.errInfo.Kind != hg.ErrKindNone || hp.listErr.Kind != hg.ErrKindNone ||
 			hp.qualityOpen || hp.speedOpen || hp.volumeOpen || hp.subtitleOpen || hp.dmSettingsOpen || c.Focused(hp.dmBox) || overBar || overOverlay
 		epKey := hp.epKey(hp.epIdx)
-		wantControls, hideIn := hp.hud.want(epKey, now, px, py, over, pinned, quiet)
+		wantControls, hideIn := hp.hud.want(now, px, py, over, pinned)
 		a.clearStage = true
 		if hideIn > 0 {
 			c.After(hideIn)
@@ -2261,7 +2273,7 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer) {
 	if hp.seekWait.spinning(c, hp.pl.vp != nil && !hp.paused && !hp.finished, hp.currentPos()) {
 		seekSpinner(c, "hg-seek-wait")
 	}
-	if hp.listLoading || hp.loading {
+	if hp.showLoadingOverlay(c) {
 		msg := "正在解析播放地址…"
 		if hp.listLoading {
 			msg = "正在加载剧集列表…"
@@ -2272,6 +2284,27 @@ func (a *app) hgStageStatusOverlay(c *ui.Context, hp *hgPlayer) {
 			})
 		})
 	}
+}
+
+func (hp *hgPlayer) showLoadingOverlay(c *ui.Context) bool {
+	if hp.listLoading {
+		return true
+	}
+	if !hp.loading {
+		return false
+	}
+	if !hp.loadingDelay {
+		return true
+	}
+	now := c.Now()
+	if hp.loadingSince.IsZero() {
+		hp.loadingSince = now
+	}
+	if wait := hgLoadingOverlayDelay - now.Sub(hp.loadingSince); wait > 0 {
+		c.After(wait)
+		return false
+	}
+	return true
 }
 
 func (a *app) hgUnsupportedCodecBanner(c *ui.Context, info hg.ErrorInfo, onRetry func()) {
@@ -2366,11 +2399,15 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 	}
 	fit := a.fitFor(c, hp.pl.vp, w, base, a.drawerPanel(&hp.drawerOpen, hgDrawerWidth))
 	widths := hgBarWidth
+	if !a.canShowRotateButton() {
+		widths[hgBarRotate] = 0
+	}
 	if portrait {
 		widths[hgBarPortrait] = 0
 		widths[hgBarSplit] = 0
 		widths[hgBarPip] = 0
 		widths[hgBarExt] = 0
+		widths[hgBarRotate] = 0
 	}
 	show := fitBar(w-fit.width(), base, widths[:])
 	col := ui.Column(c.Key("hg-controls")).Absolute().Left(0).Right(0).Bottom(0).
@@ -2465,6 +2502,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				if iconButton(c.Key("hg-theater"), onOff(a.theater && !a.fullScreen(), iconUnfill, iconFillWindow), 16, white, onOff(a.theater && !a.fullScreen(), "退出网页全屏", "网页全屏")).Clicked() {
 					a.toggleTheater()
 				}
+				if show[hgBarRotate] {
+					a.rotateVideoButton(c)
+				}
 				full := a.fullScreen()
 				if iconButton(c.Key("hg-full"), onOff(full, iconShrink, iconExpand), 16, white, onOff(full, "退出全屏", "全屏")).Clicked() {
 					a.toggleFullScreen()
@@ -2485,7 +2525,6 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				}
 			}
 		})
-		a.rotateVideoButton(c, rotationVODBottom)
 	})
 }
 
@@ -2511,21 +2550,26 @@ const (
 	hgBarInput
 	hgBarDownload // 下载这一集 (#315), first to give way: 选集's 下载全部 and the shortcut also save
 	hgBarStealth  // 隐身模式 (#370), gives way on narrow stages before 弹幕 input
+	hgBarRotate
 	hgBarItems
 )
 
 // hgBarWidth is how much of the bar each takes with the gap before it, as
 // laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
 // 弹幕 input as Douyin's barInput).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 36, 49, 49, 36, 76, 49, 34, 73, 270, 36, 36}
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 36, 49, 49, 36, 76, 49, 34, 73, 270, 36, 36, rotationButtonSize + 4}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.
 const hgBarBase = 20 + 32 + 88 + 33 + 32 + 32 + 5*4 + 8
 
 // hgBarFit is which items a bar w wide shows.
-func hgBarFit(w float32) []bool {
-	return fitBar(w, hgBarBase, hgBarWidth[:])
+func hgBarFit(w float32, canRotate bool) []bool {
+	widths := hgBarWidth
+	if !canRotate {
+		widths[hgBarRotate] = 0
+	}
+	return fitBar(w, hgBarBase, widths[:])
 }
 
 // fitBar is which of a bar's items show in w: as many as fit after base,
@@ -2655,13 +2699,12 @@ func (a *app) hgSubtitleMenu(c *ui.Context, hp *hgPlayer) {
 			hp.qualityOpen, hp.speedOpen, hp.volumeOpen, hp.dmSettingsOpen = false, false, false, false
 		}
 	}
-	key := hp.aiSubKey()
 	barMenu(c, "hg-subtitle-menu", b, &hp.subtitleOpen, 184, func() {
 		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
 			hp.subtitleOpen = false
-			a.setAISubEnabled(false, key)
+			a.setAISubEnabled(false)
 		}
-		a.aiSubMenuItems(c, "hg-sub", key, func() { hp.subtitleOpen = false }, nil)
+		a.aiSubMenuItems(c, "hg-sub", func() { hp.subtitleOpen = false }, nil)
 		a.subtitleSizeRow(c, "hg-sub-size")
 	})
 }

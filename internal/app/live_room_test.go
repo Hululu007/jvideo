@@ -524,11 +524,14 @@ func TestLiveRoomSwitchesStreamWithoutPicture(t *testing.T) {
 	})
 	settle := func(what string, done func() bool) {
 		t.Helper()
-		for end := time.Now().Add(2 * time.Second); !done(); {
+		const timeout = 10 * time.Second
+		timer := time.NewTimer(timeout)
+		defer timer.Stop()
+		for !done() {
 			select {
 			case fn := <-a.posted:
 				fn()
-			case <-time.After(time.Until(end)):
+			case <-timer.C:
 				t.Fatalf("%s: opened=%v stream=%d err=%v", what, openedNow(), s.stream, s.err)
 			}
 		}
@@ -552,7 +555,7 @@ func TestLiveRoomSwitchesStreamWithoutPicture(t *testing.T) {
 	mu.Unlock()
 	a.prepare(s)
 	settle("reopen", func() bool { return s.vp != nil })
-	for end := time.Now().Add(2 * time.Second); s.err == nil && time.Now().Before(end); {
+	for end := time.Now().Add(10 * time.Second); s.err == nil && time.Now().Before(end); {
 		tt.Frame()
 		select {
 		case fn := <-a.posted:

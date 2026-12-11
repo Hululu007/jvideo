@@ -396,3 +396,68 @@ func BenchmarkLoudnessProcess(b *testing.B) {
 		p.ProcessNonInterleaved(s, 4096)
 	}
 }
+
+func TestLoudnessProcessorSurvivesNonFiniteDecoderGlitchOnSeek(t *testing.T) {
+	t.Parallel()
+	checkFinite := func(name string, buf []float32) {
+		t.Helper()
+		for i, v := range buf {
+			fv := float64(v)
+			if math.IsNaN(fv) || math.IsInf(fv, 0) {
+				t.Fatalf("%s sample[%d] is non-finite: %v", name, i, v)
+			}
+		}
+	}
+
+	p := NewLoudnessProcessor()
+	p.Reset(testRate, 2, LoudnessMeta{})
+	before := sine(dbToLinear(-22), testRate/2, 0)
+	play(p, before)
+
+	glitch := sine(dbToLinear(-22), 480, testRate/2)
+	glitch[0][10] = float32(math.NaN())
+	glitch[1][20] = float32(math.Inf(1))
+	glitch[0][30] = float32(math.Inf(-1))
+	p.ProcessNonInterleaved(glitch, 480)
+	checkFinite("non-interleaved glitch L", glitch[0])
+	checkFinite("non-interleaved glitch R", glitch[1])
+
+	after := sine(dbToLinear(-22), testRate/2, testRate/2+480)
+	play(p, after)
+	checkFinite("non-interleaved after L", after[0])
+	checkFinite("non-interleaved after R", after[1])
+	g := p.CurrentGain()
+	if math.IsNaN(g) || math.IsInf(g, 0) || g <= 1.0 {
+		t.Fatalf("non-interleaved CurrentGain() = %v, want finite > 1.0", g)
+	}
+	if pk := peakOf(after); pk <= 0.05 {
+		t.Fatalf("non-interleaved output peak = %v, want > 0.05", pk)
+	}
+
+	pi := NewLoudnessProcessor()
+	pi.Reset(testRate, 2, LoudnessMeta{})
+	ibefore := interleave(sine(dbToLinear(-22), testRate/2, 0))
+	pi.ProcessInterleaved(ibefore, testRate/2, 2)
+
+	iglitch := interleave(sine(dbToLinear(-22), 480, testRate/2))
+	iglitch[14] = float32(math.NaN())
+	iglitch[29] = float32(math.Inf(1))
+	iglitch[44] = float32(math.Inf(-1))
+	pi.ProcessInterleaved(iglitch, 480, 2)
+	checkFinite("interleaved glitch", iglitch)
+
+	iafter := interleave(sine(dbToLinear(-22), testRate/2, testRate/2+480))
+	pi.ProcessInterleaved(iafter, testRate/2, 2)
+	checkFinite("interleaved after", iafter)
+	gi := pi.CurrentGain()
+	if math.IsNaN(gi) || math.IsInf(gi, 0) || gi <= 1.0 {
+		t.Fatalf("interleaved CurrentGain() = %v, want finite > 1.0", gi)
+	}
+	var ipk float64
+	for _, v := range iafter {
+		ipk = max(ipk, math.Abs(float64(v)))
+	}
+	if ipk <= 0.05 {
+		t.Fatalf("interleaved output peak = %v, want > 0.05", ipk)
+	}
+}

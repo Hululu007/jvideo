@@ -16,6 +16,7 @@ import (
 // controls, and the active root or pushed sub-page.
 func (a *app) hgView(c *ui.Context) {
 	h := a.ensureHG()
+	h.trackWaterfall = a.hgTrackWaterfallValue()
 	a.hgEnsureActiveLoaded()
 	a.hgAutoSyncTick(c)
 
@@ -686,12 +687,16 @@ type hgTrackVersion struct {
 	signedIn     bool
 }
 
-// hgTrackCache holds 追剧's merged lists, each split under its pills.
+// hgTrackCache holds 追剧's merged lists, each split under its pills and folded
+// into multi-season series groups (#509).
 type hgTrackCache struct {
 	initialized         bool
 	watch, reservations hgTrackVersion
 	favs, recent        [3][]hgTrackEntry
+	favGroups           [3][]hgSeasonGroup[hgTrackEntry]
+	recentGroups        [3][]hgSeasonGroup[hgTrackEntry]
 	resv                [3][]hgReservation
+	resvGroups          [3][]hgSeasonGroup[hgReservation]
 	unread              int
 }
 
@@ -711,11 +716,18 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 	watch := hgTrackVersion{h.trackRev, auth.trackRev, auth.gen, auth.signedIn}
 	if !cache.initialized || cache.watch != watch {
 		cache.favs, cache.recent = hgSplitWatched(hgMergedFavorites(h)), hgSplitWatched(hgMergedHistory(h))
+		for i := range 3 {
+			cache.favGroups[i] = hgGroupTrackEntries(cache.favs[i])
+			cache.recentGroups[i] = hgGroupTrackEntries(cache.recent[i])
+		}
 		cache.watch = watch
 	}
 	reservations := hgTrackVersion{h.resRev, auth.resRev, auth.gen, auth.signedIn}
 	if !cache.initialized || cache.reservations != reservations {
 		cache.resv = hgSplit(hgMergedReservations(h), func(r hgReservation) bool { return r.Online })
+		for i := range 3 {
+			cache.resvGroups[i] = hgGroupReservations(cache.resv[i])
+		}
 		cache.unread = 0
 		if h.res != nil {
 			cache.unread = h.res.UnreadOnlineCount()
@@ -773,29 +785,35 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		})
 	})
 	if tab == 2 {
-		a.hgReservationsView(c, h, cache.resv)
+		a.hgReservationsView(c, h, cache.resv, cache.resvGroups)
 		return
 	}
 
 	split := cache.favs
+	groupSplit := cache.favGroups
 	emptyText := "还没有追剧收藏，在剧集详情页点击「追剧」即可加入"
 	if tab == 1 {
 		split = cache.recent
+		groupSplit = cache.recentGroups
 		emptyText = "暂无观看历史"
 	}
-	if len(split[0]) > 0 {
-		ui.Row(c.Key("hg-track-filter")).Height(36).Padding(2, 24+barGutter, 2, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c.Key("hg-track-filter")).Height(36).Padding(2, 24+barGutter, 2, 24).Gap(8).AlignItems(ui.Center).Children(func() {
+		if len(split[0]) > 0 {
 			if f := hgSplitPills(a, c, "hg-track-filter", hgWatchPills, split, h.trackFilter); f != h.trackFilter {
 				h.trackFilter = f
 				h.trackList = ui.ListState{}
 			}
-		})
+		}
+		ui.Spacer(c)
+		a.hgTrackLayoutToggle(c, h)
+	})
+	if len(split[0]) > 0 {
 		emptyText = onOff(h.trackFilter == 1, "没有未看完的剧集", "还没有看完的剧集")
 	} else if au.signedIn && (au.favLoading || au.histLoading) {
 		emptyText = "正在同步红果账号…"
 	}
-	entries := split[h.trackFilter]
-	if len(entries) == 0 {
+	groups := groupSplit[h.trackFilter]
+	if len(groups) == 0 {
 		ui.Column(c.Key("hg-track-empty")).Grow(1).Center().Padding(24).Gap(8).Children(func() {
 			ui.Icon(c, iconDrama).Size(36, 36).TextColor(pal.faint)
 			ui.Text(c, tl(emptyText)).FontSize(13.5).TextColor(pal.muted)
@@ -803,27 +821,29 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 		return
 	}
 
+	if a.hgTrackWaterfallValue() {
+		a.hgTrackWaterfallView(c, h, tab, groups)
+		return
+	}
+
 	h.trackList.Key = func(row int) any {
-		if row < len(entries) {
-			return fmt.Sprintf("%d:%s", tab, entries[row].SeriesID)
+		if row < len(groups) {
+			g := groups[row]
+			return fmt.Sprintf("%d:%s:%t", tab, g.Key, h.isTrackGroupExpanded(tab, g.Key))
 		}
 		return row
 	}
-	ui.List(c.Key(fmt.Sprintf("hg-track-list:%d:%d", tab, h.trackFilter)), &h.trackList, len(entries), func(row int) {
-		e := entries[row]
+	ui.List(c.Key(fmt.Sprintf("hg-track-list:%d:%d", tab, h.trackFilter)), &h.trackList, len(groups), func(row int) {
+		g := groups[row]
+		if g.MultiSeason() {
+			a.hgTrackGroupListCard(c, h, tab, g)
+			return
+		}
+		e := g.Primary.Item
 		s := e.series()
 		onlyHere := au.signedIn && e.InLocal && !e.InCloud
 		meta := func() {
-			pill := onOff(tab == 0, "已追剧", "看过")
-			if hgSeriesDone(e.WatchEntry) {
-				pill = "已看完"
-			} else if e.EpisodeIndex > 0 {
-				pill = fmt.Sprintf("看到第 %d 集", e.EpisodeIndex)
-				if e.Position > 0 {
-					pill += " · " + clock(e.Position)
-				}
-			}
-			hgTag(c, pill, pal.accent)
+			hgTag(c, hgTrackProgressText(tab, e), pal.accent)
 			if e.EpisodeCount > 0 {
 				ui.Text(c, tl(fmt.Sprintf("共%d集", e.EpisodeCount))).FontSize(12).TextColor(pal.muted).SingleLine()
 			}
@@ -848,6 +868,9 @@ func (a *app) hgTrackView(c *ui.Context, h *hgApp) {
 					a.hgSetFavorite(s, false)
 				}
 			default:
+				if onlyHere && e.EpisodeIndex > 0 && ui.Button(c.Key("track-sync-hist:"+s.ID), tl("同步到账号")).Disabled(au.histSyncBusy[s.ID]).Clicked() {
+					a.hgSyncLocalHistory(e)
+				}
 				if ui.Button(c.Key("track-del:"+s.ID), tl("删除记录")).Clicked() {
 					a.hgRemoveHistory(s.ID, e.InCloud)
 				}
@@ -1317,8 +1340,8 @@ func (a *app) hgSeriesGrid(c *ui.Context, h *hgApp, key string, l *hgSeriesList,
 	}).Grow(1).Padding(4, 0, 0, 0)
 }
 
-// showsGrid tells whether the page on screen is a hgSeriesGrid, which the
-// 紧凑排列 button beside the theme one shrinks.
+// showsGrid tells whether the page on screen is a poster grid or waterfall,
+// which the 紧凑排列 button beside the theme one shrinks.
 func (h *hgApp) showsGrid() bool {
 	if p := h.top(); p != nil {
 		return p.kind == hgPageSearch || p.kind == hgPagePerson
@@ -1326,6 +1349,8 @@ func (h *hgApp) showsGrid() bool {
 	switch h.root {
 	case hgRootDiscover, hgRootFilter, hgRootNew:
 		return true
+	case hgRootTrack:
+		return h.trackWaterfall
 	}
 	return false
 }

@@ -166,7 +166,7 @@ func (a *app) biliSubtitleMenu(c *ui.Context, bp *biliPlayer) {
 	barMenu(c, "bili-subtitle-menu", btn, &bp.subtitleOpen, 184, func() {
 		if choice(c, "关闭字幕", !a.aiSub.on && bp.activeSubIdx < 0).Clicked() {
 			bp.subtitleOpen = false
-			a.setAISubEnabled(false, key)
+			a.setAISubEnabled(false)
 			a.biliSelectSubtitle(bp, -1)
 		}
 		if len(bp.subtitles) == 0 && bp.needLoginSubtitle {
@@ -178,11 +178,11 @@ func (a *app) biliSubtitleMenu(c *ui.Context, bp *biliPlayer) {
 		for i, tr := range bp.subtitles {
 			if choice(c, biliFirstNonEmpty(tr.Label, tr.Lang), !a.aiSub.on && bp.activeSubIdx == i).Clicked() {
 				bp.subtitleOpen = false
-				a.setAISubEnabled(false, key)
+				a.preferNativeSubtitles(key)
 				a.biliSelectSubtitle(bp, i)
 			}
 		}
-		a.aiSubMenuItems(c, "bili-sub", key, func() { bp.subtitleOpen = false }, func() { a.biliSelectSubtitle(bp, -1) })
+		a.aiSubMenuItems(c, "bili-sub", func() { bp.subtitleOpen = false }, func() { a.biliSelectSubtitle(bp, -1) })
 		a.subtitleSizeRow(c, "bili-sub-size")
 	})
 }
