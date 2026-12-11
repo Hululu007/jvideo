@@ -163,11 +163,14 @@ func TestBiliImmersiveTopBarAlignsWithClassic(t *testing.T) {
 	}
 }
 
-// #516: with 占上方黑边 enabled, top-lane danmaku flies inside the stage's upper
-// black bar in immersive mode and from the window's very top edge in 网页全屏.
+// #516 / #564: in immersive watch mode, bili-stage reaches window y=0 under an
+// auto-hiding full-width floating top bar so dmOverBars flies top-lane danmaku
+// from the window's very top edge (both with drawer closed and open alongside
+// Windows caption buttons #530/#540), and theater mode keeps y=0 behavior too.
 func TestBiliDanmakuOverBarsTopEdge(t *testing.T) {
 	t.Parallel()
 	a, tt := newBiliPlayingApp(t, &stubBiliService{})
+	a.now = tt.Now // keep danmakuLayer late=0 regardless of CI wall-clock load
 	open := a.openBiliStream
 	a.openBiliStream = func(ctx context.Context, u string, o media.StreamOptions, f bool) (players, error) {
 		p, err := open(ctx, u, o, f)
@@ -176,11 +179,12 @@ func TestBiliDanmakuOverBarsTopEdge(t *testing.T) {
 	}
 	bp := a.bili.player
 	a.biliLoadStream(bp, bp.currentCID(), 0)
-	waitUntil(t, a, tt, "landscape stream ready", func() bool { _, ok := bp.pl.vp.(landscapePlayer); return ok })
+	waitUntil(t, a, tt, "landscape stream ready", func() bool { _, ok := bp.pl.vp.(landscapePlayer); return ok && bp.dmLoaded })
 
 	a.biliWatchLayout = "immersive"
 	bp.drawerOpen = false
-	tt.SetSize(1600, 1120) // tall stage with 16:9 video -> black bars above & below picture
+	tt.SetSize(1600, 1000) // 16:10 window with 16:9 video -> black bars above & below picture
+	tt.SetTitleBar(ui.TitleBar{Height: 56, Right: 138, Bottom: 56})
 	tt.Frame()
 	tt.Frame()
 
@@ -191,23 +195,93 @@ func TestBiliDanmakuOverBarsTopEdge(t *testing.T) {
 	bp.paused, bp.dmLoading, bp.dmLoaded = false, false, true
 	bp.danmaku = []bili.Danmaku{{At: 9500 * time.Millisecond, Text: "最顶上弹幕测试最顶上弹幕测试", Color: 0xFFFFFF}}
 
-	// In immersive mode, dmOverBars lets danmaku enter the top black bar right below topBarHeight.
+	// Move pointer away from top bar and let the floating top bar auto-hide.
+	tt.Move(800, 500)
+	tt.Advance(biliImmTopBarHideDelay + 300*time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Access("返回"); ok {
+		t.Fatal("expected floating top bar auto-hidden while playing away from top")
+	}
+	if err := tt.Click("经典布局"); err == nil {
+		t.Fatal("expected floating top bar not clickable while auto-hidden")
+	}
+
+	// With dmOverBars=true in immersive mode (drawer closed), danmaku reaches window y=0 (<30).
 	a.dmOverBars = true
 	bp.dm = dmField{}
 	tt.Frame()
-	stageTop := int(topBarHeight) + 4
-	if yOn := firstBrightYInBand(tt.Image(), 20, 1580, stageTop, stageTop+36); yOn < 0 {
-		t.Fatalf("with dmOverBars=true in immersive mode, expected danmaku in top black bar [%d..%d]", stageTop, stageTop+36)
+	if minLitY := firstBrightYInBand(tt.Image(), 20, 1580, 0, int(topBarHeight)); minLitY < 0 || minLitY >= 30 {
+		t.Fatalf("with dmOverBars=true in immersive mode, expected danmaku near y=0 (<30), got first bright y=%d", minLitY)
 	}
 	a.dmOverBars = false
 	bp.dm = dmField{}
 	tt.Frame()
-	if yOff := firstBrightYInBand(tt.Image(), 20, 1580, stageTop, stageTop+36); yOff >= 0 {
-		t.Fatalf("with dmOverBars=false in immersive mode, expected top black bar clear, got bright pixel at y=%d", yOff)
+	if yOff := firstBrightYInBand(tt.Image(), 20, 1580, 0, 30); yOff >= 0 {
+		t.Fatalf("with dmOverBars=false in immersive mode, expected top 30px clear, got bright pixel at y=%d", yOff)
 	}
 
-	// In theater (网页全屏) mode, dmOverBars flies danmaku from y=0.
+	// With drawer OPEN on Windows, stage danmaku STILL reaches window y=0 while
+	// drawer tabs and 收起侧栏 stay clear below topBarHeight / Windows caption buttons (#540/#530).
+	bp.drawerOpen = true
+	a.dmOverBars = true
+	bp.dm = dmField{}
+	tt.Frame()
+	tt.Frame()
+	stageRight := int(1600 - 14 - a.biliDrawerSideW(1600) - 14)
+	if minLitY := firstBrightYInBand(tt.Image(), 20, stageRight-20, 0, int(topBarHeight)); minLitY < 0 || minLitY >= 30 {
+		t.Fatalf("with drawer open and dmOverBars=true, expected stage danmaku near y=0 (<30), got first bright y=%d", minLitY)
+	}
+	for _, label := range []string{"详情", "评论", "推荐", "弹幕", "收起侧栏"} {
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("drawer control %q missing while floating top bar hidden", label)
+		}
+		if r.Y < topBarHeight {
+			t.Fatalf("drawer control %q %+v rose above topBarHeight=%d into Windows caption zone", label, r, topBarHeight)
+		}
+		if rectsOverlap(r.X, r.Y, r.W, r.H, 1600-144, 0, 144, 56) {
+			t.Fatalf("drawer control %q %+v overlaps Windows caption buttons", label, r)
+		}
+	}
+
+	// Pausing while pointer is still away from top reveals the full-width floating top bar.
+	bp.paused = true
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Access("返回"); !ok {
+		t.Fatal("expected floating top bar visible when playback is paused")
+	}
+
+	// Resume playback, let it hide again, then hover near the top edge to reveal and switch back to classic.
+	bp.paused = false
+	tt.Move(800, 500)
+	tt.Advance(biliImmTopBarHideDelay + 300*time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Access("返回"); ok {
+		t.Fatal("expected floating top bar hidden again after resuming playback")
+	}
+	tt.Move(200, 20)
+	tt.Advance(300 * time.Millisecond)
+	tt.Frame()
+	if err := tt.Click("经典布局"); err != nil {
+		t.Fatalf("expected floating top bar clickable on top hover: %v", err)
+	}
+	tt.Frame()
+	if a.biliImmersiveWatch() {
+		t.Fatal("expected classic layout restored via floating top bar")
+	}
+
+	// Classic layout keeps its fixed top bar visible even while playing away from top.
+	tt.Move(800, 500)
+	tt.Advance(biliImmTopBarHideDelay + 300*time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Access("返回"); !ok {
+		t.Fatal("expected classic layout top bar to remain visible while playing away from top")
+	}
+
+	// In theater (网页全屏) mode, dmOverBars also flies danmaku from y=0.
 	a.theater = true
+	bp.drawerOpen = false
 	a.dmOverBars = true
 	bp.dm = dmField{}
 	tt.Frame()

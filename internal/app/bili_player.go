@@ -257,6 +257,7 @@ type biliPlayer struct {
 	dragAt       float32
 
 	hud            hgStageHUD
+	immTopAt       time.Time
 	qualityOpen    bool
 	speedOpen      bool
 	volumeOpen     bool
@@ -2006,6 +2007,14 @@ func (a *app) biliImmersiveWatch() bool {
 	return normalizeBiliWatchLayout(a.biliWatchLayout) == "immersive"
 }
 
+// biliImmersiveStage reports whether the main window renders the full-height
+// immersive layout: stage reaching window y=0 under an auto-hiding full-width
+// floating top bar, left dock hidden, and right drawer kept clear below
+// topBarHeight / Windows caption buttons (#516, #530, #540, #564).
+func (a *app) biliImmersiveStage(bw *biliWindow) bool {
+	return bw == nil && !a.theater && a.biliPlaying() && a.biliImmersiveWatch() && !a.commentsBelow
+}
+
 // biliWatchLayoutToggle renders the compact segmented pill next to the back
 // button in the top bar so users can switch between Classic Wide and BewlyCat
 // Immersive watch layouts in one click.
@@ -2094,7 +2103,8 @@ func (a *app) biliRenderPlayer(c *ui.Context, b *biliApp, bp *biliPlayer) {
 			})
 			return
 		}
-		ui.Row(c.Key("bili-player-row")).Grow(1).MinHeight(0).Padding(4, 14, 12, 14).Gap(14).AlignItems(ui.Stretch).Children(func() {
+		topPad := onOff(a.biliImmersiveStage(bw), float32(0), 4)
+		ui.Row(c.Key("bili-player-row")).Grow(1).MinHeight(0).Padding(topPad, 14, 12, 14).Gap(14).AlignItems(ui.Stretch).Children(func() {
 			// Full-height stage; the danmaku composer lives in the auto-hiding
 			// bottom control bar (#547).
 			ui.Column(c.Key("bili-watch-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
@@ -3413,7 +3423,20 @@ func (a *app) biliDrawer(c *ui.Context, b *biliApp, bp *biliPlayer, sideW float3
 	if !immersive && bp.drawerTab == biliDrawerTabDetail {
 		bp.drawerTab = biliDrawerTabComments
 	}
+	var drawerTop float32
+	if immersive && a.biliImmersiveStage(bp.owner) {
+		drawerTop = topBarHeight + 4
+		if !a.splitHorizontal() {
+			if tb := c.TitleBar(); tb.Right > 0 {
+				drawerTop = max(drawerTop, max(tb.Bottom, tb.Height, 36)+4)
+			}
+		}
+		ui.Box(c.Key("bili-drawer-caption")).Absolute().Top(0).Right(0).Width(sideW + 28).Height(drawerTop).DragWindow()
+	}
 	drawer := a.panelWidth(ui.Column(c.Key("bili-drawer")).MinHeight(0).Radius(12).Clip(), sideW)
+	if drawerTop > 0 {
+		drawer.MarginTop(drawerTop)
+	}
 	drawer.Background(pal.raised).Border(1, pal.cardBorder).Children(func() {
 		if !a.commentsBelow {
 			sideResizer(c, "bili-drawer-resizer", "侧栏宽度分隔条", &a.biliDrawerW, &a.biliDrawerDrag, sideW)
