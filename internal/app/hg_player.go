@@ -711,6 +711,7 @@ func (a *app) hgOpenPlayer(series hg.Series, episodes []hg.Episode, epIndex int)
 	h := a.ensureHG()
 	a.hgCheckAuth()
 	a.hgStopPlayer()
+	h.seenTrackUpdate(series.ID, series.EpisodeCount)
 
 	var seasons []hg.Season
 	var (
@@ -877,6 +878,7 @@ func (a *app) hgFetchPlayerEpisodes(hp *hgPlayer) {
 			hp.listLoaded = true
 			hp.listErr = hg.ErrorInfo{}
 			hp.episodes = eps
+			h.seenTrackUpdate(id, len(eps))
 			if len(eps) > 0 {
 				if hp.series.EpisodeCount == 0 {
 					hp.series.EpisodeCount = len(eps)
@@ -1107,6 +1109,7 @@ func (a *app) hgPlayerSwitchSeason(sn hg.Season, fromStart bool) {
 		a.hgCheckpoint(true)
 	}
 	hp.releasePlayer()
+	h.seenTrackUpdate(sn.SeriesID, sn.EpisodeCount)
 	hp.series = hg.Series{
 		ID:            sn.SeriesID,
 		Title:         hgFirstNonEmpty(sn.Title, hp.series.Title),
@@ -2152,7 +2155,26 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		picture := ui.Box(c.Key("hg-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
 		a.videoClick.settle(c, !a.pipOn)
 		if !a.pipOn {
-			picture.HandleInput(a.videoInput(a.hgTogglePlay))
+			input := a.videoInput(a.hgTogglePlay)
+			picture.HandleInput(func(ev ui.InputEvent) bool {
+				// Only the picture owns wheel navigation. The drawer and the
+				// danmaku field have their own input targets outside it.
+				if ev.Kind != ui.InputScroll || a.hgWheelEpisode == (ev.Mods&ui.Alt != 0) {
+					return input(ev)
+				}
+				if ev.Momentum || ev.DY == 0 {
+					return false
+				}
+				if ev.Precise {
+					same := ev.Time.Sub(hp.swipeAt) < 200*time.Millisecond
+					hp.swipeAt = ev.Time
+					if same {
+						return true
+					}
+				}
+				a.hgStepEpisode(onOff(ev.DY > 0, 1, -1))
+				return true
+			})
 		}
 
 		bounds := box.Bounds()
