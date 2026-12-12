@@ -323,6 +323,7 @@ func TestBlurPauseLongVideoClickAndDoubleClick(t *testing.T) {
 				tt.Advance(20 * time.Millisecond)
 				tt.Release(x, y)
 			}
+			tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
 			tt.Frame()
 			if bp.paused {
 				t.Fatalf("%s: activating click on long video re-paused playback", ordering)
@@ -330,6 +331,7 @@ func TestBlurPauseLongVideoClickAndDoubleClick(t *testing.T) {
 
 			// Immediate second single click at a fresh point pauses normally.
 			tt.ClickAt(x+40, y+40)
+			tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
 			tt.Frame()
 			if !bp.paused {
 				t.Fatalf("%s: second click on long video did not pause", ordering)
@@ -342,6 +344,7 @@ func TestBlurPauseLongVideoClickAndDoubleClick(t *testing.T) {
 				t.Fatalf("%s: cameBack resumed manually-paused long video", ordering)
 			}
 			tt.ClickAt(x+80, y+40)
+			tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
 			tt.Frame()
 			if bp.paused {
 				t.Fatalf("%s: click on manually-paused unfocused long video did not resume", ordering)
@@ -355,6 +358,7 @@ func TestBlurPauseLongVideoClickAndDoubleClick(t *testing.T) {
 			}
 			tt.Advance(250 * time.Millisecond)
 			tt.ClickAt(x, y)
+			tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
 			tt.Frame()
 			if !bp.paused {
 				t.Fatalf("%s: click 250ms after Alt+Tab on long video was swallowed", ordering)
@@ -378,6 +382,7 @@ func TestBlurPauseLongVideoClickAndDoubleClick(t *testing.T) {
 			}
 			tt.Advance(80 * time.Millisecond)
 			tt.ClickAt(x, y)
+			tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
 			tt.Frame()
 			if bp.paused || !a.theater {
 				t.Fatalf("%s: double-click unfocused long video: paused=%v theater=%v, want false/true",

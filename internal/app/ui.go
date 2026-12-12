@@ -475,6 +475,7 @@ func (a *app) view(c *ui.Context) {
 	}()
 
 	liveInputFocused := a.isShortVideo() && a.liveChat != nil && c.Focused(a.liveChat.input)
+	dmInputFocused := a.dms != nil && a.dms.open >= 0 && c.Focused(a.dms.input)
 	commentInputFocused := a.isShortVideo() && a.sheet != nil && a.sheet.tab == sheetTabComments && (c.Focused(a.sheet.draft.input) || a.sheet.draft.emojiOpen || a.sheet.draft.mention.open)
 	settingsInputFocused := c.Focused(a.hgSignerURLBox) || c.Focused(a.hgSignerTokenBox) || c.Focused(a.dmBlockBox) || c.Focused(a.sponsor.serverBox) ||
 		c.Focused(a.ext.argsBox) || c.Focused(a.settingsKeyBox) || c.Focused(a.uiFontBox) ||
@@ -490,7 +491,7 @@ func (a *app) view(c *ui.Context) {
 	fqInputFocused := a.mode == modeFanqie && a.fq != nil && a.fq.inputFocused(c)
 	collectFolderInput := a.collectFolders != nil && a.collectFolders.open && a.collectFolders.newOpen
 	modalOpen := a.settingsOpen || a.closePromptOpen || a.quitConfirmOpen || a.upd.modalOpen() || a.group.open || a.relations.open || a.picViewer.open || giftOpen || a.hgModalOpen() || a.biliModalOpen() || a.neteaseModalOpen() || a.fqModalOpen() || a.hubUI.open || a.dl.open || ((a.loginOpen || a.dlConfirm != nil || a.lv.modalOpen()) && a.isShortVideo())
-	textFocused := liveInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || fqInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.lv.catBox) || c.Focused(a.split.picker.searchBox)
+	textFocused := liveInputFocused || dmInputFocused || commentInputFocused || settingsInputFocused || hgSearchFocused || biliSearchFocused || biliPlayerInputFocused || neteaseSearchFocused || fqInputFocused || c.Focused(a.searchBox) || c.Focused(a.shareBox) || c.Focused(a.dmBox) || collectFolderInput || c.Focused(a.lv.catBox) || c.Focused(a.split.picker.searchBox)
 	if !modalOpen && !textFocused {
 		for _, k := range a.bound(actSplit).combos { // 分屏 (#288)
 			c.OnShortcut(k.mods, k.key, func() {
@@ -600,6 +601,8 @@ func (a *app) view(c *ui.Context) {
 			}
 		}
 		content := func() {
+			a.beginDockBackToTop()
+			defer a.finishDockBackToTop(c)
 			if a.mode != modeDouyin || p == nil || !p.plays() {
 				a.clearPictureClicks()
 			}
@@ -657,6 +660,8 @@ func (a *app) view(c *ui.Context) {
 							switch {
 							case p == a.picks:
 								a.tabsRow(c)
+							case p == a.live:
+								a.liveCategoriesRow(c)
 							case p == a.lv.page:
 								a.localHeader(c)
 							case p == a.follow:
@@ -705,6 +710,7 @@ func (a *app) view(c *ui.Context) {
 					})
 				})
 			})
+			a.renderDockBackToTop(c)
 		}
 		root.Children(func() {
 			if a.guestSigner.wv != nil {
@@ -1392,6 +1398,7 @@ func (a *app) grid(c *ui.Context, p *page) {
 		}
 		return row
 	}
+	a.registerBackToTopList(&p.gridList)
 	var viewport ui.Element
 	viewport = ui.List(c.Key("grid:"+p.title), &p.gridList, totalRows, func(row int) {
 		if row >= nCardRows-2 && !p.done && p.msg == "" {
@@ -2763,7 +2770,7 @@ func (a *app) pipView(c *ui.Context) {
 	a.syncAwake() // paused here while the main window builds no frame
 	a.pipVideo.begin(a.pip)
 	defer a.pipVideo.end()
-	box := ui.Box(c).Fill().Font(t.Font).DragWindow().HandleInput(func(ev ui.InputEvent) bool {
+	box := ui.Box(c).Fill().Font(t.Font).HandleInput(func(ev ui.InputEvent) bool {
 		if nav == nil || ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
 			return false
 		}
@@ -2831,8 +2838,13 @@ func (a *app) pipView(c *ui.Context) {
 				return a.hgFly(hp, w, h, late, dmPointer{})
 			}
 		case s == nil || !s.opened():
+			a.pipPicture(c, nil) // dragged by it while the next video loads too
 			box.Center().Children(func() {
 				ui.Text(c, tl(onOff(a.mode == modeHongguo, "在主窗口里选一部剧播放", "在主窗口里选一个视频播放"))).FontSize(13).TextColor(vid.muted)
+			})
+			a.pipCloseButton(c, true, func() {
+				a.setPip(false)
+				a.redraw()
 			})
 			return
 		case s.albumOpen(): // the picture shown, moving on here too: the main window may draw nothing meanwhile
@@ -2874,54 +2886,90 @@ func (a *app) pipView(c *ui.Context) {
 				return fly(w, h, late)
 			})
 		}
-		if !box.Hovered() && !paused {
-			return
-		}
-		ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
-			if progress != nil {
-				progress()
-			}
-			ui.Row(c).Height(36).PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
-				stepButton := func(key string, icon *ui.SVG, label string, can bool, d int) {
-					b := iconButton(c.Key(key), icon, 15, onOff(can, white, vid.faint), label)
-					if !can {
-						b.Disabled(true)
-					} else if b.Clicked() {
-						step(d)
+		// Controls above the picture keep their own presses and scrubs.
+		a.pipPicture(c, toggle)
+		showControls := box.Hovered() || paused
+		if showControls {
+			ui.Column(c).Absolute().Left(0).Right(0).Bottom(0).Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.6), 180).Children(func() {
+				if progress != nil {
+					progress()
+				}
+				ui.Row(c).Height(36).PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
+					stepButton := func(key string, icon *ui.SVG, label string, can bool, d int) {
+						b := iconButton(c.Key(key), icon, 15, onOff(can, white, vid.faint), label)
+						if !can {
+							b.Disabled(true)
+						} else if b.Clicked() {
+							step(d)
+							a.redraw()
+						}
+					}
+					if step != nil {
+						stepButton("pip-prev", iconBack, prevLabel, canPrev, -1)
+					}
+					if iconButton(c.Key("pip-toggle"), onOff(paused, iconPlay, iconPause), 16, white, onOff(paused, "播放", "暂停")).Clicked() {
+						toggle()
 						a.redraw()
 					}
-				}
-				if step != nil {
-					stepButton("pip-prev", iconBack, prevLabel, canPrev, -1)
-				}
-				if iconButton(c.Key("pip-toggle"), onOff(paused, iconPlay, iconPause), 16, white, onOff(paused, "播放", "暂停")).Clicked() {
-					toggle()
-					a.redraw()
-				}
-				if step != nil {
-					stepButton("pip-next", iconNext, nextLabel, canNext, 1)
-				}
-				ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-				a.pipShapeButton(c)
-				a.pipPinButton(c)
-				if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
-					a.toggleStealth()
-					a.redraw()
-				}
-				if iconButton(c.Key("pip-back"), iconPipBack, 16, white, "回到主窗口").Clicked() {
-					a.leavePip()
-					a.redraw()
-				}
-				if iconButton(c.Key("pip-close"), iconClose, 15, white, "关闭小窗").Clicked() {
-					if !paused {
-						toggle()
+					if step != nil {
+						stepButton("pip-next", iconNext, nextLabel, canNext, 1)
 					}
-					a.setPip(false)
-					a.redraw()
-				}
+					ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
+					a.pipShapeButton(c)
+					a.pipPinButton(c)
+					if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+						a.toggleStealth()
+						a.redraw()
+					}
+					if iconButton(c.Key("pip-back"), iconPipBack, 16, white, "回到主窗口").Clicked() {
+						a.leavePip()
+						a.redraw()
+					}
+				})
 			})
+		}
+		a.pipCloseButton(c, showControls, func() {
+			if !paused {
+				toggle()
+			}
+			a.setPip(false)
+			a.redraw()
 		})
 	})
+}
+
+// pipCloseButton renders a high-contrast circular close button pinned to the
+// top-right corner of 小窗 so it stays unmistakable over bright, dark, or busy
+// video frames even before hovering the window.
+func (a *app) pipCloseButton(c *ui.Context, active bool, onClose func()) {
+	b := ui.ButtonBase(c.Key("pip-close")).
+		Absolute().Top(10).Right(10).
+		Size(30, 30).Radius(999).Center().FocusRing(false).
+		Cursor(ui.CursorPointer).
+		Label(tl("关闭小窗")).Tooltip(tl("关闭小窗")).
+		Shadow(0, 2, 8, 0, ui.RGBA(0, 0, 0, 0.45))
+	bg := ui.RGBA(15, 15, 18, 0.68)
+	border := ui.RGBA(255, 255, 255, 0.34)
+	fg := ui.RGBA(255, 255, 255, 0.95)
+	switch {
+	case b.Hovered():
+		bg = ui.RGBA(232, 58, 70, 0.96)
+		border = ui.RGBA(255, 255, 255, 0.52)
+		fg = white
+	case active:
+		bg = ui.RGBA(15, 15, 18, 0.84)
+		border = ui.RGBA(255, 255, 255, 0.46)
+		fg = white
+	}
+	b.Background(b.AnimateColor("bg", bg, ui.Animation{Duration: 120 * time.Millisecond})).
+		Border(1, b.AnimateColor("bd", border, ui.Animation{Duration: 120 * time.Millisecond})).
+		TextColor(fg)
+	b.Children(func() {
+		pressedIcon(c, b, iconCloseBold, 17)
+	})
+	if b.Clicked() {
+		onClose()
+	}
 }
 
 // pipPinButton toggles whether 小窗 stays pinned above other windows (#531).
@@ -2931,6 +2979,48 @@ func (a *app) pipPinButton(c *ui.Context) {
 		Tooltip(tl(label)).Clicked() {
 		a.togglePipAlwaysOnTop()
 	}
+}
+
+type pipPress struct {
+	x, y          float32
+	down, dragged bool
+}
+
+// pipPicture is the picture's own input in 小窗: a click runs toggle, nil for
+// none, and a drag moves the window.
+func (a *app) pipPicture(c *ui.Context, toggle func()) {
+	ui.Box(c.Key("pip-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
+		return a.pipPictureInput(ev, toggle)
+	})
+}
+
+// DragWindow hands the press to the OS immediately, losing the release of a
+// plain click. Keep the grab point relative to the moving picture instead.
+func (a *app) pipPictureInput(ev ui.InputEvent, toggle func()) bool {
+	p := &a.pipPress
+	if ev.Button != 0 {
+		return false
+	}
+	if ev.Kind == ui.InputPointerDown {
+		*p = pipPress{x: ev.X, y: ev.Y, down: true}
+		return true
+	}
+	if !p.down || (ev.Kind != ui.InputPointerMove && ev.Kind != ui.InputPointerUp) {
+		return false
+	}
+	dx, dy := ev.X-p.x, ev.Y-p.y
+	p.dragged = p.dragged || dx*dx+dy*dy >= 16
+	if ev.Kind == ui.InputPointerUp {
+		p.down = false
+		if !p.dragged && !ev.Canceled && toggle != nil {
+			toggle()
+			a.redraw()
+		}
+	} else if p.dragged && a.pip != nil {
+		x, y := a.pip.Position()
+		a.pip.SetPosition(x+int(math.Round(float64(dx))), y+int(math.Round(float64(dy))))
+	}
+	return true
 }
 
 // pipShapeButton is 小窗方向 in 小窗's bar (#371): 自动, 竖屏 or 横屏, a
@@ -3094,26 +3184,104 @@ func wheelVolume(ev ui.InputEvent) (float64, bool) {
 	return math.Copysign(step, -float64(ev.DY)), true
 }
 
-// videoInput is what the pointer does over a long video's picture (#194): a
-// click plays or pauses it; a double click goes full screen or back, the
-// first click's pause undone; the wheel turns the sound up or down rather
-// than going to another episode.
-func (a *app) videoInput(toggle func()) func(ui.InputEvent) bool {
+// videoClick disambiguates single-click play/pause from double-click
+// fullscreen on long-video and live stages.
+//
+// Delaying single-click pause by pictureDoubleClickDelay avoids pausing
+// playback or flashing the play icon on the first click of a double click,
+// and matching a second tap within pictureDoubleClickSlop (32 DIPs) keeps
+// double-click fullscreen reliable on Windows even when minor mouse drift
+// resets the platform's 2-3px SM_CXDOUBLECLK counter back to 1.
+type videoClick struct {
+	pressing bool
+	downAt   time.Time
+	x, y     float32
+	due      time.Time
+	toggle   func()
+	absorbed bool
+}
+
+func (vc *videoClick) clear() {
+	*vc = videoClick{}
+}
+
+func (vc *videoClick) settle(c *ui.Context, active bool) {
+	if vc.due.IsZero() {
+		return
+	}
+	if !active {
+		vc.clear()
+		return
+	}
+	if vc.pressing {
+		return
+	}
+	if wait := vc.due.Sub(c.Now()); wait >= time.Millisecond {
+		c.After(wait)
+		return
+	}
+	toggle, absorbed := vc.toggle, vc.absorbed
+	vc.clear()
+	if !absorbed && toggle != nil {
+		toggle()
+	}
+}
+
+func (a *app) handleVideoInput(vc *videoClick, blur *blurResumeClick, toggle, toggleFullScreen func()) func(ui.InputEvent) bool {
 	return func(ev ui.InputEvent) bool {
 		switch {
 		case ev.Kind == ui.InputPointerDown && ev.Button == 0:
-			a.blurClick.onPointerDown(a.clockNow(), ev.Clicks, a.blurResume != nil)
+			blur.onPointerDown(a.clockNow(), ev.Clicks, a.blurResume != nil)
+			vc.pressing = true
+			vc.downAt = a.pictureEventNow(ev)
 			return true
 		case ev.Kind == ui.InputPointerUp && ev.Button == 0:
-			suppressed := a.blurClick.onPointerUp(a.clockNow(), ev.Clicks, ev.Canceled, true)
-			if !ev.Canceled {
-				if !suppressed {
-					toggle()
-				}
-				if ev.Clicks == 2 {
-					a.toggleFullScreen()
+			downAt := vc.downAt
+			vc.pressing = false
+			vc.downAt = time.Time{}
+			suppressed := blur.onPointerUp(a.clockNow(), ev.Clicks, ev.Canceled, false)
+			if ev.Canceled {
+				return true
+			}
+			now := a.pictureEventNow(ev)
+			if downAt.IsZero() {
+				downAt = now
+			}
+			if !vc.due.IsZero() && !downAt.After(vc.due) {
+				ddx, ddy := float64(ev.X-vc.x), float64(ev.Y-vc.y)
+				if ev.Clicks >= 2 || math.Hypot(ddx, ddy) <= pictureDoubleClickSlop {
+					vc.clear()
+					if toggleFullScreen != nil {
+						toggleFullScreen()
+					}
+					return true
 				}
 			}
+			if ev.Clicks == 2 && vc.due.IsZero() {
+				vc.clear()
+				if toggleFullScreen != nil {
+					toggleFullScreen()
+				}
+				return true
+			}
+			vc.x, vc.y = ev.X, ev.Y
+			vc.due = now.Add(pictureDoubleClickDelay)
+			vc.toggle = toggle
+			vc.absorbed = suppressed
+			return true
+		}
+		return false
+	}
+}
+
+// videoInput is what the pointer does over a long video's picture (#194): a
+// click plays or pauses it (when toggle is non-nil) after confirming it is not
+// a double click; a double click goes full screen or back without pausing; the
+// wheel turns the sound up or down rather than going to another episode.
+func (a *app) videoInput(toggle func()) func(ui.InputEvent) bool {
+	click := a.handleVideoInput(&a.videoClick, &a.blurClick, toggle, a.toggleFullScreen)
+	return func(ev ui.InputEvent) bool {
+		if click(ev) {
 			return true
 		}
 		if d, ok := wheelVolume(ev); ok {
@@ -5384,7 +5552,7 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 
 // dmPanel is the inbox beside the page: the chats, each its peer and last
 // message, and a chat's messages once one is clicked, the user's on the
-// right. It only reads: replies are for the Douyin app.
+// right. Opening the inbox or a chat leaves messages unread; chats can send text replies.
 func (a *app) dmPanel(c *ui.Context, d *dms) {
 	ui.Column(c.Key("dms")).Width(360).Radius(12).Clip().Background(pal.raised).Children(func() {
 		var open *dy.Chat
@@ -5395,9 +5563,11 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 			title := "私信"
 			if open != nil {
 				if iconButton(c.Key("inbox"), iconBack, 16, pal.muted, "返回私信列表").Clicked() {
-					d.open = -1
+					a.closeChat(d)
+					open = nil
+				} else {
+					title = open.Peer.Name
 				}
-				title = open.Peer.Name
 			}
 			ui.Text(c, tl(title)).FontSize(14).FontWeight(600).TextColor(pal.text).Grow(1).SingleLine().Shrink(1).MinWidth(0).Margin(0, 8)
 			if iconButton(c.Key("close"), iconClose, 16, pal.muted, "关闭私信").Clicked() {
@@ -5450,7 +5620,34 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 				})
 			}
 		})
-		ui.Text(c, tl("只读，不会标为已读；回复请用抖音 App")).FontSize(11).TextColor(pal.faint).Margin(6, 16, 12, 16)
+		if open == nil {
+			ui.Text(c, tl("打开不会标为已读；点进会话可回复文本")).FontSize(11).TextColor(pal.faint).Margin(6, 16, 12, 16)
+		} else {
+			a.dmReplyInput(c, d, open)
+		}
+	})
+}
+
+func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
+	ui.Column(c.Key("dm-compose")).Padding(8, 14, 12, 14).Gap(6).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			in := ui.TextInputBase(c.Key("dm-input"), &d.draft).Bind(&d.input).Grow(1).Shrink(1).MinWidth(0).
+				Height(32).PaddingX(9).Radius(7).Background(pal.hover).FontSize(13).
+				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending)
+			button := ui.Button(c.Key("dm-send"), tl(onOff(d.sending, "发送中…", "发送"))).Label(tl("发送私信")).
+				Disabled(d.sending || strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
+			if in.Changed() {
+				d.sendError = ""
+			}
+			if (in.Submitted() && !in.Composing()) || button.Clicked() {
+				a.sendDirectMessage(d)
+			}
+		})
+		if d.sendError != "" {
+			ui.Text(c, tl(d.sendError)).FontSize(11).TextColor(commentLinkColor)
+		} else {
+			ui.Text(c, tl("打开不会标为已读")).FontSize(11).TextColor(pal.faint)
+		}
 	})
 }
 
@@ -5729,6 +5926,7 @@ var (
 	iconGrid        = strokeIcon(`<rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/>`)
 	iconSpark       = strokeIcon(`<path d="M12 3v4"/><path d="M12 17v4"/><path d="M3 12h4"/><path d="M17 12h4"/><path d="m6 6 2.5 2.5"/><path d="m15.5 15.5 2.5 2.5"/><path d="m6 18 2.5-2.5"/><path d="m15.5 8.5 2.5-2.5"/>`)
 	iconBack        = strokeIcon(`<path d="m15 18-6-6 6-6"/>`)
+	iconBackToTop   = strokeIcon(`<path d="M5 5h14"/><path d="M12 19V9"/><path d="m7 14 5-5 5 5"/>`)
 	iconComment     = fillIcon(`<path d="M12 3C6.5 3 2 6.8 2 11.5c0 2.6 1.4 4.9 3.6 6.5L5 21.5l4-2c.9.2 1.9.3 3 .3 5.5 0 10-3.8 10-8.5S17.5 3 12 3z"/>`)
 	iconDownload    = strokeIcon(`<path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M5 21h14"/>`)
 	iconCheck       = strokeIcon(`<path d="M20 6 9 17l-5-5"/>`)
@@ -5761,6 +5959,7 @@ var (
 	iconChat        = strokeIcon(`<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4z"/>`)
 	iconBell        = strokeIcon(`<path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/>`)
 	iconClose       = strokeIcon(`<path d="M18 6 6 18"/><path d="m6 6 12 12"/>`)
+	iconCloseBold   = ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>`))
 	iconNext        = strokeIcon(`<path d="m9 18 6-6-6-6"/>`)
 	iconZoomIn      = strokeIcon(`<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/><path d="M11 8v6"/><path d="M8 11h6"/>`)
 	iconLivePhoto   = strokeIcon(`<circle cx="12" cy="12" r="2" fill="currentColor"/><circle cx="12" cy="12" r="5.5"/><circle cx="12" cy="12" r="9.25" stroke-dasharray="1.6 2.4"/>`)

@@ -150,6 +150,7 @@ type fqSavedPrefs struct {
 	fqParaBubblesOff bool
 	hgTrackWaterfall bool   // Hongguo track layout preference persisted across restarts (#509)
 	biliWindowMode   string // Bilibili video window mode persisted across restarts (#541)
+	biliWindowSize   [2]int // last normal video window size in DIPs
 }
 
 // fqLoadSettings takes the 番茄小说 reader settings from s.
@@ -160,6 +161,7 @@ func (a *app) fqLoadSettings(s settings) {
 	a.fqPaperTheme = normalizeFQPaperTheme(s.FQPaperTheme)
 	a.fqPageMode = normalizeFQPageMode(s.FQPageMode)
 	a.fqSpineStyle = normalizeFQSpineStyle(s.FQSpineStyle)
+	a.fqTapTurn = normalizeFQTapTurn(s.FQTapTurn)
 	a.settingsSave.fqCommentsLayout = normalizeFQCommentsLayout(s.FQCommentsLayout)
 	a.settingsSave.fqParaBubblesOff = s.FQParaBubbles != nil && !*s.FQParaBubbles
 	if a.fq != nil {
@@ -199,6 +201,7 @@ func (a *app) fqPutSettings(s *settings) {
 	theme := a.fqPaperThemeValue()
 	mode := a.fqPageModeValue()
 	spine := a.fqSpineStyleValue()
+	tapTurn := a.fqTapTurnValue()
 	layout := a.fqCommentsLayoutValue()
 	s.FQFontSize = onOff(font == fqDefaultFontSize, 0, font)
 	s.FQLineHeight = onOff(line == fqDefaultLineHeightPct, 0, line)
@@ -206,6 +209,7 @@ func (a *app) fqPutSettings(s *settings) {
 	s.FQPaperTheme = onOff(theme == fqDefaultPaperTheme, "", theme)
 	s.FQPageMode = onOff(mode == fqDefaultPageMode, "", mode)
 	s.FQSpineStyle = onOff(spine == fqDefaultSpineStyle, "", spine)
+	s.FQTapTurn = onOff(tapTurn == fqDefaultTapTurn, "", tapTurn)
 	s.FQCommentsLayout = onOff(layout == fqDefaultCommentsLayout, "", layout)
 	s.FQParaBubbles = off(a.fqParaBubblesOffValue())
 	s.FQCacheLimitMB = cache
@@ -240,6 +244,7 @@ func fqSettingsEqual(s, other settings) bool {
 		normalizeFQPaperTheme(s.FQPaperTheme) == normalizeFQPaperTheme(other.FQPaperTheme) &&
 		normalizeFQPageMode(s.FQPageMode) == normalizeFQPageMode(other.FQPageMode) &&
 		normalizeFQSpineStyle(s.FQSpineStyle) == normalizeFQSpineStyle(other.FQSpineStyle) &&
+		normalizeFQTapTurn(s.FQTapTurn) == normalizeFQTapTurn(other.FQTapTurn) &&
 		normalizeFQCommentsLayout(s.FQCommentsLayout) == normalizeFQCommentsLayout(other.FQCommentsLayout) &&
 		eqBoolPtr(s.FQParaBubbles, other.FQParaBubbles, true) &&
 		cache(s.FQCacheLimitMB) == cache(other.FQCacheLimitMB) &&

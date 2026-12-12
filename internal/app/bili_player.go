@@ -847,6 +847,10 @@ func biliOrderedMediaURLs(primary string, backups []string) []string {
 // full detail (pages, UGC season, stats), starts playback, and preloads
 // danmaku, comments, and related recommendations.
 func (a *app) biliOpenVideo(v bili.Video) {
+	if v.EPID > 0 {
+		a.biliOpenPGC(0, v.EPID, v.Title, v.Cover)
+		return
+	}
 	a.biliOpenVideoAt(v, 0)
 }
 
@@ -1537,6 +1541,7 @@ func (a *app) biliHidePlayer() {
 // or theater, so opening another video/PGC/live keeps the current window state
 // (matching hgReleasePlayer, #62, #281).
 func (a *app) biliReleasePlayer() {
+	a.videoClick.clear()
 	if a.bili != nil && a.bili.player != nil {
 		bp := a.bili.player
 		a.biliReportProgress(bp, bp.currentPos(), true)
@@ -1577,6 +1582,11 @@ func (a *app) biliTogglePlay() {
 func (a *app) biliTogglePlayFor(bp *biliPlayer) {
 	if bp == nil || bp.pl.vp == nil {
 		return
+	}
+	if bp.owner != nil {
+		bp.owner.videoClick.clear()
+	} else {
+		a.videoClick.clear()
 	}
 	if bp.finished {
 		bp.finished = false
@@ -2432,6 +2442,11 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 
 	box.Children(func() {
 		picture := ui.Box(c.Key("bili-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		if bw != nil {
+			bw.videoClick.settle(c, !pipActive)
+		} else {
+			a.videoClick.settle(c, !pipActive)
+		}
 		if !pipActive {
 			picture.HandleInput(a.biliPictureInput(bp))
 		}
@@ -2507,6 +2522,10 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		if !pipActive {
 			a.biliTick(bp, at, dur)
 		}
+		if bp.paused && bp.seeking {
+			at = bp.seekTo
+			c.AnimationFrame()
+		}
 
 		if !clear && !pipActive {
 			top, height := a.danmakuBand(bp.pl.vp, bounds)
@@ -2557,7 +2576,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 
 		a.biliControls(c, bp, at, dur, bounds.W, alpha, wantControls, inlineDM)
 		if !clear && bp.pl.vp != nil { // 清屏 shows no bars (#330)
-			a.miniProgress(c, "bili-mini-progress", bp.at, dur, !bp.paused, alpha, pal.accent)
+			a.miniProgress(c, "bili-mini-progress", bp.currentPos, dur, !bp.paused, alpha, pal.accent)
 		}
 	})
 }
@@ -3989,12 +4008,13 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 			c.After(500 * time.Millisecond)
 		}
 
+		a.pipPicture(c, a.biliTogglePlay)
 		errMsg := bp.errMsg
 		if errMsg == "" && bp.pl.vp != nil && bp.pl.vp.Err() != nil && !errors.Is(bp.pl.vp.Err(), io.EOF) {
 			errMsg = bp.pl.vp.Err().Error()
 		}
 		if errMsg != "" {
-			ui.Column(c.Key("bili-pip-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(16).Gap(8).Children(func() {
+			ui.Column(c.Key("bili-pip-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(16).Gap(8).PassThrough().Children(func() {
 				ui.Text(c, tl(errMsg)).FontSize(12).TextColor(white).MaxLines(2).TextAlign(ui.Center)
 				if ui.Button(c.Key("bili-pip-retry"), tl("重试")).Clicked() {
 					bp.errMsg = ""
@@ -4016,7 +4036,8 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 			})
 		}
 
-		if box.Hovered() || bp.paused || bp.dragging {
+		showControls := box.Hovered() || bp.paused || bp.dragging
+		if showControls {
 			hasPrev, hasNext, hasMulti := bp.episodeNav()
 			ui.Column(c.Key("bili-pip-controls")).Absolute().Left(0).Right(0).Bottom(0).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.72), 180).Children(func() {
@@ -4055,18 +4076,19 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 					if iconButton(c.Key("pip-restore"), iconPipReturn, 15, white, "回到播放页").Clicked() {
 						a.biliRestoreFromPip()
 					}
-					if iconButton(c.Key("pip-close"), iconClose, 15, white, "关闭小窗").Clicked() {
-						a.setPip(false)
-						a.redraw()
-					}
 				})
 			})
 		}
+		a.pipCloseButton(c, showControls, func() {
+			a.setPip(false)
+			a.redraw()
+		})
 		return nav
 	}
 
 	if b != nil && b.live != nil {
 		lp := b.live
+		a.biliLiveNextLine(lp) // the room's own page may draw nothing meanwhile
 		if lp.pl.vp != nil {
 			a.pipVideo.video(c, lp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
 			a.fitPip(lp.pl.vp.Size())
@@ -4086,12 +4108,13 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 		if lp.pl.vp != nil && !lp.paused {
 			c.After(500 * time.Millisecond)
 		}
+		a.pipPicture(c, nil)
 		errMsg := lp.errMsg
 		if errMsg == "" && lp.pl.vp != nil && lp.pl.vp.Err() != nil && !errors.Is(lp.pl.vp.Err(), io.EOF) {
 			errMsg = lp.pl.vp.Err().Error()
 		}
 		if errMsg != "" {
-			ui.Column(c.Key("bili-pip-live-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(16).Gap(8).Children(func() {
+			ui.Column(c.Key("bili-pip-live-err")).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().Padding(16).Gap(8).PassThrough().Children(func() {
 				ui.Text(c, tl(errMsg)).FontSize(12).TextColor(white).MaxLines(2).TextAlign(ui.Center)
 				if ui.Button(c.Key("bili-pip-live-retry"), tl("重试")).Clicked() {
 					a.biliLoadLiveStream(lp)
@@ -4106,7 +4129,8 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 			})
 		}
 
-		if box.Hovered() || lp.paused {
+		showControls := box.Hovered() || lp.paused
+		if showControls {
 			ui.Row(c.Key("bili-pip-live-controls")).Absolute().Left(0).Right(0).Bottom(0).Height(40).PaddingX(8).Gap(4).AlignItems(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.72), 180).Children(func() {
 				if iconButton(c.Key("pip-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "播放", "暂停")).Clicked() {
@@ -4125,17 +4149,22 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 				if iconButton(c.Key("pip-restore"), iconPipReturn, 15, white, "回到直播间").Clicked() {
 					a.biliRestoreFromPip()
 				}
-				if iconButton(c.Key("pip-close"), iconClose, 15, white, "关闭小窗").Clicked() {
-					a.setPip(false)
-					a.redraw()
-				}
 			})
 		}
+		a.pipCloseButton(c, showControls, func() {
+			a.setPip(false)
+			a.redraw()
+		})
 		return nil
 	}
 
+	a.pipPicture(c, nil)
 	box.Center().Children(func() {
 		ui.Text(c, tl("在主窗口里选一个视频播放")).FontSize(13).TextColor(vid.muted)
+	})
+	a.pipCloseButton(c, true, func() {
+		a.setPip(false)
+		a.redraw()
 	})
 	return nil
 }

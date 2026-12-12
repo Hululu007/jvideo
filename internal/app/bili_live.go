@@ -161,6 +161,7 @@ func (a *app) biliLivePlaying() bool {
 // biliReleaseLive tears down the active live room without leaving full screen
 // or theater, so opening another video/PGC/live keeps the current window state (#281).
 func (a *app) biliReleaseLive() {
+	a.videoClick.clear()
 	if a.bili != nil && a.bili.live != nil {
 		a.bili.live.closeAll()
 		a.bili.live = nil
@@ -376,6 +377,21 @@ func (a *app) openBiliLiveDefault(ctx context.Context, rawURL string, opts media
 }
 
 func (a *app) biliLoadLiveStream(lp *biliLivePlayer) {
+	a.biliOpenLiveLine(lp, 0)
+}
+
+// biliLiveNextLine moves on to the room's next address once the open stream
+// fails: Media Foundation can reject a live stream after open has succeeded.
+func (a *app) biliLiveNextLine(lp *biliLivePlayer) {
+	if lp.pl.vp == nil || lp.pl.stream+1 >= len(lp.pb.URLs) {
+		return
+	}
+	if err := lp.pl.vp.Err(); err != nil && !errors.Is(err, io.EOF) {
+		a.biliOpenLiveLine(lp, lp.pl.stream+1)
+	}
+}
+
+func (a *app) biliOpenLiveLine(lp *biliLivePlayer, first int) {
 	b := a.bili
 	if b == nil || b.svc == nil || lp == nil || lp.room.RoomID <= 0 {
 		return
@@ -393,19 +409,26 @@ func (a *app) biliLoadLiveStream(lp *biliLivePlayer) {
 		openFn = a.openBiliLiveDefault
 	}
 
+	pb := lp.pb
 	go func() {
-		rctx, rcancel := context.WithTimeout(ctx, biliRequestTimeout)
-		pb, err := svc.LivePlayURL(rctx, roomID, qn)
-		rcancel()
-
+		var err error
+		if first == 0 {
+			rctx, rcancel := context.WithTimeout(ctx, biliRequestTimeout)
+			pb, err = svc.LivePlayURL(rctx, roomID, qn)
+			rcancel()
+		}
 		var pl players
+		if err == nil && first >= len(pb.URLs) {
+			err = errors.New("未获取到直播流地址")
+		}
 		if err == nil {
 			opts := media.StreamOptions{
 				Headers: pb.MediaHeaders,
 				Client:  svc.MediaClient(),
 			}
 			var lastErr error
-			for i, u := range pb.URLs {
+			for i := first; i < len(pb.URLs); i++ {
+				u := pb.URLs[i]
 				if ctx.Err() != nil {
 					lastErr = ctx.Err()
 					break
@@ -452,7 +475,8 @@ func (a *app) biliLoadLiveStream(lp *biliLivePlayer) {
 			lp.errMsg = ""
 			volumeNow.Store(a.loudness())
 			lp.applyVolume(a.sound(modeBili))
-			if lp.resumePaused || pauseOnOpen() {
+			// Another line of the same room keeps playing or paused as the failed one was.
+			if lp.resumePaused || pauseOnOpen() || first > 0 && lp.paused {
 				lp.resumePaused = false
 				lp.paused = true
 				lp.pl.vp.Pause()
@@ -750,6 +774,7 @@ func (a *app) biliLiveRoomGrid(c *ui.Context, b *biliApp, key string, l *biliLiv
 		return row
 	}
 
+	a.registerBackToTopList(&l.list)
 	ui.List(c.Key("bili-live-grid:"+key), &l.list, totalRows, func(row int) {
 		if row >= nRows-2 && l.hasMore && !l.loading && l.err == "" && onMore != nil {
 			onMore()
@@ -871,7 +896,7 @@ func (a *app) biliLivePlayerView(c *ui.Context, b *biliApp, p *biliPage) {
 		return
 	}
 
-	inset := biliPageInset(winW)
+	inset := biliFeedInset(winW)
 	// Main Column: Anchor Header Card directly above 16:9 Live Video Stage
 	liveMain := func() {
 		ui.Column(c.Key("bili-live-main")).Grow(1).MinWidth(0).MinHeight(0).AlignItems(ui.Stretch).Children(func() {
@@ -999,6 +1024,7 @@ func (a *app) biliLiveHeaderBar(c *ui.Context, b *biliApp, lp *biliLivePlayer) {
 }
 
 func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attachHeader bool) {
+	a.biliLiveNextLine(lp)
 	radius := onOff(a.theater, float32(0), 8)
 	box := ui.Box(c.Key("bili-live-stage")).Grow(1).MinHeight(240).Clip().Background(ui.RGB(0, 0, 0))
 	if attachHeader && !a.theater {
@@ -1011,8 +1037,15 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 	}
 	box.Children(func() {
 		picture := ui.Box(c.Key("bili-live-pic")).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+		a.videoClick.settle(c, !a.pipOn)
 		if !a.pipOn {
-			picture.HandleInput(a.videoInput(a.biliToggleLivePlay))
+			base := a.videoInput(nil)
+			picture.HandleInput(func(ev ui.InputEvent) bool {
+				if ev.Kind == ui.InputPointerUp && ev.Button == 0 && !ev.Canceled {
+					lp.hud.wake = true
+				}
+				return base(ev)
+			})
 		}
 
 		bounds := box.Bounds()
@@ -1060,11 +1093,20 @@ func (a *app) biliLiveStage(c *ui.Context, b *biliApp, lp *biliLivePlayer, attac
 
 		// Real-time GPU flying danmaku overlay from live WebSocket!
 		if !a.clear && !a.pipOn {
-			a.danmakuLayer(c, "bili-live-dm-layer", !lp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if overBar {
-					pt = dmPointer{}
-				}
-				return a.biliLiveFly(lp, w, h, late, pt)
+			band := ui.Box(c.Key("bili-live-dm-band")).Absolute().Left(0).Right(0).PassThrough()
+			if bounds.W > 0 && bounds.H > 0 {
+				top, height := a.danmakuBand(lp.pl.vp, bounds)
+				band.Top(top).Height(height)
+			} else {
+				band.Top(0).Bottom(0)
+			}
+			band.Children(func() {
+				a.danmakuLayer(c, "bili-live-dm-layer", !lp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
+					if overBar {
+						pt = dmPointer{}
+					}
+					return a.biliLiveFly(lp, w, h, late, pt)
+				})
 			})
 		}
 		if lp.pl.vp != nil && !lp.paused {
