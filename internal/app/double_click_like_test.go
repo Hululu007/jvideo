@@ -167,10 +167,10 @@ func TestDoubleClickSlowReleaseDoesNotFlashPause(t *testing.T) {
 
 	// Click 1 at t=0.
 	tt.ClickAt(600, 360)
-	// Click 2 starts at t=210ms (before 250ms deadline)...
-	tt.Advance(210 * time.Millisecond)
+	// Click 2 starts 40ms before pictureDoubleClickDelay...
+	tt.Advance(pictureDoubleClickDelay - 40*time.Millisecond)
 	tt.Press(600, 360)
-	// ...and is released at t=280ms (after 250ms deadline).
+	// ...and is released 30ms after pictureDoubleClickDelay.
 	tt.Advance(70 * time.Millisecond)
 	if a.paused {
 		t.Fatal("paused mid-press during second click of a double-click")
@@ -183,6 +183,43 @@ func TestDoubleClickSlowReleaseDoesNotFlashPause(t *testing.T) {
 	}
 	if a.paused {
 		t.Fatal("slow-release double-click toggled pause")
+	}
+}
+
+func TestDoubleClickRelaxedIntervalLikesWithoutPausing(t *testing.T) {
+	p := stub("推荐", 1)
+	p.list[0].v = dy.Video{ID: "vid-relaxed", Author: "作者", Likes: 4}
+	ready(t, p.list[0])
+	defer p.list[0].vp.Close()
+
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 8)})
+	a.setLiked = func(string, bool) error { return nil }
+	tt := newTester(a)
+	tt.Frame()
+
+	// Relaxed double-click (280ms between release and press) must neither pause
+	// briefly at 250ms nor miss the like.
+	tt.ClickAt(600, 360)
+	tt.Advance(250 * time.Millisecond)
+	if a.paused {
+		t.Fatal("paused at 250ms during relaxed double-click")
+	}
+	tt.Advance(30 * time.Millisecond)
+	tt.ClickAt(600, 360)
+	tt.Frame()
+
+	if !p.list[0].v.Liked || p.list[0].v.Likes != 5 {
+		t.Fatalf("relaxed double-click did not like: liked=%v likes=%d", p.list[0].v.Liked, p.list[0].v.Likes)
+	}
+	if a.paused {
+		t.Fatal("relaxed double-click paused playback")
+	}
+	if len(a.likeHearts) != 1 {
+		t.Fatalf("expected 1 floating heart, got %d", len(a.likeHearts))
+	}
+	tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
+	if a.paused {
+		t.Fatal("pending single-click fired after relaxed double-click")
 	}
 }
 
@@ -227,25 +264,42 @@ func TestSpaceCancelsPendingSingleClick(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
+	// Mouse click followed by Space: Space cancels the pending mouse click so
+	// only Space settles into a single pause (never pause-then-unpause).
 	tt.ClickAt(600, 360)
 	tt.Advance(100 * time.Millisecond)
 	tt.Key(0, ui.KeySpace)
+	tt.Advance(pictureDoubleClickDelay)
 	if !a.paused {
-		t.Fatal("Space did not pause")
+		t.Fatal("Space did not pause after delay")
 	}
 	tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
 	if !a.paused {
 		t.Fatal("stale pending single-click unpaused after Space")
 	}
+
+	// Reverse: Space followed by mouse click cancels pending Space so only the
+	// click settles into a single resume.
+	tt.Key(0, ui.KeySpace)
+	tt.Advance(100 * time.Millisecond)
+	tt.ClickAt(600, 360)
+	tt.Advance(pictureDoubleClickDelay)
+	if a.paused {
+		t.Fatal("click did not resume after cancelling pending Space")
+	}
+	tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
+	if a.paused {
+		t.Fatal("stale pending Space re-paused after click")
+	}
 }
 
-func TestLiveRoomSingleClickImmediateAndNoDoubleClickLike(t *testing.T) {
+func TestLiveRoomScreenClickDoesNotPauseAndWakesHUD(t *testing.T) {
 	p := stub("直播", 1)
 	p.list[0].v = dy.Video{ID: "live-1", Author: "主播", Live: &dy.Live{RoomID: "1", WebRID: "2"}}
 	ready(t, p.list[0])
 	defer p.list[0].vp.Close()
 
-	a := withRoots(&app{pages: []*page{p}})
+	a := withRoots(&app{pages: []*page{p}, autoHideHUD: true})
 	calls := 0
 	a.setLiked = func(string, bool) error {
 		calls++
@@ -254,13 +308,59 @@ func TestLiveRoomSingleClickImmediateAndNoDoubleClickLike(t *testing.T) {
 	tt := newTester(a)
 	tt.Frame()
 
-	tt.ClickAt(600, 360)
+	// Let auto-hide HUD fade away while pointer rests on stage.
+	tt.Move(600, 360)
 	tt.Frame()
-	if !a.paused {
-		t.Fatal("live room single-click should pause immediately without double-click delay")
+	tt.Advance(controlsHideAfter + 300*time.Millisecond)
+	tt.Frame()
+	if _, ok := tt.Access("暂停"); ok {
+		t.Fatal("expected live HUD controls to hide after idle")
+	}
+
+	// Single click on live screen wakes HUD without pausing or liking.
+	tt.ClickAt(600, 360)
+	tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
+	tt.Frame()
+	if a.paused {
+		t.Fatal("live room single-click on screen should not pause playback")
+	}
+	if _, ok := tt.Access("暂停"); !ok {
+		t.Fatalf("live room screen click did not wake HUD controls; texts=%q", tt.Texts())
 	}
 	if calls != 0 || len(a.likeHearts) != 0 {
 		t.Fatalf("live room should not trigger like: calls=%d hearts=%d", calls, len(a.likeHearts))
+	}
+
+	// Double-click on live screen also does not pause or trigger short-video like.
+	tt.ClickAt(600, 360)
+	tt.Advance(90 * time.Millisecond)
+	tt.ClickAt(600, 360)
+	tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
+	if a.paused {
+		t.Fatal("live room double-click on screen paused playback")
+	}
+	if calls != 0 || len(a.likeHearts) != 0 {
+		t.Fatalf("live room double-click should not trigger like: calls=%d hearts=%d", calls, len(a.likeHearts))
+	}
+
+	// Bottom toolbar pause button still pauses; clicking live canvas while paused
+	// must not unexpectedly resume; Space still toggles immediately.
+	if err := tt.Click("暂停"); err != nil {
+		t.Fatalf("click live toolbar pause button: %v", err)
+	}
+	tt.Frame()
+	if !a.paused {
+		t.Fatal("live toolbar pause button did not pause")
+	}
+	tt.ClickAt(600, 360)
+	tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
+	if !a.paused {
+		t.Fatal("clicking paused live screen unexpectedly resumed playback")
+	}
+	tt.Key(0, ui.KeySpace)
+	tt.Frame()
+	if a.paused {
+		t.Fatal("Space did not immediately resume live room")
 	}
 }
 
@@ -320,6 +420,18 @@ func TestVideoSwitchCancelsPendingClickAndClearsHearts(t *testing.T) {
 	}
 	if a.paused {
 		t.Fatal("pending single-click from previous video paused after switching")
+	}
+
+	// Single Space tap on video 1, then switch to video 2 before deadline: must not pause video 2.
+	tt.Key(0, ui.KeySpace)
+	tt.Advance(80 * time.Millisecond)
+	a.stepVideo(p, 1, time.Now().Add(2*time.Second))
+	tt.Advance(pictureDoubleClickDelay + 50*time.Millisecond)
+	if p.idx != 1 {
+		t.Fatalf("expected switched to video 1, got %d", p.idx)
+	}
+	if a.paused {
+		t.Fatal("pending Space tap from previous video paused after switching")
 	}
 }
 

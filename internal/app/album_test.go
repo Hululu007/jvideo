@@ -806,7 +806,7 @@ func TestLivePhotoReplay(t *testing.T) {
 		t.Fatalf("played through: clip shown %v, texts %q", showsClip(tt, 400, 300), tt.Texts())
 	}
 	tt.Key(0, ui.KeySpace)
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	if err := tt.Click("再播一遍实况"); err != nil {
 		t.Fatal(err)
 	}
@@ -819,9 +819,9 @@ func TestLivePhotoReplay(t *testing.T) {
 	if showsClip(tt, 400, 300) || open[0].Playing() || s.clock.idx != 0 || s.clock.running() {
 		t.Fatalf("after the replay: clip shown %v, picture %d, slideshow running %v", showsClip(tt, 400, 300), s.clock.idx, s.clock.running())
 	}
-	tt.Key(0, ui.KeySpace) // playing again, 1.5 s of the picture's 3.5 s left
-	tt.Frame()
-	run(a, tt, albumDwell-2*time.Second-300*time.Millisecond)
+	tt.Key(0, ui.KeySpace) // playing again, remaining dwell after the deferred pause
+	tt.Advance(pictureDoubleClickDelay)
+	run(a, tt, albumDwell-2*time.Second-pictureDoubleClickDelay-300*time.Millisecond)
 	if err := tt.Click("再播一遍实况"); err != nil {
 		t.Fatal(err)
 	}
@@ -852,10 +852,10 @@ func TestLivePhotoPausesWithSlideshow(t *testing.T) {
 		}
 	}
 	tt.Key(0, ui.KeySpace)
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	together("Space", false)
 	tt.Key(0, ui.KeySpace)
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	together("Space again", true)
 	tt.ClickAt(400, 300)
 	tt.Advance(pictureDoubleClickDelay)
@@ -1262,7 +1262,7 @@ func TestLivePhotoPreloadCancelled(t *testing.T) {
 
 	// Pausing cancels/closes the preload immediately.
 	tt.Key(0, ui.KeySpace)
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	if a.clipPreload.asset != nil {
 		t.Fatal("pause left clipPreload active")
 	}
@@ -1270,7 +1270,7 @@ func TestLivePhotoPreloadCancelled(t *testing.T) {
 
 	// Resuming preloads slide 1 again.
 	tt.Key(0, ui.KeySpace)
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	pl.waitStarted(t, 1)
 
 	// Entering 听抖音 cancels/closes the preload immediately.

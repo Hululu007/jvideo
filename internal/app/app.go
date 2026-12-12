@@ -234,6 +234,7 @@ type stageHUD struct {
 	pointerY       float32
 	wasOver        bool
 	overlayHovered bool
+	wake           bool
 }
 
 // want updates stage pointer activity and reports whether the HUD should be
@@ -244,6 +245,10 @@ func (h *stageHUD) want(now time.Time, px, py float32, over, pinned, clear bool)
 		if !clear {
 			h.activeAt = now
 		}
+	}
+	if h.wake {
+		h.wake = false
+		h.activeAt = now
 	}
 	switch {
 	case over && (!h.wasOver || px != h.pointerX || py != h.pointerY):
@@ -4895,9 +4900,10 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 func (a *app) toggle() {
 	a.blurClick.cancelArmed()
 	a.clearPendingPictureClick()
-	a.spaceTap.slot = nil
+	a.clearPendingSpaceTap()
 	a.paused = !a.paused
 	a.sync()
+	a.syncAwake()
 	a.preloadNextVideo(a.cur())
 }
 

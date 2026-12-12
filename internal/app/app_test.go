@@ -81,7 +81,7 @@ func TestPlayingKeepsAwake(t *testing.T) {
 		t.Fatalf("听抖音 keeps %v awake, want the computer alone", held)
 	}
 	tt.Key(0, ui.KeySpace)
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	if held[true]+held[false] != 0 {
 		t.Fatalf("paused, %v still kept awake", held)
 	}
@@ -108,6 +108,7 @@ func TestControls(t *testing.T) {
 		t.Fatal("clicking the video did not pause")
 	}
 	tt.Key(0, ui.KeySpace) // the focus left the search box: Space plays again
+	tt.Advance(pictureDoubleClickDelay)
 	if a.paused {
 		t.Fatal("Space after the search box did not play")
 	}
@@ -115,6 +116,7 @@ func TestControls(t *testing.T) {
 		t.Fatal(err)
 	}
 	tt.Key(0, ui.KeySpace) // 推荐 has the focus, and would take Space as a click
+	tt.Advance(pictureDoubleClickDelay)
 	if !tt.Focused("推荐") || !a.paused {
 		t.Fatalf("Space with a button focused: focused %v, paused %v", tt.Focused("推荐"), a.paused)
 	}

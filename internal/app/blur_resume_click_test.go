@@ -165,11 +165,34 @@ func TestBlurPauseDouyinLiveClickToResume(t *testing.T) {
 				t.Fatalf("%s: activating click immediately re-paused Douyin live", ordering)
 			}
 
-			// Immediate second click pauses live stream right away.
+			// Second click on live canvas also keeps playback running (canvas click
+			// wakes HUD rather than pausing live streams).
 			tt.ClickAt(x+30, y+30)
 			tt.Frame()
+			if a.paused {
+				t.Fatalf("%s: second canvas click paused Douyin live", ordering)
+			}
+
+			// Toolbar play/pause button absorbs the activating click on unfocused live
+			// and pauses cleanly on the second click.
+			a.leftApp()
+			tt.Frame()
+			r, ok := tt.Find("播放")
+			if !ok {
+				t.Fatalf("%s: live toolbar play button not visible while paused; texts=%q", ordering, tt.Texts())
+			}
+			bx, by := r.X+r.W/2, r.Y+r.H/2
+			a.cameBack()
+			tt.Advance(20 * time.Millisecond)
+			tt.ClickAt(bx, by)
+			tt.Frame()
+			if a.paused {
+				t.Fatalf("%s: activating click on Douyin live toolbar play button re-paused playback", ordering)
+			}
+			tt.ClickAt(bx, by)
+			tt.Frame()
 			if !a.paused {
-				t.Fatalf("%s: second click did not pause Douyin live", ordering)
+				t.Fatalf("%s: second click on Douyin live toolbar play button did not pause", ordering)
 			}
 		})
 	}

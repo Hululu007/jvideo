@@ -479,10 +479,10 @@ func TestMouseSideButtonBinds(t *testing.T) {
 	}
 }
 
-// #391: Space single tap pauses/resumes; double tap within
-// pictureDoubleClickDelay likes without unliking, bursts a centered heart,
-// keeps playback state, and a third quick tap repeats the heart without
-// pausing.
+// #391: Space single tap waits pictureDoubleClickDelay before toggling
+// play/pause; double tap within pictureDoubleClickDelay likes without unliking,
+// bursts a centered heart without ever pausing playback, and a third quick tap
+// repeats the heart without pausing.
 func TestSpaceDoubleTapLikesShortVideo(t *testing.T) {
 	t.Parallel()
 	p := stub("推荐", 2)
@@ -504,24 +504,38 @@ func TestSpaceDoubleTapLikesShortVideo(t *testing.T) {
 	tt.Frame()
 	s := p.list[0]
 
-	// 1. Single tap pauses, waiting past pictureDoubleClickDelay and tapping again resumes without liking.
+	// 1. Single tap defers pause until pictureDoubleClickDelay elapses; a later
+	// single tap resumes after the same delay without liking.
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
+	if a.paused {
+		t.Fatal("single tap Space paused immediately instead of waiting for double tap")
+	}
+	tt.Advance(pictureDoubleClickDelay)
 	if !a.paused || s.v.Liked || len(sent) != 0 {
 		t.Fatalf("single tap pause: paused=%v liked=%v sent=%d", a.paused, s.v.Liked, len(sent))
 	}
-	tt.Advance(pictureDoubleClickDelay + 20*time.Millisecond)
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
+	if !a.paused {
+		t.Fatal("single tap Space resumed immediately instead of waiting for double tap")
+	}
+	tt.Advance(pictureDoubleClickDelay)
 	if a.paused || s.v.Liked || len(sent) != 0 {
 		t.Fatalf("single tap resume: paused=%v liked=%v sent=%d", a.paused, s.v.Liked, len(sent))
 	}
-	tt.Advance(pictureDoubleClickDelay + 20*time.Millisecond)
 
-	// 2. Double tap while playing: likes v1, bursts centered heart, stays playing.
+	// 2. Double tap while playing: likes v1, bursts centered heart, and never
+	// pauses even briefly between tap 1 and tap 2.
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
-	tt.Advance(100 * time.Millisecond)
+	if a.paused {
+		t.Fatal("tap 1 of double-tap Space briefly paused playback")
+	}
+	tt.Advance(260 * time.Millisecond)
+	if a.paused {
+		t.Fatal("playback paused before tap 2 of relaxed double-tap Space")
+	}
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
 	waitFor(t, a, tt, func() bool { return len(sent) > 0 && !s.liking })
@@ -544,21 +558,28 @@ func TestSpaceDoubleTapLikesShortVideo(t *testing.T) {
 	if a.paused || !s.v.Liked || s.v.Likes != 11 || len(sent) != 0 || len(a.likeHearts) == 0 || a.likeHearts[len(a.likeHearts)-1].id <= heartID {
 		t.Fatalf("third quick tap: paused=%v liked=%v likes=%d sent=%d hearts=%+v", a.paused, s.v.Liked, s.v.Likes, len(sent), a.likeHearts)
 	}
+	tt.Advance(pictureLikeBurstWindow + pictureDoubleClickDelay)
+	if a.paused {
+		t.Fatal("pending Space toggle fired after double-tap burst")
+	}
 
-	// 4. Double tap on an already-liked video while paused keeps it paused and does not unlike.
-	tt.Advance(pictureDoubleClickDelay + 20*time.Millisecond)
+	// 4. Double tap on an already-liked video while paused keeps it paused (never
+	// briefly resuming on tap 1) and does not unlike.
 	tt.Key(0, ui.KeySpace) // single tap -> pause
-	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
 	if !a.paused {
 		t.Fatal("expected single tap to pause before paused double-tap check")
 	}
-	tt.Advance(pictureDoubleClickDelay + 20*time.Millisecond)
 	heartID = a.likeHeartSeq
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
+	if !a.paused {
+		t.Fatal("tap 1 of double-tap Space briefly resumed paused video")
+	}
 	tt.Advance(80 * time.Millisecond)
 	tt.Key(0, ui.KeySpace)
 	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay + 20*time.Millisecond)
 	if !a.paused || !s.v.Liked || s.v.Likes != 11 || len(sent) != 0 || a.likeHeartSeq <= heartID {
 		t.Fatalf("double tap while paused: paused=%v liked=%v likes=%d sent=%d seq=%d->%d", a.paused, s.v.Liked, s.v.Likes, len(sent), heartID, a.likeHeartSeq)
 	}
@@ -595,19 +616,16 @@ func TestSpaceHoldRepeatDoesNotFalseDoubleTapLike(t *testing.T) {
 	// Hold Space down and emit multiple auto-repeat frames within pictureDoubleClickDelay.
 	tt.KeyDown(ui.KeySpace)
 	tt.Frame()
-	if !a.paused {
-		t.Fatal("initial KeyDown did not pause")
-	}
 	for range 4 {
 		tt.Advance(30 * time.Millisecond)
 		tt.KeyRepeat(0, ui.KeySpace)
 		tt.Frame()
 	}
-	if !a.paused || s.v.Liked || likedCalls.Load() != 0 || len(a.likeHearts) != 0 {
-		t.Fatalf("held Space triggered false double-tap: paused=%v liked=%v calls=%d hearts=%+v", a.paused, s.v.Liked, likedCalls.Load(), a.likeHearts)
+	if a.paused || s.v.Liked || likedCalls.Load() != 0 || len(a.likeHearts) != 0 {
+		t.Fatalf("held Space within delay mutated state: paused=%v liked=%v calls=%d hearts=%+v", a.paused, s.v.Liked, likedCalls.Load(), a.likeHearts)
 	}
 
-	// Release Space and perform a genuine second press within pictureDoubleClickDelay -> likes and restores playing state.
+	// Release Space and perform a genuine second press within pictureDoubleClickDelay -> likes without ever pausing.
 	tt.KeyUp(ui.KeySpace)
 	tt.Frame()
 	tt.Advance(40 * time.Millisecond)
@@ -615,9 +633,31 @@ func TestSpaceHoldRepeatDoesNotFalseDoubleTapLike(t *testing.T) {
 	tt.Frame()
 	tt.KeyUp(ui.KeySpace)
 	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay + 20*time.Millisecond)
 	if a.paused || !s.v.Liked || likedCalls.Load() != 1 || len(a.likeHearts) == 0 || a.likeHearts[len(a.likeHearts)-1].slot != s {
 		t.Fatalf("real second tap after release failed: paused=%v liked=%v calls=%d hearts=%+v", a.paused, s.v.Liked, likedCalls.Load(), a.likeHearts)
 	}
+
+	// Holding Space past pictureDoubleClickDelay settles into a single pause, and
+	// continued auto-repeat while still held does not unpause or spawn hearts.
+	tt.Advance(pictureLikeBurstWindow + 20*time.Millisecond)
+	heartID := a.likeHeartSeq
+	tt.KeyDown(ui.KeySpace)
+	tt.Frame()
+	tt.Advance(pictureDoubleClickDelay)
+	if !a.paused {
+		t.Fatal("holding Space past pictureDoubleClickDelay did not pause")
+	}
+	for range 3 {
+		tt.Advance(30 * time.Millisecond)
+		tt.KeyRepeat(0, ui.KeySpace)
+		tt.Frame()
+	}
+	if !a.paused || a.likeHeartSeq != heartID {
+		t.Fatalf("auto-repeat after settled hold changed state: paused=%v seq=%d->%d", a.paused, heartID, a.likeHeartSeq)
+	}
+	tt.KeyUp(ui.KeySpace)
+	tt.Frame()
 }
 
 // #391: Non-short-video modes keep instant Space play/pause with no delay.
