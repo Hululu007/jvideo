@@ -633,6 +633,7 @@ func TestSpaceHoldRepeatDoesNotFalseDoubleTapLike(t *testing.T) {
 	tt.Frame()
 	tt.KeyUp(ui.KeySpace)
 	tt.Frame()
+	waitFor(t, a, tt, func() bool { return likedCalls.Load() == 1 && !s.liking })
 	tt.Advance(pictureDoubleClickDelay + 20*time.Millisecond)
 	if a.paused || !s.v.Liked || likedCalls.Load() != 1 || len(a.likeHearts) == 0 || a.likeHearts[len(a.likeHearts)-1].slot != s {
 		t.Fatalf("real second tap after release failed: paused=%v liked=%v calls=%d hearts=%+v", a.paused, s.v.Liked, likedCalls.Load(), a.likeHearts)
