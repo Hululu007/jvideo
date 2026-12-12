@@ -1051,3 +1051,27 @@ func TestWriteEnabledModesDanmakuFormatOnlyForNewFiles(t *testing.T) {
 		t.Fatalf("existing choice overwritten: %v", got)
 	}
 }
+
+func TestUnrecoverablePreferencesStopBeforeInstall(t *testing.T) {
+	tmp := t.TempDir()
+	path := filepath.Join(tmp, "settings.json")
+	for _, p := range []string{path, path + ".bak"} {
+		if err := os.WriteFile(p, []byte("{"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dest := filepath.Join(tmp, "Jvideo")
+	plat := &fakePlatform{defaultDir: dest}
+	_, err := Install(context.Background(), &Bundle{}, plat, InstallOptions{SettingsPath: path, EnabledModes: []string{"douyin"}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "设置") || plat.regWritten {
+		t.Fatalf("expected preflight error, got %v", err)
+	}
+	if err := WriteEnabledModes(path, []string{"bili"}); err == nil {
+		t.Fatal("overwrote broken file")
+	}
+	for _, p := range []string{path, path + ".bak"} {
+		if b, err := os.ReadFile(p); err != nil || string(b) != "{" {
+			t.Fatal("changed damaged data")
+		}
+	}
+}

@@ -7,10 +7,12 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"douyin/internal/settingsfile"
 )
 
 // TranslateMode selects how transcribed foreign text is translated.
-type TranslateMode string
+type TranslateMode = settingsfile.TranslateMode
 
 const (
 	TranslateFree TranslateMode = ""    // built-in free fallback chain (default)
@@ -21,21 +23,7 @@ const (
 // Config holds user-supplied ASR and optional LLM translation settings.
 // MyDouyin ships no bundled ASR keys or model downloaders; users configure
 // their own cloud or local OpenAI-compatible endpoints.
-type Config struct {
-	BaseURL  string `json:"baseUrl,omitempty"`
-	APIKey   string `json:"apiKey,omitempty"`
-	Model    string `json:"model,omitempty"`
-	Language string `json:"language,omitempty"` // "" = auto-detect, or ISO-639-1 ("en", "ja", ...)
-
-	TranslateMode  TranslateMode `json:"translateMode,omitempty"`
-	TargetLang     string        `json:"targetLang,omitempty"` // default "zh-CN"
-	Bilingual      bool          `json:"bilingual,omitempty"`
-	VerticalOffset int           `json:"verticalOffset,omitempty"`
-
-	LLMBaseURL string `json:"llmBaseUrl,omitempty"`
-	LLMAPIKey  string `json:"llmApiKey,omitempty"`
-	LLMModel   string `json:"llmModel,omitempty"`
-}
+type Config settingsfile.SubtitleConfig
 
 // Preset prefills common BaseURL and Model fields in Settings without
 // downloading any binaries or shipping credentials.

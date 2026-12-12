@@ -1,7 +1,6 @@
 package app
 
 import (
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -60,55 +59,6 @@ func portableAnchorDir(exePath string) string {
 	return dir
 }
 
-// isReadOnlyInstallDir reports whether dir is a system-managed read-only
-// installation directory where portable data must not be created (#479).
-func isReadOnlyInstallDir(dir string) bool {
-	if strings.TrimSpace(dir) == "" {
-		return true
-	}
-	norm := strings.ToLower(strings.TrimRight(strings.ReplaceAll(filepath.Clean(dir), `\`, "/"), "/"))
-	if norm == "" || norm == "/" {
-		return true
-	}
-	prefixes := []string{
-		"/applications",
-		"/system",
-		"/usr",
-		"/library",
-		"c:/program files",
-		"c:/program files (x86)",
-		"c:/windows",
-	}
-	for _, envKey := range []string{"ProgramFiles", "ProgramFiles(x86)", "SystemRoot"} {
-		if v := strings.TrimSpace(os.Getenv(envKey)); v != "" {
-			p := strings.ToLower(strings.TrimRight(strings.ReplaceAll(filepath.Clean(v), `\`, "/"), "/"))
-			if p != "" {
-				prefixes = append(prefixes, p)
-			}
-		}
-	}
-	for _, p := range prefixes {
-		if norm == p || strings.HasPrefix(norm, p+"/") {
-			return true
-		}
-	}
-	return false
-}
-
-func portableDirWritable(dir string) bool {
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return false
-	}
-	f, err := os.CreateTemp(dir, ".jvideo-portable-*")
-	if err != nil {
-		return false
-	}
-	name := f.Name()
-	_ = f.Close()
-	_ = os.Remove(name)
-	return true
-}
-
 // initPortablePaths runs at the very start of app.Run() before any config,
 // cache, logger, or WebView initialization (#479). When portable.flag exists
 // beside the executable in a writable non-system directory, all app config,
@@ -133,12 +83,7 @@ func initPortablePaths() portablePaths {
 		flagPath:  filepath.Join(anchor, portableFlagFileName),
 		dataDir:   filepath.Join(anchor, portableDataDirName),
 	}
-	if isReadOnlyInstallDir(anchor) || !onDiskFile(st.flagPath) {
-		portableState.Store(&st)
-		return st
-	}
-	if !portableDirWritable(st.dataDir) {
-		log.Printf("portable: %s is not writable; falling back to default paths", st.dataDir)
+	if !portabledata.Enabled(anchor) {
 		portableState.Store(&st)
 		return st
 	}
@@ -226,7 +171,7 @@ func newDouyinClientAt(configRoot string) func() (*dy.Client, error) {
 
 func setPortableModeFlag(enable bool) (string, error) {
 	st := currentPortablePaths()
-	if st.anchorDir == "" || isReadOnlyInstallDir(st.anchorDir) || !portableDirWritable(st.anchorDir) {
+	if st.anchorDir == "" || portabledata.IsReadOnlyInstallDir(st.anchorDir) || !portabledata.DirWritable(st.anchorDir) {
 		return "程序位于只读目录，请先将 Jvideo 移至可写文件夹后再开启便携模式", os.ErrPermission
 	}
 	if enable {

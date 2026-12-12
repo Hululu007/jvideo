@@ -35,7 +35,7 @@ type InstallOptions struct {
 	// EnabledModes records which platform modules to enable in settings.json.
 	// Empty leaves existing settings.json untouched (used by silent upgrades).
 	EnabledModes []string
-	// SettingsPath overrides the user settings.json location (defaults to UserSettingsPath).
+	// SettingsPath overrides the non-portable user profile (defaults to UserSettingsPath).
 	SettingsPath string
 	// OnResourceResult receives the result of each required runtime/codec check
 	// and installation step (such as WebView2 Runtime and HEVC Video Extension).
@@ -241,6 +241,25 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 		}
 	}
 
+	settingsPath := strings.TrimSpace(opts.SettingsPath)
+	if settingsPath == "" {
+		settingsPath = UserSettingsPath()
+	}
+	selectedModes := NormalizeFeatureIDs(opts.EnabledModes)
+	// Check the profile before replacing binaries. Re-read it when merging
+	// so late changes made during installation are preserved.
+	if len(selectedModes) > 0 || !opts.SkipResources {
+		settingsPath = SettingsPathForInstall(dir, settingsPath)
+		if len(selectedModes) > 0 {
+			if settingsPath == "" {
+				return dir, errors.New("无法确定设置文件位置")
+			}
+			if _, err := readPreferences(settingsPath); err != nil {
+				return dir, fmt.Errorf("检查设置失败：%w", err)
+			}
+		}
+	}
+
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return dir, err
 	}
@@ -371,11 +390,6 @@ func Install(ctx context.Context, bundle *Bundle, plat Platform, opts InstallOpt
 	}
 	plat.RefreshShellIcons(refreshPaths...)
 
-	settingsPath := strings.TrimSpace(opts.SettingsPath)
-	if settingsPath == "" {
-		settingsPath = UserSettingsPath()
-	}
-	selectedModes := NormalizeFeatureIDs(opts.EnabledModes)
 	if len(selectedModes) > 0 {
 		emit(0.82, "正在保存功能模块配置…", FormatFeatureNames(selectedModes))
 		if err := WriteEnabledModes(settingsPath, selectedModes); err != nil {

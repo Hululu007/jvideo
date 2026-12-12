@@ -151,7 +151,7 @@ func TestPortableMacAppBundleAnchorAndReadOnlyGuard(t *testing.T) {
 		`C:\Program Files\Jvideo`,
 		`C:\Program Files (x86)\Jvideo`,
 	} {
-		if !isReadOnlyInstallDir(ro) {
+		if !portabledata.IsReadOnlyInstallDir(ro) {
 			t.Fatalf("expected %q to be treated as read-only install dir", ro)
 		}
 	}
