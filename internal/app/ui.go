@@ -603,7 +603,7 @@ func (a *app) view(c *ui.Context) {
 		content := func() {
 			a.beginDockBackToTop()
 			defer a.finishDockBackToTop(c)
-			if a.mode != modeDouyin {
+			if a.mode != modeDouyin || p == nil || !p.plays() {
 				a.clearPictureClicks()
 			}
 			if a.mode == modeHongguo {
@@ -1769,6 +1769,7 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 // above it keep their own click and drag gestures.
 func (a *app) stage(c *ui.Context, p *page) {
 	a.settlePictureClick(c, p)
+	a.settleSpaceTap(c, p)
 	var albumWait time.Duration
 	if p.idx < len(p.list) {
 		if s := p.list[p.idx]; s.albumOpen() {

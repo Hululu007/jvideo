@@ -10,13 +10,15 @@ import (
 
 const (
 	// pictureDoubleClickDelay is how long a single tap on a non-live Douyin
-	// video waits before toggling play/pause, so a double-click likes without
-	// pausing playback or flashing the play icon.
-	pictureDoubleClickDelay = 250 * time.Millisecond
+	// video (mouse click or Space) waits before toggling play/pause, so a
+	// double-click/double-tap likes without pausing playback or flashing the
+	// play icon. 320 ms covers relaxed desktop/trackpad double-clicks while
+	// staying below the 500 ms OS double-click threshold.
+	pictureDoubleClickDelay = 320 * time.Millisecond
 
 	// pictureLikeBurstWindow lets rapid follow-up taps after a double-click
 	// (3rd, 4th, ...) keep spawning floating hearts without pausing playback.
-	pictureLikeBurstWindow = 380 * time.Millisecond
+	pictureLikeBurstWindow = 400 * time.Millisecond
 
 	// pictureDoubleClickSlop is the max pointer travel (DIPs) between two taps
 	// that still counts as a double-click even when minor mouse drift resets the
@@ -51,23 +53,24 @@ type likeHeartBurst struct {
 	until time.Time
 }
 
-// spaceTap tracks Space key taps on a short video so a double tap within
-// pictureDoubleClickDelay likes the video at the center of the frame while
-// keeping the pre-double-tap playback state intact (#391).
+// spaceTap tracks Space key taps on a short video so a single tap waits
+// pictureDoubleClickDelay before toggling play/pause, and a double tap (plus
+// rapid follow-up burst taps) likes the video at the center of the frame
+// without ever pausing playback or flashing the play icon (#391).
 type spaceTap struct {
-	slot    *slot
-	nav     time.Time
-	at      time.Time
-	toggled bool // true when the previous Space tap toggled playback
-	held    bool // true while Space stays held down without a key release
+	page       *page
+	slot       *slot
+	nav        time.Time
+	due        time.Time // pending single-tap play/pause deadline
+	burstUntil time.Time // follow-up taps before this keep spawning hearts
+	held       bool      // true while Space stays held down without a key release
 }
 
-// pressSpacePlayPause handles Space in short-video playback: a single tap
-// toggles play/pause immediately, while a second tap within
-// pictureDoubleClickDelay restores the pre-tap playback state, likes the video
-// (without unliking), and bursts a centered heart animation (#391). Key
-// auto-repeat while held is ignored so holding Space never triggers a false
-// double-tap like.
+// pressSpacePlayPause handles Space in short-video playback: on a non-live
+// Douyin video, a single tap waits pictureDoubleClickDelay before toggling
+// play/pause so a second tap likes (without unliking) and bursts a centered
+// heart without briefly pausing playback (#391). Key auto-repeat while held is
+// ignored so holding Space never triggers a false double-tap like.
 func (a *app) pressSpacePlayPause(c *ui.Context) {
 	if c.ShortcutRepeated() || a.spaceTap.held {
 		return
@@ -79,18 +82,50 @@ func (a *app) pressSpacePlayPause(c *ui.Context) {
 		a.spaceTap = spaceTap{held: held}
 		return
 	}
+	a.blurClick.cancelArmed()
+	a.clearPendingPictureClick()
 	now := c.Now()
+	p, nav := a.cur(), a.lastNav
 	tap := a.spaceTap
-	if tap.slot == s && tap.nav == a.lastNav && !tap.at.IsZero() && now.Sub(tap.at) <= pictureDoubleClickDelay {
-		if tap.toggled {
-			a.toggle()
+	if tap.page == p && tap.slot == s && tap.nav == nav {
+		if !tap.burstUntil.IsZero() && now.Before(tap.burstUntil) {
+			a.likeAndSpawnHeart(p, s, a.pictureBounds.W/2, a.pictureBounds.H/2, now)
+			a.spaceTap = spaceTap{page: p, slot: s, nav: nav, burstUntil: now.Add(pictureLikeBurstWindow), held: held}
+			return
 		}
-		a.likeAndSpawnHeart(a.cur(), s, a.pictureBounds.W/2, a.pictureBounds.H/2, now)
-		a.spaceTap = spaceTap{slot: s, nav: a.lastNav, at: now, toggled: false, held: held}
+		if !tap.due.IsZero() && !now.After(tap.due) {
+			a.likeAndSpawnHeart(p, s, a.pictureBounds.W/2, a.pictureBounds.H/2, now)
+			a.spaceTap = spaceTap{page: p, slot: s, nav: nav, burstUntil: now.Add(pictureLikeBurstWindow), held: held}
+			return
+		}
+	}
+	a.spaceTap = spaceTap{
+		page: p,
+		slot: s,
+		nav:  nav,
+		due:  now.Add(pictureDoubleClickDelay),
+		held: held,
+	}
+	c.After(pictureDoubleClickDelay)
+}
+
+// settleSpaceTap commits a pending single Space play/pause toggle once
+// pictureDoubleClickDelay has elapsed without a second Space tap.
+func (a *app) settleSpaceTap(c *ui.Context, p *page) {
+	tap := a.spaceTap
+	if tap.due.IsZero() {
 		return
 	}
+	if a.mode != modeDouyin || a.pipOn || tap.page != p || a.cur() != p || tap.slot != a.shownVideo() || tap.nav != a.lastNav {
+		a.clearPendingSpaceTap()
+		return
+	}
+	if wait := tap.due.Sub(c.Now()); wait >= time.Millisecond {
+		c.After(wait)
+		return
+	}
+	a.clearPendingSpaceTap()
 	a.toggle()
-	a.spaceTap = spaceTap{slot: s, nav: a.lastNav, at: now, toggled: true, held: held}
 }
 
 type likeHeart struct {
@@ -104,15 +139,20 @@ type likeHeart struct {
 }
 
 func (a *app) canDoubleClickLike(s *slot) bool {
-	return a.mode == modeDouyin && s != nil && s.v.Live == nil
+	return a.mode == modeDouyin && !a.pipOn && s != nil && s.v.Live == nil
 }
 
 func (a *app) clearPendingPictureClick() {
 	a.pendingPictureClick = pendingPictureClick{}
 }
 
+func (a *app) clearPendingSpaceTap() {
+	a.spaceTap = spaceTap{held: a.spaceTap.held}
+}
+
 func (a *app) clearPictureClicks() {
 	a.pendingPictureClick = pendingPictureClick{}
+	a.clearPendingSpaceTap()
 	a.likeBurst = likeHeartBurst{}
 	a.likeHearts = nil
 }
@@ -125,11 +165,17 @@ func (a *app) pictureEventNow(ev ui.InputEvent) time.Time {
 }
 
 // handlePictureClick disambiguates single-click play/pause from double-click
-// like (and rapid follow-up heart bursts) on Douyin's video stage.
+// like (and rapid follow-up heart bursts) on Douyin's video stage. Live rooms
+// wake the stage HUD on click without pausing playback.
 func (a *app) handlePictureClick(p *page, s *slot, downAt time.Time, ev ui.InputEvent) {
+	a.clearPendingSpaceTap()
+	if s != nil && s.v.Live != nil {
+		a.clearPendingPictureClick()
+		a.stageHUD.wake = true
+		return
+	}
 	if !a.canDoubleClickLike(s) {
 		a.clearPendingPictureClick()
-		a.toggle()
 		return
 	}
 	now := a.pictureEventNow(ev)
@@ -171,7 +217,13 @@ func (a *app) handlePictureClick(p *page, s *slot, downAt time.Time, ev ui.Input
 // cameBack resumed playback (#510): it does not pause, but on a video a
 // double click can like it still waits for a second click, as Douyin's does.
 func (a *app) absorbPictureClick(p *page, s *slot, ev ui.InputEvent) {
+	a.clearPendingSpaceTap()
 	a.likeBurst = likeHeartBurst{}
+	if s != nil && s.v.Live != nil {
+		a.clearPendingPictureClick()
+		a.stageHUD.wake = true
+		return
+	}
 	if !a.canDoubleClickLike(s) {
 		a.clearPendingPictureClick()
 		return
