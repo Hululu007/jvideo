@@ -282,6 +282,7 @@ type setupApp struct {
 	enabledFeatures   map[string]bool
 	featureHint       string
 	settingsPath      string
+	featuresExplicit  bool
 	resourceInstalled map[string]bool
 	resourceOutcomes  []installer.ResourceInstallOutcome
 	retryingResources bool
@@ -313,21 +314,6 @@ func newSetupApp(cli cliArgs, bundle *installer.Bundle, plat installer.Platform)
 			dir = plat.DefaultInstallDir()
 		}
 	}
-	settingsPath := installer.UserSettingsPath()
-	initialModes := cli.modes
-	if len(initialModes) == 0 && ex.Found {
-		if saved, ok := installer.ReadEnabledModes(settingsPath); ok {
-			initialModes = saved
-		}
-	}
-	if len(initialModes) == 0 {
-		initialModes = installer.AllFeatureIDs()
-	}
-	enabledFeatures := make(map[string]bool, len(installer.AllFeatures))
-	for _, id := range initialModes {
-		enabledFeatures[id] = true
-	}
-
 	s := &setupApp{
 		plat:              plat,
 		bundle:            bundle,
@@ -338,11 +324,12 @@ func newSetupApp(cli cliArgs, bundle *installer.Bundle, plat installer.Platform)
 		desktopShortcut:   true,
 		startMenuShortcut: true,
 		launchAfter:       true,
-		enabledFeatures:   enabledFeatures,
-		settingsPath:      settingsPath,
+		featuresExplicit:  len(cli.modes) > 0,
+		settingsPath:      installer.UserSettingsPath(),
 		resourceInstalled: installer.CheckResources(plat, installer.AllFeatureIDs()),
 		screen:            screenInstallReady,
 	}
+	s.setFeatures(cli.modes)
 	if cli.uninstall {
 		s.screen = screenUninstallReady
 	}
@@ -373,12 +360,32 @@ func (s *setupApp) isBusy() bool {
 	return s.screen == screenInstalling || s.screen == screenUninstalling
 }
 
+func (s *setupApp) setFeatures(modes []string) {
+	if len(modes) == 0 {
+		modes = installer.AllFeatureIDs()
+	}
+	s.enabledFeatures = make(map[string]bool, len(modes))
+	for _, id := range modes {
+		s.enabledFeatures[id] = true
+	}
+}
+
 func (s *setupApp) refreshDiskSpace() {
 	dir := strings.TrimSpace(s.installDir)
 	if dir == "" || dir == s.lastProbedDir {
 		return
 	}
 	s.lastProbedDir = dir
+	// Follow directory changes until the user explicitly chooses modules.
+	if !s.uninstallMode && !s.featuresExplicit {
+		target := installer.ResolveInstallDir(dir, s.existing.InstallDir)
+		path := installer.SettingsPathForInstall(target, s.settingsPath)
+		var saved []string
+		if s.existing.Found || path != s.settingsPath {
+			saved, _ = installer.ReadEnabledModes(path)
+		}
+		s.setFeatures(saved)
+	}
 	free, err := s.plat.FreeDiskSpace(dir)
 	if err == nil {
 		s.freeBytes = free
@@ -446,10 +453,12 @@ func (s *setupApp) toggleFeature(id string) {
 			s.featureHint = "至少保留 1 个功能"
 			return
 		}
+		s.featuresExplicit = true
 		delete(s.enabledFeatures, id)
 		s.featureHint = ""
 		return
 	}
+	s.featuresExplicit = true
 	s.enabledFeatures[id] = true
 	s.featureHint = ""
 }

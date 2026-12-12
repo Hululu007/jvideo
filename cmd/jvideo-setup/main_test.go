@@ -581,3 +581,51 @@ func TestRunSilentUpgradeSkipsResourcesWhileFreshSilentInstallsThem(t *testing.T
 		t.Fatal("fresh silent install should ensure required system resources")
 	}
 }
+
+func TestPortableUpgradePickerAndPersistence(t *testing.T) {
+	tmp := t.TempDir()
+	dest := filepath.Join(tmp, "Jvideo")
+	path := filepath.Join(dest, "data", "config", "Jvideo", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dest, "portable.flag"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".bak", []byte(`{"enabledModes":["bilibili"],"volume":0.3}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sys := filepath.Join(tmp, "user.json")
+	const original = `{"enabledModes":["douyin"]}`
+	if err := os.WriteFile(sys, []byte(original), 0600); err != nil {
+		t.Fatal(err)
+	}
+	plat := &stubPlatform{defaultDir: dest, existing: installer.ExistingInstall{Found: true, InstallDir: dest}}
+	s := newSetupApp(cliArgs{}, makeTestBundle(t), plat)
+	s.settingsPath = sys
+	if !slices.Equal(s.selectedFeatures(), []string{"bilibili"}) {
+		t.Fatalf("initial portable selection: %v", s.selectedFeatures())
+	}
+	s.browseFn = func() (string, bool) { return filepath.Join(tmp, "normal"), true }
+	s.browseDir()
+	if !slices.Equal(s.selectedFeatures(), []string{"douyin"}) {
+		t.Fatal("normal selection not refreshed")
+	}
+	s.browseFn = func() (string, bool) { return dest, true }
+	s.browseDir()
+	tt := ui.NewTester(s.view, winWidth, winHeight)
+	if err := tt.Click("网易云音乐"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if err := tt.Click("立即升级"); err != nil {
+		t.Fatal(err)
+	}
+	waitScreen(t, s, tt, screenInstallDone)
+	if modes, ok := installer.ReadEnabledModes(path); !ok || !slices.Equal(modes, []string{"bilibili", "netease"}) {
+		t.Fatalf("portable modes %v", modes)
+	}
+	if b, err := os.ReadFile(sys); err != nil || string(b) != original {
+		t.Fatal("wrote to regular user profile")
+	}
+}

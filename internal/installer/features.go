@@ -2,11 +2,15 @@ package installer
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"douyin/internal/portabledata"
+	"douyin/internal/settingsfile"
 )
 
 const (
@@ -199,24 +203,54 @@ func UserSettingsPath() string {
 	return filepath.Join(dir, AppName, "settings.json")
 }
 
-// ReadEnabledModes reads the saved enabledModes field from settingsPath.
-// It returns (modes, true) when settingsPath contains a non-empty valid list,
-// or (nil, false) if the file does not exist or has no explicit selection yet.
+// SettingsPathForInstall uses the final installation directory, including any
+// Jvideo subdirectory added by ResolveInstallDir. fallback is the user profile.
+func SettingsPathForInstall(dir, fallback string) string {
+	if real, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = real
+	}
+	if portabledata.Enabled(dir) {
+		return filepath.Join(portabledata.ConfigRoot(dir), AppName, "settings.json")
+	}
+	return fallback
+}
+
+// readPreferences returns nil only for a genuinely new profile. Do not treat
+// access errors as corruption or overwrite a file temporarily held by another app.
+// RawMessage preserves unknown fields and integers larger than 2^53.
+func readPreferences(path string) (map[string]json.RawMessage, error) {
+	damaged := false
+	for _, name := range []string{path, path + ".bak"} {
+		raw, err := os.ReadFile(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		var doc map[string]json.RawMessage
+		if settingsfile.Valid(raw) && json.Unmarshal(raw, &doc) == nil {
+			return doc, nil
+		}
+		damaged = true
+	}
+	if damaged {
+		return nil, fmt.Errorf("设置文件损坏且没有可用备份，请先修复或移走 %s 及其 .bak 备份", path)
+	}
+	return nil, nil
+}
+
+// ReadEnabledModes reads the same profile that WriteEnabledModes will merge.
 func ReadEnabledModes(settingsPath string) ([]string, bool) {
 	if strings.TrimSpace(settingsPath) == "" {
 		return nil, false
 	}
-	raw, err := os.ReadFile(settingsPath)
-	if err != nil {
+	doc, err := readPreferences(settingsPath)
+	var modes []string
+	if err != nil || json.Unmarshal(doc["enabledModes"], &modes) != nil {
 		return nil, false
 	}
-	var doc struct {
-		EnabledModes []string `json:"enabledModes"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, false
-	}
-	norm := NormalizeFeatureIDs(doc.EnabledModes)
+	norm := NormalizeFeatureIDs(modes)
 	if len(norm) == 0 {
 		return nil, false
 	}
@@ -239,46 +273,44 @@ func WriteEnabledModes(settingsPath string, modes []string) error {
 		return fmt.Errorf("至少需要选择一个功能模块")
 	}
 
-	doc := map[string]any{}
-	fresh := true
-	if raw, err := os.ReadFile(settingsPath); err == nil && len(bytesTrimSpace(raw)) > 0 {
-		fresh = false
-		// Preserve existing fields when valid JSON; fall back cleanly if corrupt.
-		_ = json.Unmarshal(raw, &doc)
+	doc, err := readPreferences(settingsPath)
+	if err != nil {
+		return err
 	}
-	doc["enabledModes"] = norm
-	if fresh {
-		// A settings file Jvideo finds on its first start is read as an
-		// upgrade, whose missing 弹幕保存格式 keeps the old XML-only
-		// downloads. The installer writes the first file of a new install,
-		// so it states the new-install default, ASS + XML, itself.
-		doc["downloadDanmakuFormat"] = NewInstallDanmakuFormat
+	if doc == nil {
+		// Only a new installation defaults to ASS + XML. Older profiles without
+		// this field, including those recovered from backup, keep XML.
+		doc = make(map[string]json.RawMessage)
+		doc["downloadDanmakuFormat"], _ = json.Marshal(NewInstallDanmakuFormat)
 	}
-
-	curMode, _ := doc["mode"].(string)
-	curCanon := CanonicalFeatureID(curMode)
-	if curCanon == "" || !slices.Contains(norm, curCanon) {
-		doc["mode"] = norm[0]
+	doc["enabledModes"], _ = json.Marshal(norm)
+	var curMode string
+	if json.Unmarshal(doc["mode"], &curMode) != nil || !slices.Contains(norm, CanonicalFeatureID(curMode)) {
+		doc["mode"], _ = json.Marshal(norm[0])
 	}
 
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+	dir := filepath.Dir(settingsPath)
+	if err := os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	tmp := settingsPath + ".tmp"
-	if err := os.WriteFile(tmp, encoded, 0o644); err != nil {
+	f, err := os.CreateTemp(dir, ".settings-*.tmp")
+	if err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, settingsPath); err != nil {
-		_ = os.Remove(tmp)
+	defer os.Remove(f.Name())
+	if _, err = f.Write(encoded); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
 		return err
 	}
-	return nil
-}
-
-func bytesTrimSpace(b []byte) []byte {
-	return []byte(strings.TrimSpace(string(b)))
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), settingsPath)
 }

@@ -17,6 +17,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/media"
+	"douyin/internal/settingsfile"
 )
 
 // 外部播放器 (#185, #201, #334) hands 红果 and B 站 streams to a desktop player
@@ -38,11 +39,7 @@ type extPlayback struct {
 // mpv playback (#546): super resolution, picture sharpening/color/HDR, and
 // 60/90/120fps or SVP 4 frame interpolation. Values are persisted in settings
 // and converted into conflict-free mpv CLI options only when launching mpv.
-type extEnhance struct {
-	Upscale string `json:"upscale,omitempty"` // "" (off), "hq", "rtx" (Windows), "anime4k"
-	Picture string `json:"picture,omitempty"` // "" (off), "vivid", "cinema", "rtx_hdr" (Windows)
-	Interp  string `json:"interp,omitempty"`  // "" (off), "60", "90", "120", "svp"
-}
+type extEnhance settingsfile.Enhancement
 
 func (e extEnhance) isZero() bool {
 	return e.Upscale == "" && e.Picture == "" && e.Interp == ""

@@ -3,6 +3,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"douyin/internal/installer"
@@ -51,5 +52,48 @@ func TestInstallerWrittenSettingsKeepDanmakuFormatDefaults(t *testing.T) {
 	c.loadSettings(chosen)
 	if c.dl.danmakuFormat != danmakuFormatASS {
 		t.Fatalf("existing choice: danmakuFormat = %q, want ass", c.dl.danmakuFormat)
+	}
+}
+
+func TestInstallerRecoversPreferencesAcrossUpgrade(t *testing.T) {
+	for _, primary := range []string{"missing", "", "{", "null", "[]", `{"volume":"oops"}`, `{"fqTTS":{"speed":"fast"}}`, `{"aiSub":{"verticalOffset":"bad"}}`, `{"extEnhance":{"interp":60}}`} {
+		t.Run(primary, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "settings.json")
+			if primary != "missing" {
+				if err := os.WriteFile(path, []byte(primary), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const backup = `{"enabledModes":["bili"],"mode":"bilibili","volume":0.44,"downloadDir":"saved","futureID":9007199254740993}`
+			if err := os.WriteFile(path+".bak", []byte(backup), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if modes, ok := installer.ReadEnabledModes(path); !ok || len(modes) != 1 || modes[0] != "bilibili" {
+				t.Errorf("picker got %v", modes)
+			}
+			if err := installer.WriteEnabledModes(path, []string{"douyin", "bili"}); err != nil {
+				t.Fatal(err)
+			}
+			first := &app{}
+			first.loadSettings(path)
+			if first.downloadDir != "saved" || first.volume != 0.44 || first.mode != modeBili || !first.isModeEnabled(modeDouyin) || first.dl.danmakuFormat != danmakuFormatXML {
+				t.Fatal("lost previous settings or module selection")
+			}
+			first.setVolume(0.72, false)
+			if err := first.flushSettings(); err != nil {
+				t.Fatal(err)
+			}
+			next := &app{}
+			next.loadSettings(path)
+			if next.volume != 0.72 || next.downloadDir != "saved" {
+				t.Fatal("preferences lost after restart")
+			}
+			for _, name := range []string{path, path + ".bak"} {
+				b, err := os.ReadFile(name)
+				if err != nil || !strings.Contains(string(b), "9007199254740993") || !strings.Contains(string(b), "saved") {
+					t.Errorf("lost fields in %s: %v", name, err)
+				}
+			}
+		})
 	}
 }
