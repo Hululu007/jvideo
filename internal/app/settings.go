@@ -127,6 +127,7 @@ func (s settings) equal(other settings) bool {
 		s.BiliGridDensity == other.BiliGridDensity &&
 		s.BiliWatchLayout == other.BiliWatchLayout &&
 		normalizeBiliWindowMode(s.BiliWindowMode) == normalizeBiliWindowMode(other.BiliWindowMode) &&
+		s.BiliWindowSize == other.BiliWindowSize &&
 		s.BiliRightClick == other.BiliRightClick &&
 		s.BiliRightDouble == other.BiliRightDouble &&
 		s.BiliDrawerWidth == other.BiliDrawerWidth &&
@@ -415,6 +416,7 @@ func (a *app) loadSettings(file string) {
 	a.biliGridDensity = normalizeBiliGridDensity(s.BiliGridDensity)
 	a.biliWatchLayout = normalizeBiliWatchLayout(s.BiliWatchLayout)
 	a.settingsSave.biliWindowMode = normalizeBiliWindowMode(s.BiliWindowMode)
+	a.settingsSave.biliWindowSize = s.BiliWindowSize
 	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
 	a.biliDrawerW = max(0, s.BiliDrawerWidth)
 	a.sponsor.on, a.sponsor.server, a.sponsor.policy = s.BiliSponsor, s.BiliSponsorServer, loadSponsorPolicy(s.BiliSponsorPolicy)
@@ -601,6 +603,7 @@ func (a *app) current() settings {
 		BiliGridDensity:    normalizeBiliGridDensity(a.biliGridDensity),
 		BiliWatchLayout:    normalizeBiliWatchLayout(a.biliWatchLayout),
 		BiliWindowMode:     a.biliWindowModeValue(),
+		BiliWindowSize:     a.settingsSave.biliWindowSize,
 		BiliRightClick:     string(a.biliRight[0]),
 		BiliRightDouble:    string(a.biliRight[1]),
 		BiliDrawerWidth:    a.biliDrawerW,
