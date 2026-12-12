@@ -723,6 +723,7 @@ func (a *app) hgTrackGroupListCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 							ui.Text(c, tl(g.BaseTitle)).FontSize(14.5).FontWeight(600).
 								TextColor(onOff(openBtn.Hovered(), pal.strong, pal.text)).SingleLine().Shrink(1).MinWidth(0)
 							hgTag(c, fmt.Sprintf("共 %d 季", len(g.Members)), pal.accent)
+							hgUpdateBadge(c, primary)
 						})
 						ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 							if tab == 0 {
@@ -805,6 +806,7 @@ func (a *app) hgTrackSeasonSubRow(c *ui.Context, h *hgApp, tab int, m hgSeasonMe
 							hgTag(c, badge, tone)
 						}
 					}
+					hgUpdateBadge(c, e)
 					hgTag(c, hgTrackProgressText(tab, e), pal.accent)
 					if e.EpisodeCount > 0 {
 						ui.Text(c, tl(fmt.Sprintf("共%d集", e.EpisodeCount))).FontSize(11.5).TextColor(pal.muted).SingleLine()
@@ -1115,6 +1117,7 @@ func (a *app) hgTrackWaterfallView(c *ui.Context, h *hgApp, tab int, groups []hg
 	now := time.Now()
 	h.trackWaterfallList.KeepOffset = true
 	h.trackWaterfallList.Key = func(row int) any { return row }
+	a.registerBackToTopList(&h.trackWaterfallList)
 	ui.List(c.Key(fmt.Sprintf("hg-track-wf:%d:%d:%d:%t", tab, h.trackSourceFilter, h.trackFilter, dense)), &h.trackWaterfallList, len(slabs), func(row int) {
 		slab := slabs[row]
 		ui.Row(c.Key(fmt.Sprintf("hg-track-wf-slab:%d", row))).FillWidth().Padding(0, 24+barGutter, gap, 24).Gap(gap).AlignItems(ui.Start).Children(func() {
@@ -1150,6 +1153,9 @@ func (a *app) hgTrackWaterfallCard(c *ui.Context, h *hgApp, tab int, g hgSeasonG
 				}
 				if coverBtn.Hovered() {
 					ui.Box(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Background(ui.RGBA(255, 255, 255, 0.06))
+				}
+				if primary.update != "" {
+					ui.Row(c).Absolute().Bottom(32).Left(8).Children(func() { hgUpdateBadge(c, primary) })
 				}
 				if tab == 0 {
 					if badge, tone := hgGroupSourceBadge(g, showSource); badge != "" {
@@ -1292,6 +1298,7 @@ func (a *app) hgTrackWaterfallSeasonItem(c *ui.Context, h *hgApp, tab int, m hgS
 					hgTag(c, badge, tone)
 				}
 			}
+			hgUpdateBadge(c, e)
 			ui.Text(c, tl(hgTrackProgressText(tab, e))).FontSize(11).TextColor(pal.accent).SingleLine().Shrink(1).MinWidth(0)
 			if e.EpisodeCount > 0 {
 				ui.Text(c, tl(fmt.Sprintf("共%d集", e.EpisodeCount))).FontSize(10.5).TextColor(pal.muted).SingleLine()
@@ -1374,6 +1381,7 @@ func (a *app) hgResWaterfallView(c *ui.Context, h *hgApp, groups []hgSeasonGroup
 	slabs := cache.resWFSlabs
 	h.resWaterfallList.KeepOffset = true
 	h.resWaterfallList.Key = func(row int) any { return row }
+	a.registerBackToTopList(&h.resWaterfallList)
 	ui.List(c.Key(fmt.Sprintf("hg-res-wf:%d:%t", h.resFilter, dense)), &h.resWaterfallList, len(slabs), func(row int) {
 		slab := slabs[row]
 		ui.Row(c.Key(fmt.Sprintf("hg-res-wf-slab:%d", row))).FillWidth().Padding(0, 24+barGutter, gap, 24).Gap(gap).AlignItems(ui.Start).Children(func() {

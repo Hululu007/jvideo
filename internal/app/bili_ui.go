@@ -219,6 +219,7 @@ func (a *app) biliView(c *ui.Context) {
 			if a.biliMultiWindow() && a.biliHasWindows() && !a.biliPlaying() && !a.biliLivePlaying() {
 				a.biliWindowManager(c, b.windows)
 			}
+			a.renderDockBackToTop(c)
 		}
 		a.biliFilterDialog(c)
 		a.biliDownloadPickerDialog(c)
@@ -759,6 +760,7 @@ func (a *app) biliRankView(c *ui.Context, b *biliApp) {
 		}
 		return fmt.Sprintf("%d:%s", cols, l.items[row*cols].BVID)
 	}
+	a.registerBackToTopList(&l.list)
 	ui.List(c.Key(fmt.Sprintf("bili-rank-list:%d", b.rankRID)), &l.list, nRows+1, func(row int) {
 		if row == nRows {
 			ui.Column(c.Key("bili-rank-foot")).Padding(16, inset, 32, inset).AlignItems(ui.Center).Children(func() {
@@ -1030,6 +1032,7 @@ func (a *app) biliSearchUsersList(c *ui.Context, b *biliApp, p *biliPage) {
 		}
 		return l.items[row].MID
 	}
+	a.registerBackToTopList(&l.list)
 	ui.List(c.Key("bili-user-search:"+p.query), &l.list, totalRows, func(row int) {
 		if row >= nItems-3 && l.hasMore && !l.loading && l.err == "" {
 			a.biliLoadSearchUsers(p, false)
@@ -1119,6 +1122,7 @@ func (a *app) biliVideoGrid(c *ui.Context, b *biliApp, key string, l *biliVideoL
 		return fmt.Sprintf("%d:%d", cols, row)
 	}
 
+	a.registerBackToTopList(&l.list)
 	ui.List(c.Key("bili-grid:"+key), &l.list, totalRows, func(row int) {
 		if row >= nCardRows-2 && l.hasMore && !l.loading && l.err == "" && onMore != nil {
 			onMore()
