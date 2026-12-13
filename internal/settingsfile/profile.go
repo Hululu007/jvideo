@@ -64,7 +64,8 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	BiliStartPage      string   `json:"biliStartPage,omitempty"`   // Bilibili: "" (首页), "dynamic", "popular", "rank", "pgc", "live", "mine"
 	BiliAutoPip        *bool    `json:"biliAutoPip,omitempty"`     // nil or true: auto-open 小窗 when leaving a playing Bilibili video/live
 	BiliAutoNext       *bool    `json:"biliAutoNext,omitempty"`    // nil or true: auto-advance Bilibili parts / PGC episodes
-	BiliQuality        int      `json:"biliQuality,omitempty"`     // 0 for auto, or Bilibili QN
+	BiliQuality            int      `json:"biliQuality,omitempty"`            // 0 for auto, or Bilibili QN
+	BiliAudioQuality       string   `json:"biliAudioQuality,omitempty"`       // "", "flac", "192k", "132k", "64k"
 	BiliGridDensity        string   `json:"biliGridDensity,omitempty"`        // Bilibili feed card density: "", "medium", or "compact"
 	BiliDynamicGridDensity string   `json:"biliDynamicGridDensity,omitempty"` // Bilibili dynamic feed card density: "large", "medium" (default), or "compact"
 	BiliWatchLayout    string   `json:"biliWatchLayout,omitempty"` // Bilibili watch page layout: "" (classic wide) or "immersive"

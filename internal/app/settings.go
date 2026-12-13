@@ -124,6 +124,7 @@ func (s settings) equal(other settings) bool {
 		eqBoolPtr(s.BiliAutoPip, other.BiliAutoPip, true) &&
 		eqBoolPtr(s.BiliAutoNext, other.BiliAutoNext, true) &&
 		s.BiliQuality == other.BiliQuality &&
+		s.BiliAudioQuality == other.BiliAudioQuality &&
 		s.BiliGridDensity == other.BiliGridDensity &&
 		s.BiliDynamicGridDensity == other.BiliDynamicGridDensity &&
 		s.BiliWatchLayout == other.BiliWatchLayout &&
@@ -416,6 +417,7 @@ func (a *app) loadSettings(file string) {
 	a.biliAutoPipOff = s.BiliAutoPip != nil && !*s.BiliAutoPip
 	a.biliAutoNextOff = s.BiliAutoNext != nil && !*s.BiliAutoNext
 	a.biliQuality = parseBiliQuality(s.BiliQuality)
+	a.biliAudioQuality = bili.NormalizeAudioTier(s.BiliAudioQuality)
 	a.biliGridDensity = normalizeBiliGridDensity(s.BiliGridDensity)
 	a.biliDynamicGridDensity = normalizeBiliDynamicGridDensity(s.BiliDynamicGridDensity)
 	a.biliWatchLayout = normalizeBiliWatchLayout(s.BiliWatchLayout)
@@ -605,7 +607,8 @@ func (a *app) current() settings {
 		BiliStartPage:      a.biliStartPage,
 		BiliAutoPip:        boolFalse(a.biliAutoPipOff),
 		BiliAutoNext:       boolFalse(a.biliAutoNextOff),
-		BiliQuality:        a.biliQuality,
+		BiliQuality:            a.biliQuality,
+		BiliAudioQuality:       bili.NormalizeAudioTier(a.biliAudioQuality),
 		BiliGridDensity:        normalizeBiliGridDensity(a.biliGridDensity),
 		BiliDynamicGridDensity: onOff(dynamicDensity == "medium", "", dynamicDensity),
 		BiliWatchLayout:    normalizeBiliWatchLayout(a.biliWatchLayout),
@@ -2319,6 +2322,14 @@ func (a *app) settingsBody(c *ui.Context) {
 					if trSelect(c.Key("biliQuality"), &label, labels).Width(120).Label(tl("B站清晰度")).Changed() {
 						a.setBiliDefaultQuality(biliQualitySpecs[slices.Index(labels, label)].qn)
 					}
+				})
+				row("默认最高音质", "不支持杜比解码的设备可选「无损」或「192K」，也可在每个视频播放栏单独切换音质", func() {
+					labels := []string{"最高（含杜比）", "无损", "192K", "132K", "64K"}
+					tiers := []string{bili.AudioTierHighest, bili.AudioTierFLAC, bili.AudioTier192K, bili.AudioTier132K, bili.AudioTier64K}
+					cur := labels[slices.Index(tiers, bili.NormalizeAudioTier(a.biliAudioQuality))]
+					seg("biliAudioQuality", "默认最高音质", cur, labels, func(v string) {
+						a.biliAudioQuality = tiers[slices.Index(labels, v)]
+					})
 				})
 				density := func(scope, key, label string) {
 					labels := make([]string, len(biliGridSpecs))

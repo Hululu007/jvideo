@@ -686,6 +686,9 @@ type app struct {
 	brandMenuOpen bool
 	hg            *hgApp
 	bili          *biliApp
+	biliAudioQuality string
+	pgcQuery         bili.PGCIndexQuery
+	pgcFilterOpen    bool
 	netease       *neteaseApp
 
 	neteaseStartPage    string // "", "playlists", "toplists", "mine"
@@ -3249,8 +3252,8 @@ func (a *app) escape() {
 					bp.favOpen = false
 					return
 				}
-				if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.accel.menuOpen {
-					bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.accel.menuOpen = false, false, false, false, false, false, false
+				if bp.audioOpen || bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.accel.menuOpen {
+					bp.audioOpen, bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.accel.menuOpen = false, false, false, false, false, false, false, false
 					return
 				}
 			}
@@ -3273,8 +3276,8 @@ func (a *app) escape() {
 				bp.favOpen = false
 				return
 			}
-			if bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.accel.menuOpen {
-				bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.accel.menuOpen = false, false, false, false, false, false, false
+			if bp.audioOpen || bp.qualityOpen || bp.speedOpen || bp.volumeOpen || bp.dmSettingsOpen || bp.subtitleOpen || bp.coinOpen || bp.accel.menuOpen {
+				bp.audioOpen, bp.qualityOpen, bp.speedOpen, bp.volumeOpen, bp.dmSettingsOpen, bp.subtitleOpen, bp.coinOpen, bp.accel.menuOpen = false, false, false, false, false, false, false, false
 				return
 			}
 		}
