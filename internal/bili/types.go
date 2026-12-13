@@ -291,9 +291,11 @@ type Video struct {
 	TName          string
 	RcmdReason     string
 	DislikeReasons []DislikeReason
-	// Link is the page of a 关注动态 post that is no video (图文), opened in
-	// the browser; "" for a video, which plays.
+	// Link is the web permalink for a non-video dynamic post.
 	Link string
+	// Dynamic holds the full text, images, and optional forwarded post when
+	// this item came from a Bilibili dynamic feed.
+	Dynamic *DynamicPost
 	// PayBadge marks a video that plays in full only to some viewers, as
 	// bilibili.com labels it: "充电专属" (UP 主充电), "付费" (UGC 付费) or
 	// "付费合集"; "" for a free video or a list that does not say.
@@ -512,13 +514,37 @@ type HotWord struct {
 
 // --- Phase 3 Types: Dynamic, Library, Space, Live, and PGC ---
 
+// DynamicPost holds the full body, pictures, and forwarded content of one
+// Bilibili dynamic feed post.
+type DynamicPost struct {
+	ID           string
+	Kind         string // "draw", "word", "article", "forward"
+	CommentOID   int64
+	CommentType  int
+	Title        string
+	Text         string
+	Topic        string
+	Pictures     []string
+	ForwardText  string
+	OrigAuthor   Author
+	OrigTitle    string
+	OrigText     string
+	OrigPictures []string
+	OrigBVID     string
+	OrigCover    string
+	OrigLink     string
+}
+
 // DynamicQuery picks a page of 关注动态: from Offset on, every post that
 // makes a card (All, 综合) or videos only (视频), of one followed uploader
-// when MID is set.
+// when MID is set. IncludeText also retains text-only posts (DYNAMIC_TYPE_WORD)
+// and forwarded text posts when All is true.
 type DynamicQuery struct {
-	Offset string
-	All    bool
-	MID    int64
+	Offset      string
+	All         bool
+	IncludeText bool
+	MID         int64
+	Space       bool // public uploader space rather than the following feed
 }
 
 // DynamicUp is a followed uploader of 动态's side panel; Updated when they
@@ -745,6 +771,17 @@ type WatchProgress struct {
 	Kind           int // the season's season_type, for a Bangumi episode
 	Progress       time.Duration
 	Duration       time.Duration
+}
+
+// DynamicCommentService addresses threads outside the video (type 1) namespace.
+type DynamicCommentService interface {
+	CommentsByType(ctx context.Context, commentType int, oid int64, offset string, sortMode int) (CommentPage, error)
+	RepliesByType(ctx context.Context, commentType int, oid, rootRPID int64, page int) (CommentPage, error)
+}
+
+type DynamicCommentInteractions interface {
+	PostCommentByType(ctx context.Context, commentType int, oid, rootRPID, parentRPID int64, message string) (Comment, error)
+	LikeCommentByType(ctx context.Context, commentType int, oid, rpid int64, like bool) error
 }
 
 // Service defines the Bilibili operations consumed by the UI layer.
