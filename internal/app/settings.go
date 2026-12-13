@@ -168,6 +168,7 @@ func (s settings) equal(other settings) bool {
 		s.UIScale == other.UIScale &&
 		strings.TrimSpace(s.UIFont) == strings.TrimSpace(other.UIFont) &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
+		maps.EqualFunc(s.HiddenDMs, other.HiddenDMs, maps.Equal[map[string]int64, map[string]int64]) &&
 		s.BossKey == other.BossKey
 }
 
@@ -460,6 +461,7 @@ func (a *app) loadSettings(file string) {
 	a.applyRate()
 	a.speedStep = s.SpeedStep
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
+	a.hiddenDMs = s.HiddenDMs
 	a.bossKey = parseBossKey(s.BossKey)
 	a.subSize = s.SubtitleSize
 	if s.AISub != nil {
@@ -643,6 +645,7 @@ func (a *app) current() settings {
 		UIScale:            onOff(a.uiScale == 1, 0, a.uiScale),
 		UIFont:             strings.TrimSpace(a.uiFont),
 		KeyBindings:        a.keyOverrides,
+		HiddenDMs:          a.hiddenDMs,
 		BossKey:            bossKey,
 	}
 	s.DownloadDanmakuFormat = a.dl.danmakuFormat
@@ -660,6 +663,13 @@ func (s settings) clone() settings {
 	s.DockOrder = slices.Clone(s.DockOrder)
 	s.HiddenDock = slices.Clone(s.HiddenDock)
 	s.KeyBindings = maps.Clone(s.KeyBindings)
+	if s.HiddenDMs != nil {
+		cp := make(hiddenDMs, len(s.HiddenDMs))
+		for k, v := range s.HiddenDMs {
+			cp[k] = maps.Clone(v)
+		}
+		s.HiddenDMs = cp
+	}
 	s.BiliSponsorPolicy = maps.Clone(s.BiliSponsorPolicy)
 	s.ModeSpeeds = maps.Clone(s.ModeSpeeds)
 	if s.AISub != nil {

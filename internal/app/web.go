@@ -42,7 +42,6 @@ type web struct {
 	clearCookiesFn func()                                               // test hook overriding siteCookies deletion in logout
 	authGen        atomic.Uint64                                        // bumped on logout and explicit login to fence startLogin
 	signOnly       bool                                                 // loaded signPage rather than a full Douyin page
-	verified       bool                                                 // the current document passed interactive verification
 	layout         bool                                                 // laid out under the app, for a script that finds things by their place
 	idle           *time.Timer
 	idleGen        int
@@ -114,7 +113,7 @@ func (w *web) open(url string) error {
 	}
 	if w.v != nil {
 		if url != "" {
-			w.signOnly, w.verified = false, false
+			w.signOnly = false
 			return w.v.Page().LoadURL(url)
 		}
 		return nil
@@ -130,7 +129,7 @@ func (w *web) open(url string) error {
 	v.Page().SetAudioMuted(true)
 	w.a.attachWebContextMenu(v.Page())
 	w.v = v
-	w.signOnly, w.verified = false, false
+	w.signOnly = false
 	return nil
 }
 
@@ -155,7 +154,8 @@ func (w *web) expire(gen int) {
 	if gen != w.idleGen || w.v == nil {
 		return
 	}
-	if !w.warmIdle() {
+	// While the comments show, logged in, their replies and likes go through the page (warm).
+	if w.busy > 0 || w.a.loginOpen || w.layout || w.a.sheet != nil && w.a.signedIn {
 		w.touch()
 		return
 	}
@@ -185,7 +185,7 @@ func (w *web) destroy() {
 		w.v.Destroy()
 		w.v = nil
 	}
-	w.signOnly, w.verified = false, false
+	w.signOnly = false
 	w.touch()
 }
 
@@ -322,20 +322,12 @@ func (w *web) Eval(ctx context.Context, js string) ([]byte, error) {
 	return []byte(s), err
 }
 
-// EvalVerified never opens a page. The verified document may have expired
-// while the request was waiting for another operation to finish.
-func (w *web) EvalVerified(ctx context.Context, js string) ([]byte, error) {
-	return w.evalFullPageNow(ctx, js, true)
-}
-
-func (w *web) evalFullPageNow(ctx context.Context, js string, verifiedOnly bool) ([]byte, error) {
+func (w *web) evalFullPageNow(ctx context.Context, js string) ([]byte, error) {
 	defer w.use()()
 	var p *mygo.Page
 	var err error
 	w.a.call(func() {
 		switch {
-		case verifiedOnly && (!w.verified || w.v == nil || w.signOnly):
-			err = dy.ErrVerify
 		case w.v == nil:
 			err = errors.New("抖音页面没打开")
 		case w.signOnly:
@@ -951,7 +943,7 @@ func (a *app) pollLogin(gen int) {
 			if inVerify {
 				js = "window.__mdNoTabClick = true;\n" + loginJS
 			}
-			if b, err := a.web.evalFullPageNow(ctx, js, false); err == nil {
+			if b, err := a.web.evalFullPageNow(ctx, js); err == nil {
 				json.Unmarshal(b, &st)
 			}
 			cancel()
@@ -1041,7 +1033,7 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 			confirmed = false
 		}
 		stateCtx, cancel := context.WithTimeout(ctx, time.Second)
-		state, _ := a.web.evalFullPageNow(stateCtx, captchaStateJS, false)
+		state, _ := a.web.evalFullPageNow(stateCtx, captchaStateJS)
 		cancel()
 		if string(state) == `"shown"` || string(state) == `"hidden"` {
 			break
@@ -1389,6 +1381,9 @@ func (a *app) verifyPanel(key any, path string, retry, onCancel func(), verify f
 		if passed && a.c != nil {
 			a.c.SyncCookies()
 			_ = a.c.RefreshGuard()
+			// Keep replies routed through the just-verified page during cooldown:
+			// Douyin continues holding back direct Go requests right after page verification.
+			a.c.KeepReplyPage()
 		}
 		a.post(func() {
 			if a.loginGen != gen { // closed already
@@ -1398,10 +1393,6 @@ func (a *app) verifyPanel(key any, path string, retry, onCancel func(), verify f
 			a.loginOpen, a.web.layout, a.login = false, false, login{}
 			a.loginGen++
 			if passed {
-				a.web.verified = true
-				if a.c != nil {
-					a.c.KeepReplyPage()
-				}
 				a.web.touch()
 				for _, r := range retries {
 					if r.run != nil {

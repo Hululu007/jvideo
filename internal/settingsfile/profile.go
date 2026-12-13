@@ -134,7 +134,8 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 
 	// KeyBindings are the shortcuts bound to other keys than their defaults,
 	// by keyAction id, as "speedUp": "Shift+Period"; "" for none.
-	KeyBindings map[string]string `json:"keyBindings,omitempty"`
+	KeyBindings map[string]string           `json:"keyBindings,omitempty"`
+	HiddenDMs   map[string]map[string]int64 `json:"hiddenDMs,omitempty"`
 	// BossKey is the global boss key combo (e.g. "Alt+Backquote"); "" when unset.
 	BossKey string `json:"bossKey,omitempty"`
 

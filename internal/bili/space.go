@@ -29,7 +29,13 @@ type rawDynamicArchive struct {
 // rawDynamicItem is one post of /x/polymer/web-dynamic/v1/feed/all; a
 // forward holds the post it forwards in Orig.
 type rawDynamicItem struct {
-	IDStr   string `json:"id_str"`
+	IDStr string `json:"id_str"`
+	Type  string `json:"type"`
+	Basic struct {
+		CommentID   flexInt64 `json:"comment_id_str"`
+		CommentType int       `json:"comment_type"`
+		RID         flexInt64 `json:"rid_str"`
+	} `json:"basic"`
 	Modules struct {
 		Author struct {
 			MID     flexInt64 `json:"mid"`
@@ -46,6 +52,7 @@ type rawDynamicItem struct {
 				Name string `json:"name"`
 			} `json:"topic"`
 			Major *struct {
+				Type      string             `json:"type"`
 				Archive   *rawDynamicArchive `json:"archive"`
 				UGCSeason *rawDynamicArchive `json:"ugc_season"`
 				PGC       *struct {
@@ -65,19 +72,93 @@ type rawDynamicItem struct {
 				} `json:"opus"`
 				// Most picture posts in the feed come as draw, not opus.
 				Draw *struct {
+					ID    flexInt64 `json:"id"`
+					RID   flexInt64 `json:"rid"`
 					Items []struct {
 						Src string `json:"src"`
 					} `json:"items"`
 				} `json:"draw"`
+				Article *struct {
+					ID     flexInt64 `json:"id"`
+					CVID   flexInt64 `json:"cvid"`
+					Title  string    `json:"title"`
+					Desc   string    `json:"desc"`
+					Covers []string  `json:"covers"`
+				} `json:"article"`
 			} `json:"major"`
 		} `json:"module_dynamic"`
 	} `json:"modules"`
 	Orig *rawDynamicItem `json:"orig"`
 }
 
-// card is the post as a grid card: a video plays, a picture post opens its
-// page; false for what has neither (text, live, articles).
-func (it *rawDynamicItem) card() (Video, bool) {
+func flattenDynamicTitle(s string) string {
+	return strings.Join(strings.Fields(cleanHTMLText(s)), " ")
+}
+
+func appendUniqueImageURLs(dst []string, urls ...string) []string {
+	for _, raw := range urls {
+		u := NormalizeImageURL(raw)
+		if u == "" {
+			continue
+		}
+		dup := false
+		for _, existing := range dst {
+			if existing == u {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dst = append(dst, u)
+		}
+	}
+	return dst
+}
+
+// A forward has its own thread. Never substitute the original video's aid
+// or the feed id for a missing album/article id.
+func (it *rawDynamicItem) setCommentTarget(p *DynamicPost) {
+	p.CommentType, p.CommentOID = it.Basic.CommentType, int64(it.Basic.CommentID)
+	major := it.Modules.Dynamic.Major
+	if p.CommentType == 0 {
+		switch {
+		case p.Kind == "forward" || it.Type == "DYNAMIC_TYPE_WORD":
+			p.CommentType = 17
+		case p.Kind == "article":
+			p.CommentType = 12
+		case p.Kind == "draw" || it.Type == "DYNAMIC_TYPE_DRAW":
+			p.CommentType = 11
+		default:
+			p.CommentType = 17
+		}
+	}
+	if p.CommentOID > 0 {
+		return
+	}
+	switch p.CommentType {
+	case 11:
+		p.CommentOID = int64(it.Basic.RID)
+		if major != nil && major.Draw != nil {
+			p.CommentOID = int64(cmp.Or(major.Draw.ID, major.Draw.RID, it.Basic.RID))
+		}
+	case 12:
+		p.CommentOID = int64(it.Basic.RID)
+		if major != nil && major.Article != nil {
+			p.CommentOID = int64(cmp.Or(major.Article.ID, major.Article.CVID, it.Basic.RID))
+		}
+	case 17:
+		if id, err := strconv.ParseInt(strings.TrimSpace(it.IDStr), 10, 64); err == nil {
+			p.CommentOID = id
+		}
+	}
+}
+
+// card is the post as a grid card: a video plays, a picture or text post opens
+// its detail/page; false for unsupported items (live room cards, empty posts).
+func (it *rawDynamicItem) card(includeText bool) (Video, bool) {
+	if strings.Contains(it.Type, "LIVE") {
+		return Video{}, false
+	}
 	au := it.Modules.Author
 	v := Video{
 		PubText: strings.TrimSpace(au.PubTime),
@@ -86,76 +167,172 @@ func (it *rawDynamicItem) card() (Video, bool) {
 	if au.PubTS > 0 {
 		v.PubDate = time.Unix(int64(au.PubTS), 0)
 	}
+	var topic string
+	if tp := it.Modules.Dynamic.Topic; tp != nil {
+		topic = strings.TrimSpace(tp.Name)
+	}
+	var descText string
+	if d := it.Modules.Dynamic.Desc; d != nil {
+		descText = cleanHTMLText(d.Text)
+	}
+	idStr := strings.TrimSpace(it.IDStr)
 	if it.Orig != nil {
-		orig, ok := it.Orig.card()
+		orig, ok := it.Orig.card(includeText)
 		if !ok {
 			return Video{}, false
 		}
-		// The forwarder's post, about the video or pictures it forwards.
+		origAuthor := orig.Owner
+		origTitle := orig.Title
+		origText := orig.Desc
+		var origPics []string
+		if orig.Dynamic != nil {
+			origTitle = orig.Dynamic.Title
+			if orig.Dynamic.Text != "" {
+				origText = orig.Dynamic.Text
+			}
+			origPics = append(origPics, orig.Dynamic.Pictures...)
+		} else if orig.Cover != "" && orig.BVID == "" {
+			origPics = []string{orig.Cover}
+		}
+		origBVID := orig.BVID
+		origCover := orig.Cover
+		origLink := orig.Link
+		// The forwarder's post, about the video, pictures, or text it forwards.
 		orig.PubDate, orig.PubText, orig.Owner, orig.TName = v.PubDate, v.PubText, v.Owner, "转发"
+		orig.Dynamic = &DynamicPost{
+			ID:           cmp.Or(idStr, strings.TrimPrefix(origLink, "https://t.bilibili.com/")),
+			Kind:         "forward",
+			Topic:        topic,
+			ForwardText:  descText,
+			OrigAuthor:   origAuthor,
+			OrigTitle:    origTitle,
+			OrigText:     origText,
+			OrigPictures: origPics,
+			OrigBVID:     origBVID,
+			OrigCover:    origCover,
+			OrigLink:     origLink,
+		}
+		it.setCommentTarget(orig.Dynamic)
+		if orig.BVID == "" && orig.EPID == 0 {
+			if idStr != "" {
+				orig.Link = "https://t.bilibili.com/" + idStr
+			}
+			if descText != "" {
+				orig.Title = flattenDynamicTitle(descText)
+			} else if orig.Title == "" {
+				orig.Title = "转发动态"
+			}
+			orig.Desc = descText
+		}
 		return orig, true
 	}
 	major := it.Modules.Dynamic.Major
-	if major == nil {
+	if major != nil {
+		if strings.Contains(major.Type, "LIVE") {
+			return Video{}, false
+		}
+		if ep := major.PGC; ep != nil && ep.EPID > 0 {
+			v.EPID = int64(ep.EPID)
+			v.Title = cmp.Or(cleanHTMLText(ep.Title), v.Owner.Name)
+			v.Cover = NormalizeImageURL(ep.Cover)
+			for _, category := range PGCCategories {
+				if category.ID == int(ep.SubType) {
+					v.TName = category.Name
+					break
+				}
+			}
+			return v, true
+		}
+		if arc := cmp.Or(major.Archive, major.UGCSeason); arc != nil && strings.TrimSpace(arc.BVID) != "" {
+			v.AID = int64(arc.AID)
+			v.BVID = strings.TrimSpace(arc.BVID)
+			v.Title = cleanHTMLText(arc.Title)
+			v.Cover = NormalizeImageURL(arc.Cover)
+			v.Desc = strings.TrimSpace(arc.Desc)
+			v.Duration = parseClockDuration(arc.DurationText)
+			v.Stat = Stat{View: parseCNCount(string(arc.Stat.Play)), Danmaku: parseCNCount(string(arc.Stat.Danmaku))}
+			return v, true
+		}
+	}
+	if idStr == "" {
 		return Video{}, false
 	}
-	if ep := major.PGC; ep != nil && ep.EPID > 0 {
-		v.EPID = int64(ep.EPID)
-		v.Title = cmp.Or(cleanHTMLText(ep.Title), v.Owner.Name)
-		v.Cover = NormalizeImageURL(ep.Cover)
-		for _, category := range PGCCategories {
-			if category.ID == int(ep.SubType) {
-				v.TName = category.Name
-				break
+	var (
+		pics      []string
+		opusTitle string
+		body      string
+	)
+	if major != nil {
+		if op := major.Opus; op != nil {
+			for _, p := range op.Pics {
+				pics = appendUniqueImageURLs(pics, p.URL)
+			}
+			opusTitle = cleanHTMLText(op.Title)
+			if op.Summary != nil {
+				body = cleanHTMLText(op.Summary.Text)
 			}
 		}
-		return v, true
-	}
-	if arc := cmp.Or(major.Archive, major.UGCSeason); arc != nil && strings.TrimSpace(arc.BVID) != "" {
-		v.AID = int64(arc.AID)
-		v.BVID = strings.TrimSpace(arc.BVID)
-		v.Title = cleanHTMLText(arc.Title)
-		v.Cover = NormalizeImageURL(arc.Cover)
-		v.Desc = strings.TrimSpace(arc.Desc)
-		v.Duration = parseClockDuration(arc.DurationText)
-		v.Stat = Stat{View: parseCNCount(string(arc.Stat.Play)), Danmaku: parseCNCount(string(arc.Stat.Danmaku))}
-		return v, true
-	}
-	var pic, text string
-	if op := major.Opus; op != nil {
-		if len(op.Pics) > 0 {
-			pic = op.Pics[0].URL
+		if dr := major.Draw; dr != nil {
+			for _, item := range dr.Items {
+				pics = appendUniqueImageURLs(pics, item.Src)
+			}
 		}
-		text = op.Title
-		if op.Summary != nil {
-			text = cmp.Or(strings.TrimSpace(text), op.Summary.Text)
+		if art := major.Article; art != nil {
+			pics = appendUniqueImageURLs(pics, art.Covers...)
+			opusTitle = cmp.Or(opusTitle, cleanHTMLText(art.Title))
+			body = cmp.Or(body, cleanHTMLText(art.Desc))
 		}
 	}
-	if dr := major.Draw; dr != nil && len(dr.Items) > 0 {
-		pic = cmp.Or(pic, dr.Items[0].Src)
+	body = cmp.Or(body, descText)
+	if len(pics) == 0 {
+		if !includeText {
+			return Video{}, false
+		}
+		if major != nil && major.Opus == nil && major.Draw == nil && major.Article == nil && it.Type != "DYNAMIC_TYPE_WORD" {
+			return Video{}, false
+		}
+		if opusTitle == "" && body == "" && topic == "" {
+			return Video{}, false
+		}
 	}
-	if pic == "" || strings.TrimSpace(it.IDStr) == "" {
-		return Video{}, false
+	summary := cmp.Or(opusTitle, body)
+	if summary == "" && topic != "" {
+		summary = "#" + topic + "#"
 	}
-	if d := it.Modules.Dynamic.Desc; d != nil {
-		text = cmp.Or(strings.TrimSpace(text), d.Text)
+	fallbackTitle := "文字动态"
+	kind := "word"
+	v.TName = "动态"
+	if len(pics) > 0 {
+		fallbackTitle = "图文动态"
+		kind = "draw"
+		v.Cover = pics[0]
+		v.TName = "图文"
 	}
-	if tp := it.Modules.Dynamic.Topic; tp != nil && strings.TrimSpace(text) == "" && strings.TrimSpace(tp.Name) != "" {
-		text = "#" + strings.TrimSpace(tp.Name) + "#"
+	if it.Type == "DYNAMIC_TYPE_ARTICLE" || (major != nil && major.Article != nil) {
+		kind, v.TName = "article", "专栏"
 	}
-	v.Title = cmp.Or(strings.Join(strings.Fields(cleanHTMLText(text)), " "), "图文动态")
-	v.Cover = NormalizeImageURL(pic)
-	v.Link = "https://t.bilibili.com/" + strings.TrimSpace(it.IDStr)
-	v.TName = "图文"
+	v.Title = cmp.Or(flattenDynamicTitle(summary), fallbackTitle)
+	v.Desc = body
+	v.Link = "https://t.bilibili.com/" + idStr
+	v.Dynamic = &DynamicPost{
+		ID:       idStr,
+		Kind:     kind,
+		Title:    opusTitle,
+		Text:     body,
+		Topic:    topic,
+		Pictures: pics,
+	}
+	it.setCommentTarget(v.Dynamic)
 	return v, true
 }
 
-// DynamicVideos fetches a page of followed uploaders' posts via
-// /x/polymer/web-dynamic/v1/feed/all (requires login): their videos, or
-// with q.All picture posts and forwards as well; one uploader's with q.MID.
+// DynamicVideos fetches the signed-in following feed or a public UP space.
+// Both use the same post model, video filtering and offset pagination.
 func (c *Client) DynamicVideos(ctx context.Context, q DynamicQuery) (DynamicPage, error) {
-	if err := c.requireLogin(); err != nil {
-		return DynamicPage{}, err
+	if !q.Space {
+		if err := c.requireLogin(); err != nil {
+			return DynamicPage{}, err
+		}
 	}
 	// A mixed feed page can contain only posts hidden by the 视频 filter.
 	seen := make(map[string]bool)
@@ -190,7 +367,11 @@ func (c *Client) dynamicPage(ctx context.Context, q DynamicQuery) (DynamicPage, 
 	if offset != "" {
 		params["offset"] = offset
 	}
-	data, _, err := c.getAPI(ctx, "/x/polymer/web-dynamic/v1/feed/all", params, false, "https://t.bilibili.com/")
+	path, ref := "/x/polymer/web-dynamic/v1/feed/all", "https://t.bilibili.com/"
+	if q.Space {
+		path, ref = "/x/polymer/web-dynamic/v1/feed/space", "https://space.bilibili.com/"+params["host_mid"]+"/dynamic"
+	}
+	data, _, err := c.getAPI(ctx, path, params, false, ref)
 	if err != nil {
 		return DynamicPage{}, err
 	}
@@ -202,9 +383,10 @@ func (c *Client) dynamicPage(ctx context.Context, q DynamicQuery) (DynamicPage, 
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return DynamicPage{}, err
 	}
+	includeText := q.All && q.IncludeText
 	out := make([]Video, 0, len(payload.Items))
 	for i := range payload.Items {
-		if v, ok := payload.Items[i].card(); ok && (q.All || v.BVID != "" || v.EPID > 0) {
+		if v, ok := payload.Items[i].card(includeText); ok && (q.All || v.BVID != "" || v.EPID > 0) {
 			out = append(out, v)
 		}
 	}
