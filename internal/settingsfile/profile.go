@@ -64,8 +64,10 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	BiliStartPage      string   `json:"biliStartPage,omitempty"`   // Bilibili: "" (首页), "dynamic", "popular", "rank", "pgc", "live", "mine"
 	BiliAutoPip        *bool    `json:"biliAutoPip,omitempty"`     // nil or true: auto-open 小窗 when leaving a playing Bilibili video/live
 	BiliAutoNext       *bool    `json:"biliAutoNext,omitempty"`    // nil or true: auto-advance Bilibili parts / PGC episodes
-	BiliQuality        int      `json:"biliQuality,omitempty"`     // 0 for auto, or Bilibili QN
-	BiliGridDensity    string   `json:"biliGridDensity,omitempty"` // Bilibili feed card density: "", "medium", or "compact"
+	BiliQuality            int      `json:"biliQuality,omitempty"`            // 0 for auto, or Bilibili QN
+	BiliAudioQuality       string   `json:"biliAudioQuality,omitempty"`       // "", "flac", "192k", "132k", "64k"
+	BiliGridDensity        string   `json:"biliGridDensity,omitempty"`        // Bilibili feed card density: "", "medium", or "compact"
+	BiliDynamicGridDensity string   `json:"biliDynamicGridDensity,omitempty"` // Bilibili dynamic feed card density: "large", "medium" (default), or "compact"
 	BiliWatchLayout    string   `json:"biliWatchLayout,omitempty"` // Bilibili watch page layout: "" (classic wide) or "immersive"
 	BiliWindowMode     string   `json:"biliWindowMode,omitempty"`  // Bilibili window mode: "" (single window) or "multi" (independent video windows, #541)
 	BiliWindowSize     [2]int   `json:"biliWindowSize,omitzero"`   // last normal video window size in DIPs
@@ -127,7 +129,8 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	BlurAction           string    `json:"blurAction,omitempty"`       // 切走窗口时: "", "pause" or "pip" (#220)
 	ClearScreen          bool      `json:"clearScreen,omitempty"`      // 清屏模式: video alone, no title/rail/danmaku or bar flash on switch (#247)
 	DockLabels           bool      `json:"dockLabels,omitempty"`       // 侧栏显示文字: each dock entry's name under its icon (#151)
-	DockAway             bool      `json:"dockAway,omitempty"`         // 播放时隐藏侧栏: collapse the left dock while a video plays (#331)
+	DockAway             bool      `json:"dockAway,omitempty"`         // compatibility with the playback-only toggle (#331)
+	DockAwayMode         string    `json:"dockAwayMode,omitempty"`     // "" (off), "playing", or "always"
 	SoftwareRender       bool      `json:"softwareRender,omitempty"`   // Windows 兼容渲染模式 (MYGO_GPU=0, #457)
 	UIScale              float32   `json:"uiScale,omitempty"`          // 界面大小, one of uiScales; 0 for 100%
 	UIFont               string    `json:"uiFont,omitempty"`           // 界面字体, "" for default, preset value, or custom family list (#498)

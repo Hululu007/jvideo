@@ -208,8 +208,9 @@ func TestCopyCommentPicClipboardAndToasts(t *testing.T) {
 		}
 	}, a.post)
 
+	setToast := func(msg string) { a.toast = msg }
 	// Animated GIF copy succeeds and preserves raw GIF bytes in clipboard file + PNG.
-	a.copyCommentPic("https://x.test/copy-e2e.gif")
+	a.copyCommentPic(a.picViewer.img, "https://x.test/copy-e2e.gif", setToast)
 	(<-a.posted)()
 	if a.toast != "图片已复制" {
 		t.Fatalf("toast = %q, want 图片已复制", a.toast)
@@ -229,7 +230,7 @@ func TestCopyCommentPicClipboardAndToasts(t *testing.T) {
 
 	// Empty payload reports conversion failure.
 	a.toast = ""
-	a.copyCommentPic("https://x.test/copy-empty.gif")
+	a.copyCommentPic(a.picViewer.img, "https://x.test/copy-empty.gif", setToast)
 	(<-a.posted)()
 	if a.toast != "复制图片失败：图片无法转换" {
 		t.Fatalf("empty payload toast = %q", a.toast)
@@ -237,7 +238,7 @@ func TestCopyCommentPicClipboardAndToasts(t *testing.T) {
 
 	// Fetch failure reports error.
 	a.toast = ""
-	a.copyCommentPic("https://x.test/copy-fail.gif")
+	a.copyCommentPic(a.picViewer.img, "https://x.test/copy-fail.gif", setToast)
 	(<-a.posted)()
 	if !strings.HasPrefix(a.toast, "复制图片失败：network down") {
 		t.Fatalf("fetch error toast = %q", a.toast)

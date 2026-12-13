@@ -52,6 +52,7 @@ const (
 	actPlayPause keyActionID = iota
 	actSeekBack
 	actSeekForward
+	actSeekStart
 	actClear
 	actFullscreen
 	actTheater
@@ -143,6 +144,7 @@ func initKeyActions() [actCount]keyAction {
 		actPlayPause:   {"playPause", scopePlayer, "播放/暂停", key1(ui.KeySpace), nil},
 		actSeekBack:    {"seekBack", scopePlayer, "后退 5 秒，按住连续后退", []keyCombo{{0, ui.KeyLeft}, {0, ui.KeyA}}, nil},
 		actSeekForward: {"seekForward", scopePlayer, "前进 5 秒，按住 2 倍速播放", []keyCombo{{0, ui.KeyRight}, {0, ui.KeyD}}, nil},
+		actSeekStart:   {"seekStart", scopePlayer, "回到开头", key1(ui.Key0), nil},
 		actClear: {"clear", scopePlayer, "清屏", key1(ui.KeyJ), func(a *app, _ *slot) {
 			a.setClear(!a.clear)
 			if a.clear {
@@ -308,7 +310,7 @@ var keyGroups = []struct {
 	{"播放", []fixedKey{
 		{"↑ / ↓  或  W / S", "上一个/下一个（红果：上一集/下一集）"},
 		{"?", "快捷键列表"},
-	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
+	}, []keyActionID{actPlayPause, actSeekBack, actSeekForward, actSeekStart, actClear, actFullscreen, actTheater, actPortrait, actVolumeUp, actVolumeDown, actSpeedUp, actSpeedDown, actSpeedReset, actRotateVideo, actResetRotation}},
 	{"抖音", nil, []keyActionID{actLike, actComments, actCollect, actAuthor, actFollow, actLater, actDownload, actAutoNext, actDanmaku, actNotInterested, actRecommend}},
 	{"本地视频", nil, []keyActionID{actLocalCategory, actLocalTrash}},
 	{"红果短剧", []fixedKey{{"F5", "重新加载正在播放的这一集"}}, []keyActionID{actHGComments, actHGDownload, actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason}},
@@ -501,7 +503,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 	}
 	// Existing custom bindings take precedence over defaults added later.
 	for _, id := range []keyActionID{
-		actNotInterested, actRecommend, actRotateVideo, actResetRotation,
+		actSeekStart, actNotInterested, actRecommend, actRotateVideo, actResetRotation,
 		actDownload, actHGDownload, actLocalCategory, actLocalTrash, actSplit, actBiliDrawer,
 		actBiliFullscreen, actBiliTheater, actBiliLike, actBiliTriple,
 		actBiliCoin, actBiliFav, actBiliDanmaku, actBiliMute,
@@ -1021,6 +1023,40 @@ func (a *app) seekBy() func(d time.Duration) {
 	return nil
 }
 
+// seekStart runs only where seekBy enables the seek keys. Hold-to-boost can
+// start before the stream loads, but a jump needs a player ready to seek.
+func (a *app) seekStart(c *ui.Context, pip bool) {
+	switch a.mode {
+	case modeDouyin:
+		s := a.shownVideo()
+		if s == nil || (s.dec == nil && s.live == nil) {
+			return
+		}
+		a.seek(s, 0)
+	case modeHongguo:
+		if a.hg == nil || a.hg.player == nil || a.hg.player.pl.vp == nil {
+			return
+		}
+		a.hgSeek(a.hg.player, 0)
+	case modeBili:
+		if a.bili == nil || a.bili.player == nil || a.bili.player.pl.vp == nil {
+			return
+		}
+		a.biliSeek(a.bili.player, 0)
+	case modeNetease:
+		if a.netease == nil || a.netease.player == nil || a.netease.player.audio == nil {
+			return
+		}
+		a.neteaseSeek(0)
+	default:
+		return
+	}
+	a.indicate("回到开头", "00:00")
+	if pip { // The minimized main stage cannot draw the indicator.
+		a.indicatorElsewhere(c)
+	}
+}
+
 // pipActs are the player's keys 小窗 takes as well as the seek keys (#371):
 // those for what it plays and shows, not those opening a panel or going
 // full screen in the main window, minimized behind it.
@@ -1142,6 +1178,13 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 	}
 	if seek == nil {
 		return
+	}
+	for _, k := range a.bound(actSeekStart).combos {
+		c.OnShortcut(k.mods, k.key, func() {
+			if !c.ShortcutRepeated() {
+				a.seekStart(c, pip)
+			}
+		})
 	}
 	back := func() {
 		if now := time.Now(); !c.ShortcutRepeated() || now.Sub(a.fwd.backAt) >= backEvery {

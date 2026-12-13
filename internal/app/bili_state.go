@@ -531,6 +531,8 @@ func (a *app) biliOpenMineTab(tab int) {
 			} else {
 				a.biliLoadMineFolders()
 			}
+		case biliMineTabCollections:
+			a.biliLoadMineCollections()
 		case biliMineTabWatchLater:
 			a.biliLoadWatchLater()
 		}

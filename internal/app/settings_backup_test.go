@@ -127,7 +127,7 @@ func TestSettingsBackupKeepLocalAndRestoreValidation(t *testing.T) {
 	src.loadSettings(srcFile)
 	src.autoNext = true
 	src.commentsBelow = true
-	src.dockAwayWhilePlaying = true
+	src.dockAwayMode = dockAwayPlaying
 	src.ext.id = "mpv"
 	src.ext.path = "/mac/custom/mpv"
 	src.ext.args = "--vo=gpu-next"
@@ -172,9 +172,9 @@ func TestSettingsBackupKeepLocalAndRestoreValidation(t *testing.T) {
 	if bk.Format != settingsBackupFormat || bk.Version != settingsBackupVersion {
 		t.Fatalf("unexpected backup header: %+v", bk)
 	}
-	if !dst.autoNext || !dst.commentsBelow || !dst.dockAwayWhilePlaying || dst.ext.id != "mpv" || dst.ext.args != "--vo=gpu-next" {
-		t.Fatalf("portable settings not restored: autoNext=%v below=%v dockAway=%v ext=%+v",
-			dst.autoNext, dst.commentsBelow, dst.dockAwayWhilePlaying, dst.ext)
+	if !dst.autoNext || !dst.commentsBelow || dst.dockAwayMode != dockAwayPlaying || dst.ext.id != "mpv" || dst.ext.args != "--vo=gpu-next" {
+		t.Fatalf("portable settings not restored: autoNext=%v below=%v dockAwayMode=%q ext=%+v",
+			dst.autoNext, dst.commentsBelow, dst.dockAwayMode, dst.ext)
 	}
 	if dst.ext.path != `C:\Tools\mpv.exe` || dst.downloadDir != `D:\Videos` || dst.hgSignerToken != "dst-token" ||
 		dst.aiSub.cfg.APIKey != "dst-stt-key" || dst.aiSub.cfg.LLMAPIKey != "dst-llm-key" || dst.mode != modeBili {
