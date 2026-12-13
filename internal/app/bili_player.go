@@ -4008,7 +4008,12 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 			c.After(500 * time.Millisecond)
 		}
 
-		a.pipPicture(c, a.biliTogglePlay)
+		speedOpen := ui.Local(box, "bili-pip-speed-open", func() bool { return false })
+		a.boostBadge(c)
+		// Popovers pass outside presses through. The first click should only dismiss the menu.
+		if !*speedOpen {
+			a.pipPicture(c, a.biliTogglePlay)
+		}
 		errMsg := bp.errMsg
 		if errMsg == "" && bp.pl.vp != nil && bp.pl.vp.Err() != nil && !errors.Is(bp.pl.vp.Err(), io.EOF) {
 			errMsg = bp.pl.vp.Err().Error()
@@ -4036,7 +4041,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 			})
 		}
 
-		showControls := box.Hovered() || bp.paused || bp.dragging
+		showControls := box.Hovered() || bp.paused || bp.dragging || *speedOpen
 		if showControls {
 			hasPrev, hasNext, hasMulti := bp.episodeNav()
 			ui.Column(c.Key("bili-pip-controls")).Absolute().Left(0).Right(0).Bottom(0).
@@ -4067,7 +4072,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 					}
 					title := biliPipTitle(bp)
 					ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.88)).SingleLine().Basis(0).Grow(1).MinWidth(0)
-					a.pipSpeedButton(c, bp)
+					a.pipSpeedButton(c, bp, speedOpen)
 					ui.Row(c).Wrap().GapX(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 						a.pipShapeButton(c)
 						a.pipPinButton(c)
