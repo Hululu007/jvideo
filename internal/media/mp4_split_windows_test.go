@@ -112,6 +112,9 @@ func TestMP4SplitRestoreFailureSurfacesError(t *testing.T) {
 	if !errors.Is(l.RestoreErr(), wantErr) {
 		t.Fatalf("RestoreErr() = %v, want %v", l.RestoreErr(), wantErr)
 	}
+	if _, err := l.Frame(); !errors.Is(err, wantErr) {
+		t.Fatalf("Frame() = %v, want %v", err, wantErr)
+	}
 	// Subsequent Sync calls must not storm openRestoreVideoURL.
 	l.Sync()
 	l.Sync()
@@ -293,6 +296,9 @@ func TestDASHSplitRestoreFailureTriesOnce(t *testing.T) {
 	}
 	if !errors.Is(l.RestoreErr(), wantErr) {
 		t.Fatalf("RestoreErr() = %v, want %v", l.RestoreErr(), wantErr)
+	}
+	if _, err := l.Frame(); !errors.Is(err, wantErr) {
+		t.Fatalf("Frame() = %v, want %v", err, wantErr)
 	}
 	l.Sync()
 	l.Sync()

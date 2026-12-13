@@ -1860,13 +1860,14 @@ func (a *app) hgCloseLogin() {
 	a.hgStopWebLogin()
 }
 
-// hgCloseAuthDialogs closes the login or account dialog; it reports whether
-// one was open.
+// hgCloseAuthDialogs dismisses the active Hongguo dialog on Back.
 func (a *app) hgCloseAuthDialogs() bool {
 	if a.hg == nil {
 		return false
 	}
 	switch {
+	case a.hg.share != nil:
+		a.hg.share = nil
 	case a.hg.auth.loginOpen:
 		a.hgCloseLogin()
 	case a.hg.auth.accountOpen:
@@ -1878,5 +1879,5 @@ func (a *app) hgCloseAuthDialogs() bool {
 }
 
 func (a *app) hgModalOpen() bool {
-	return a.mode == modeHongguo && a.hg != nil && (a.hg.auth.loginOpen || a.hg.auth.accountOpen)
+	return a.mode == modeHongguo && a.hg != nil && (a.hg.share != nil || a.hg.auth.loginOpen || a.hg.auth.accountOpen)
 }

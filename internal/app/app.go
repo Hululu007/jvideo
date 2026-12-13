@@ -638,13 +638,14 @@ type app struct {
 	upd      updates // checking for new versions and installing them (update.go)
 
 	// sendWatched tells Douyin a video was watched; a test puts its own (watched.go).
-	sendWatched func(id, authorUID string, awemeType int) error
-	sendDM      func(ch dy.Chat, text string) (dy.Message, error)
-	watched     []dy.Video // watched, not yet told
-	telling     []dy.Video // the batch being told, nil when none
-	watchTimer  *time.Timer
-	historyWait int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
-	historyFind string // what is typed in 观看历史's search field (#61)
+	sendWatched    func(id, authorUID string, awemeType int) error
+	sendDM         func(ch dy.Chat, text string) (dy.Message, error)
+	sendAttachment func(dy.Chat, *dy.DMAttachment, func(int)) (dy.Message, error)
+	watched        []dy.Video // watched, not yet told
+	telling        []dy.Video // the batch being told, nil when none
+	watchTimer     *time.Timer
+	historyWait    int    // 观看历史's gen while it waits for them to be told to load (freshHistory), 0 none
+	historyFind    string // what is typed in 观看历史's search field (#61)
 
 	settingsOpen        bool         // the settings dialog (settings.go)
 	settingsPage        settingsPage // the page of it shown
@@ -814,6 +815,13 @@ type dms struct {
 	drafts    map[string]string
 	draft     string
 	input     ui.Handle
+	emojiOpen bool
+	caret     int // one-based pending caret after inserting an emoji
+	tab       dy.StickerTab
+	stickers  [4]dmStickerPage
+	pending   map[string][]dmItem
+	preparing bool
+	progress  int
 	sending   bool
 	sendChat  string
 	sendError string
@@ -837,12 +845,14 @@ func (a *app) saveDMDraft(d *dms) {
 func (a *app) closeChat(d *dms) {
 	a.saveDMDraft(d)
 	d.open, d.draft, d.sendError = -1, "", ""
+	d.emojiOpen, d.caret, d.tab = false, 0, 0
 }
 
 // openChat shows chat i of the inbox and reads the works it shares, the
 // latest first, as the latest are what shows.
 func (a *app) openChat(d *dms, i int) {
 	a.saveDMDraft(d)
+	d.emojiOpen, d.caret, d.tab = false, 0, 0
 	d.open = i
 	d.draft, d.sendError = d.drafts[d.chats[i].ID], ""
 	if d.works == nil {
@@ -878,30 +888,41 @@ func (a *app) openChat(d *dms, i int) {
 }
 
 func (a *app) sendDirectMessage(d *dms) {
-	if d == nil || d.sending || d.open < 0 || d.open >= len(d.chats) {
+	if d == nil || d.sending || d.preparing || d.open < 0 || d.open >= len(d.chats) {
 		return
 	}
 	send := a.sendDM
 	if send == nil && a.c != nil {
 		send = a.c.SendDirectMessage
 	}
-	if send == nil {
+	ch := d.chats[d.open]
+	queue := d.pending[ch.ID]
+	draft := d.draft
+	text := strings.TrimSpace(draft)
+	if len(queue) == 0 && text == "" {
+		return
+	}
+	attach := a.sendAttachment
+	if attach == nil && a.c != nil {
+		attach = a.c.SendAttachment
+	}
+	if len(queue) > 0 && attach == nil || len(queue) == 0 && send == nil {
 		d.sendError = "要先扫码登录抖音"
 		return
 	}
-	draft := d.draft
-	text := strings.TrimSpace(draft)
-	if text == "" {
-		return
-	}
-	ch := d.chats[d.open]
 	if ch.ID == "" || ch.ShortID == 0 {
 		d.sendError = "当前会话暂不支持回复"
 		return
 	}
-	d.sending, d.sendChat, d.sendError = true, ch.ID, ""
+	d.sending, d.sendChat, d.sendError, d.progress = true, ch.ID, "", 0
 	go func() {
-		msg, err := send(ch, text)
+		var msg dy.Message
+		var err error
+		if len(queue) > 0 {
+			msg, err = attach(ch, queue[0].file, func(percent int) { a.post(func() { d.progress = percent }) })
+		} else {
+			msg, err = send(ch, text)
+		}
 		a.post(func() {
 			if a.dms != d {
 				return
@@ -921,6 +942,11 @@ func (a *app) sendDirectMessage(d *dms) {
 					a.signedIn = false
 					a.openLogin()
 					showErr(err.Error())
+				case errors.Is(err, dy.ErrVerifyPassport):
+					showErr("需要完成身份验证，验证后请再点发送")
+					a.verifyPassport(err, func([]byte) {
+						showErr("验证已完成，请再点发送")
+					})
 				case errors.Is(err, dy.ErrVerify):
 					showErr("需要完成验证，验证后请再点发送")
 					if !a.verifyFor(d, "/aweme/v1/web/im/spotlight/relation/?device_platform=webapp&aid=6383&channel=channel_pc_web&count=1&source=coldup", func() {
@@ -934,7 +960,7 @@ func (a *app) sendDirectMessage(d *dms) {
 				return
 			}
 			msg.Mine = true
-			if msg.Text == "" {
+			if msg.Text == "" && len(queue) == 0 {
 				msg.Text = text
 			}
 			if msg.Time.IsZero() {
@@ -954,6 +980,18 @@ func (a *app) sendDirectMessage(d *dms) {
 					d.open++
 				}
 				break
+			}
+			if len(queue) > 0 {
+				queue[0] = dmItem{}
+				if len(queue) == 1 {
+					delete(d.pending, ch.ID)
+				} else {
+					d.pending[ch.ID] = queue[1:]
+				}
+				if viewingSentChat && d.draft == draft {
+					a.sendDirectMessage(d)
+				}
+				return
 			}
 			delete(d.drafts, ch.ID)
 			if viewingSentChat && d.draft == draft {
@@ -1536,13 +1574,17 @@ while (document.readyState !== "complete") await new Promise(r => setTimeout(r, 
 return true;`); err != nil {
 		return nil, err
 	}
+	var resend func(context.Context, *dy.PassportError) ([]byte, error)
+	if pe.CanResend() {
+		resend = func(ctx context.Context, cur *dy.PassportError) ([]byte, error) {
+			return cur.Resend(ctx)
+		}
+	}
 	return runPassportVerifyLoop(
 		ctx,
 		pe,
 		a.web.runPassportVerify,
-		func(ctx context.Context, cur *dy.PassportError) ([]byte, error) {
-			return cur.Resend(ctx)
-		},
+		resend,
 		func(ctx context.Context) bool {
 			return a.web.waitCaptcha(ctx, true, passportWaitTimeout)
 		},
@@ -1570,6 +1612,9 @@ func runPassportVerifyLoop(
 			}
 			switch res.State {
 			case passportVerifyPassed:
+				if resend == nil {
+					return nil, nil
+				}
 				b, err := resend(ctx, cur)
 				var next *dy.PassportError
 				if !errors.As(err, &next) || round == 3 {
@@ -1584,6 +1629,9 @@ func runPassportVerifyLoop(
 			}
 		}
 
+		if resend == nil {
+			return nil, errors.New("抖音的身份验证没有出现，可在抖音 App 里完成验证后再试")
+		}
 		b, err := resend(ctx, cur)
 		var next *dy.PassportError
 		if !errors.As(err, &next) || round == 3 {
@@ -2601,9 +2649,6 @@ func (a *app) showSheetTab(sh *sheet, t sheetTab) {
 		if len(sh.items) == 0 && sh.next != nil {
 			a.moreComments(sh)
 		}
-		if a.signedIn {
-			a.web.warm()
-		}
 	} else if f := sh.feed(t); f != nil && len(f.items) == 0 && f.page == nil {
 		a.moreFeed(sh, t)
 	}
@@ -2695,6 +2740,7 @@ func (a *app) moreReplies(th *thread) {
 	if th.fetching || th.verifying || th.done {
 		return
 	}
+	sh := a.sheet
 	th.fetching = true
 	go func() {
 		cs, err := th.next()
@@ -2704,6 +2750,8 @@ func (a *app) moreReplies(th *thread) {
 				th.msg = err.Error()
 				switch {
 				case !errors.Is(err, dy.ErrVerify):
+				case sh == nil || a.sheet != sh || sh.tab != sheetTabComments || !th.open:
+					th.verified = false
 				case th.verified: // passed, and held back still: asking again would only flash the verification
 					th.msg = "验证过了，抖音仍没给回复，稍后点「展开」再试"
 					th.verified = false
@@ -3045,7 +3093,7 @@ func (a *app) moreComments(sh *sheet) {
 					sh.msg = "验证过了，抖音仍没给评论，稍后点「重试」再试"
 					sh.verified = false
 				default:
-					if a.sheet == sh {
+					if a.sheet == sh && sh.tab == sheetTabComments {
 						sh.verifying = true
 						path := "/aweme/v1/web/comment/list/?device_platform=webapp&aid=6383&channel=channel_pc_web&aweme_id=" + sh.v.ID +
 							"&cursor=0&count=20&item_type=0&insert_ids=&whale_cut_token=&cut_version=1&rcFT="
@@ -3281,7 +3329,11 @@ func (a *app) escape() {
 		return
 	}
 	if a.dms != nil && a.dms.open >= 0 {
-		a.closeChat(a.dms)
+		if a.dms.emojiOpen {
+			a.dms.emojiOpen = false
+		} else {
+			a.closeChat(a.dms)
+		}
 		return
 	}
 	if a.sheet != nil || a.notes != nil || a.dms != nil {
@@ -5244,6 +5296,7 @@ func (a *app) attachDouyinClient(c *dy.Client) {
 	a.setLater = c.SetWatchLater
 	a.sendWatched = c.Watched
 	a.sendDM = c.SendDirectMessage
+	a.sendAttachment = c.SendAttachment
 	a.sendDanmaku = func(id string, at time.Duration, text string) error {
 		if a.me.UID == "" {
 			return errors.New("账号还没载入")

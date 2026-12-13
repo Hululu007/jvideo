@@ -485,7 +485,9 @@ func (l *Live) Sync() {
 		}
 	}
 	var splitDone *splitAudio
+	var pausePicture, resumePicture bool
 	if l.split != nil {
+		waiting := l.split.waitingAudio
 		switch l.split.state() {
 		case splitOn:
 			switch {
@@ -496,12 +498,16 @@ func (l *Live) Sync() {
 				if seekTo < 0 && !l.hasPending && !l.seeking {
 					seekTo = target
 				}
+				resumePicture = waiting && !l.split.waitingAudio && !l.paused && !vpEnded
 			default:
 				l.split.syncVideoLocked(l, pos, dur, vpEnded, vpBuffering, now)
+				pausePicture = !waiting && l.split.waitingAudio
+				resumePicture = waiting && !l.split.waitingAudio && !l.paused && !vpEnded
 			}
 		case splitOff:
 			// Media Foundation plays the sound, as the proxy now serves it.
 			splitDone, l.split = l.split, nil
+			resumePicture = waiting && !l.paused && !vpEnded
 		}
 	}
 	l.mu.Unlock()
@@ -511,6 +517,11 @@ func (l *Live) Sync() {
 	}
 	if seekTo >= 0 {
 		vp.Seek(seekTo)
+	}
+	if pausePicture {
+		vp.Pause()
+	} else if resumePicture {
+		vp.Play()
 	}
 	if applyRate > 0 {
 		vp.SetRate(applyRate)
@@ -647,6 +658,7 @@ func (l *Live) Play() {
 		VideoDiagf("player play muted=%v rate=%v (restoring)", muted, speed)
 		return
 	}
+	waiting := l.split != nil && l.split.waitingAudio
 	muted, speed := l.muted, l.speed
 	vol := l.volumeLocked()
 	vp := l.unlockPinned()
@@ -654,7 +666,9 @@ func (l *Live) Play() {
 	vp.SetMuted(muted)
 	vp.SetVolume(vol)
 	vp.SetRate(speed)
-	vp.Play()
+	if !waiting {
+		vp.Play()
+	}
 	VideoDiagf("player play muted=%v rate=%v", muted, speed)
 }
 
@@ -673,7 +687,9 @@ func (l *Live) Pause() {
 		l.split.parked = false
 		l.split.parkedEnded = false
 		l.split.wakeUntil = time.Time{}
+		l.split.waitingAudio = false
 		l.split.resetPace()
+		l.split.playAt = time.Time{}
 		l.split.resumed.pause(time.Now())
 		if l.split.p != nil {
 			l.split.p.Pause()
@@ -696,6 +712,10 @@ func (l *Live) SetSpeed(speed float64) {
 	if !l.lockOpen() {
 		return
 	}
+	if l.speed == speed {
+		l.mu.Unlock()
+		return
+	}
 	l.speed = speed
 	if l.restore != nil {
 		rvp, apply := l.restore.vp, l.restore.sought && !l.paused
@@ -707,6 +727,7 @@ func (l *Live) SetSpeed(speed float64) {
 		return
 	}
 	if l.split != nil {
+		l.split.resumed.changed = true
 		l.split.onSpeedChange(speed)
 		l.split.pacedDiag = false
 		if l.split.p != nil {
@@ -829,6 +850,7 @@ func (l *Live) Seek(at time.Duration) {
 		return
 	}
 	if l.split != nil {
+		l.split.resumed.jumped = true
 		l.split.onSeek()
 		l.split.pacedDiag = false
 		l.split.audioEnded = false
@@ -882,9 +904,21 @@ func (l *Live) Frame() (ui.VideoFrame, error) {
 		return ui.VideoFrame{}, io.EOF
 	}
 	vod := l.vod
+	// Sync owns split errors until the native player takes over. Cancelling
+	// the old split reads can itself make Media Foundation fail (#522).
+	if l.restore != nil {
+		l.mu.Unlock()
+		return ui.VideoFrame{Duration: time.Second / 30}, nil
+	}
+	if l.restoreErr != nil {
+		err := l.restoreErr
+		l.mu.Unlock()
+		return ui.VideoFrame{Duration: time.Second / 30}, err
+	}
+	split := l.split != nil && l.split.native != "" && !l.restoreFailed
 	vp := l.unlockPinned()
 	defer l.unpin()
-	if err := vp.Err(); err != nil {
+	if err := vp.Err(); err != nil && !split {
 		return ui.VideoFrame{}, err
 	}
 	if vod && vp.Ended() { // a looping player never ends

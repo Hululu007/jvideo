@@ -288,17 +288,16 @@ func TestReleaseIdleWebViewsGuardsActiveStates(t *testing.T) {
 		t.Fatalf("releaseIdleWebViews destroyed busy WebView: %d", destroys)
 	}
 	a.web.busy = 0
-
-	// Signed-in comments sheet open keeps the warm WebView alive.
-	a.signedIn = true
-	a.sheet = &sheet{}
+	a.web.layout = true
 	a.releaseIdleWebViews()
 	if destroys != 0 {
-		t.Fatalf("releaseIdleWebViews destroyed WebView while signed-in comments sheet open: %d", destroys)
+		t.Fatalf("releaseIdleWebViews destroyed laid-out WebView: %d", destroys)
 	}
+	a.web.layout = false
 
-	// Closing sheet (or switching modes) releases the idle WebView.
-	a.sheet = nil
+	// Native comments no longer pin an idle WebView even while signed in.
+	a.signedIn = true
+	a.sheet = &sheet{}
 	a.releaseIdleWebViews()
 	if destroys != 1 {
 		t.Fatalf("releaseIdleWebViews destroys = %d, want 1", destroys)

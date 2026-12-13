@@ -4044,7 +4044,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 				if dur > 0 {
 					a.biliPipProgress(c, bp, at, dur, accent)
 				}
-				ui.Row(c).Height(38).PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Wrap().Padding(2, 6).GapX(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 					if iconButton(c.Key("pip-toggle"), onOff(bp.paused, iconPlay, iconPause), 16, white, onOff(bp.paused, "播放", "暂停")).Clicked() {
 						a.biliTogglePlay()
 						a.redraw()
@@ -4066,16 +4066,19 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 						}
 					}
 					title := biliPipTitle(bp)
-					ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.88)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					a.pipShapeButton(c)
-					a.pipPinButton(c)
-					if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
-						a.toggleStealth()
-						a.redraw()
-					}
-					if iconButton(c.Key("pip-restore"), iconPipReturn, 15, white, "回到播放页").Clicked() {
-						a.biliRestoreFromPip()
-					}
+					ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.88)).SingleLine().Basis(0).Grow(1).MinWidth(0)
+					a.pipSpeedButton(c, bp)
+					ui.Row(c).Wrap().GapX(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						a.pipShapeButton(c)
+						a.pipPinButton(c)
+						if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+							a.toggleStealth()
+							a.redraw()
+						}
+						if iconButton(c.Key("pip-restore"), iconPipReturn, 15, white, "回到播放页").Clicked() {
+							a.biliRestoreFromPip()
+						}
+					})
 				})
 			})
 		}
@@ -4131,7 +4134,7 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 
 		showControls := box.Hovered() || lp.paused
 		if showControls {
-			ui.Row(c.Key("bili-pip-live-controls")).Absolute().Left(0).Right(0).Bottom(0).Height(40).PaddingX(8).Gap(4).AlignItems(ui.Center).
+			ui.Row(c.Key("bili-pip-live-controls")).Absolute().Left(0).Right(0).Bottom(0).Wrap().Padding(2, 6).GapX(4).AlignItems(ui.Center).Justify(ui.Center).
 				Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.72), 180).Children(func() {
 				if iconButton(c.Key("pip-toggle"), onOff(lp.paused, iconPlay, iconPause), 16, white, onOff(lp.paused, "播放", "暂停")).Clicked() {
 					a.biliToggleLivePlay()
@@ -4139,16 +4142,18 @@ func (a *app) biliPipContent(c *ui.Context, box ui.Element) (nav func(int)) {
 				}
 				ui.Box(c).Size(6, 6).Radius(3).Background(accent)
 				title := biliFirstNonEmpty(lp.room.Title, lp.room.UName, fmt.Sprintf("直播间 %d", lp.room.RoomID))
-				ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.88)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-				a.pipShapeButton(c)
-				a.pipPinButton(c)
-				if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
-					a.toggleStealth()
-					a.redraw()
-				}
-				if iconButton(c.Key("pip-restore"), iconPipReturn, 15, white, "回到直播间").Clicked() {
-					a.biliRestoreFromPip()
-				}
+				ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.88)).SingleLine().Basis(0).Grow(1).MinWidth(0)
+				ui.Row(c).Wrap().GapX(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+					a.pipShapeButton(c)
+					a.pipPinButton(c)
+					if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+						a.toggleStealth()
+						a.redraw()
+					}
+					if iconButton(c.Key("pip-restore"), iconPipReturn, 15, white, "回到直播间").Clicked() {
+						a.biliRestoreFromPip()
+					}
+				})
 			})
 		}
 		a.pipCloseButton(c, showControls, func() {

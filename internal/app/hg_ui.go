@@ -70,6 +70,7 @@ func (a *app) hgView(c *ui.Context) {
 		})
 		a.renderDockBackToTop(c)
 	})
+	a.hgShareDialog(c, h)
 }
 
 func (a *app) hgInitErrorView(c *ui.Context, h *hgApp) {
@@ -1264,6 +1265,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 						a.hgToggleFavorite(p.series)
 					}
 					hgFollowCount(c, p.series.FollowCount, 13.5, pal.muted)
+					a.hgShareButton(c, "hg-detail-share", s, 0)
 				})
 			})
 		})

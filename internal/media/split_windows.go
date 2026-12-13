@@ -52,6 +52,11 @@ type splitAudio struct {
 	// pacedDiag records whether we already logged an adaptive-pace slowdown
 	// for the current slow stretch, to keep diag logs concise.
 	pacedDiag bool
+	// playAt is when p last began to play, from a pause or a seek; stalled,
+	// that its sound then stood splitMute while the picture played (#259).
+	playAt       time.Time
+	stalled      bool
+	waitingAudio bool
 	// parked is true while the video-only MF engine is dormant/paused for
 	// unseen power-saving (#372): s.p drives the clock, looping, and end
 	// detection until the window shows again and vp seeks to s.p's position.
@@ -64,6 +69,15 @@ type splitAudio struct {
 	// resumed watches the sound come back after a long pause (#347).
 	resumed resumeWatch
 }
+
+const (
+	// splitMute is how long the sound may stand while the picture plays
+	// before the stream's own sound takes over (restoreNative). A segment
+	// audio.ts waits on can take 20–45 s, through the upstream's timeouts,
+	// and by then the picture is past what the sound can catch up with: it
+	// opens again, and waits again (#259).
+	splitMute = 8 * time.Second
+)
 
 func (s *splitAudio) state() splitState {
 	if s.mp4 != nil {
@@ -143,6 +157,7 @@ func (s *splitAudio) enterParkedLocked(l *Live, now time.Time) {
 // and returns the audio position the video should seek to immediately (#372).
 func (s *splitAudio) exitParkedLocked(l *Live, now time.Time, dur time.Duration) time.Duration {
 	s.parked = false
+	s.waitingAudio = false
 	wasEnded := s.parkedEnded
 	s.parkedEnded = false
 	target := s.p.Position()
@@ -206,6 +221,7 @@ func (s *splitAudio) syncVideoLocked(l *Live, v, vDur time.Duration, vEnded, vBu
 		}
 	}
 	if l.paused || l.seeking || l.hasPending {
+		s.waitingAudio = false
 		s.tailSince = time.Time{}
 		if l.seeking || l.hasPending {
 			s.onSeek()
@@ -220,6 +236,9 @@ func (s *splitAudio) syncVideoLocked(l *Live, v, vDur time.Duration, vEnded, vBu
 	}
 	nearVideoEnd := l.vod && !l.loop && !vBuffering &&
 		(vEnded || (vDur > splitEndMargin && v >= vDur-splitEndMargin))
+	if s.waitForSound(v, now, nearVideoEnd, l.speed) {
+		return
+	}
 	if vEnded && l.vod && !l.loop {
 		if v != s.lastV {
 			s.lastV, s.lastVAt = v, now
@@ -286,17 +305,18 @@ func (s *splitAudio) syncVideoLocked(l *Live, v, vDur time.Duration, vEnded, vBu
 		}
 		s.setSpeed(dec.speed)
 		s.p.Play()
-		s.resumed.resume(now, v, s.p.Position(), sought)
+		s.playAt = now
+		s.resumed.resume(now, v, s.p.Position(), l.speed, sought)
 		return
 	}
-	if line := s.resumed.report(now, v, s.p.Position()); line != "" {
+	if s.playAt.IsZero() {
+		s.playAt = now
+	}
+	if line := s.resumed.report(now, v, s.lastA); line != "" {
 		log.Print(line)
 	}
-	if a := s.p.Position(); a != s.lastA {
-		s.lastA, s.lastAAt = a, now
-	}
 	sounds := now.Sub(s.lastAAt) < 100*time.Millisecond
-	dec := s.decide(v, s.p.Position(), l.speed, true, sounds, nearVideoEnd)
+	dec := s.decide(v, s.lastA, l.speed, true, sounds, nearVideoEnd)
 	switch dec.action {
 	case splitActionPause:
 		VideoDiagf("split sound hold at %v waiting for video %v", s.p.Position(), v)
@@ -307,6 +327,35 @@ func (s *splitAudio) syncVideoLocked(l *Live, v, vDur time.Duration, vEnded, vBu
 	default:
 		s.setSpeed(dec.speed)
 	}
+}
+
+// Keep the sound reader running through a data gap. Seeking it repeatedly
+// to the advancing picture would discard each chunk as it arrives (#522).
+func (s *splitAudio) waitForSound(v time.Duration, now time.Time, nearEnd bool, speed float64) bool {
+	if a := s.p.Position(); a != s.lastA {
+		s.lastA, s.lastAAt = a, now
+	}
+	stood := min(now.Sub(s.lastAAt), now.Sub(s.playAt), now.Sub(s.seekAt))
+	end := s.p.Duration()
+	active := s.native != "" && !nearEnd && !s.playAt.IsZero() && s.p.Playing() && (end == 0 || s.lastA < end-time.Second)
+	if active && stood > splitMute {
+		s.stalled = true
+		log.Printf("split: the sound stood %v at %v: Media Foundation plays the stream's own", splitMute, v.Round(time.Second))
+		return true
+	}
+	if s.waitingAudio {
+		if active && v-s.lastA > splitLeadResume {
+			return true
+		}
+		s.waitingAudio = false
+		s.lastV, s.lastVAt = v, now
+	} else if active && stood > splitStall && v-s.lastA > splitLeadResume {
+		s.waitingAudio = true
+		s.resetPace()
+		s.setSpeed(speed)
+		return true
+	}
+	return false
 }
 
 func (s *splitAudio) seek(v time.Duration, now time.Time) {
@@ -340,6 +389,9 @@ func (s *splitAudio) close() {
 
 // failed tells the split sound stopped short of its end.
 func (s *splitAudio) failed() bool {
+	if s.stalled {
+		return true
+	}
 	if s.mp4 != nil {
 		return s.mp4.failed.Load() || s.mp4.proxy != nil && s.mp4.proxy.failed.Load()
 	}

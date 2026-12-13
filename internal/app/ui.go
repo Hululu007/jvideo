@@ -7,6 +7,7 @@ import (
 	"math"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -475,7 +476,7 @@ func (a *app) view(c *ui.Context) {
 	}()
 
 	liveInputFocused := a.isShortVideo() && a.liveChat != nil && c.Focused(a.liveChat.input)
-	dmInputFocused := a.dms != nil && a.dms.open >= 0 && c.Focused(a.dms.input)
+	dmInputFocused := a.dms != nil && a.dms.open >= 0 && (c.Focused(a.dms.input) || a.dms.emojiOpen)
 	commentInputFocused := a.isShortVideo() && a.sheet != nil && a.sheet.tab == sheetTabComments && (c.Focused(a.sheet.draft.input) || a.sheet.draft.emojiOpen || a.sheet.draft.mention.open)
 	settingsInputFocused := c.Focused(a.hgSignerURLBox) || c.Focused(a.hgSignerTokenBox) || c.Focused(a.dmBlockBox) || c.Focused(a.sponsor.serverBox) ||
 		c.Focused(a.ext.argsBox) || c.Focused(a.settingsKeyBox) || c.Focused(a.uiFontBox) ||
@@ -2724,9 +2725,16 @@ func (a *app) inPip(c *ui.Context, cover *ui.Bitmap) {
 // leaves the main window minimized (#177), as a browser's
 // picture-in-picture does (#178). Escape is 回到主窗口.
 func (a *app) pipView(c *ui.Context) {
+	s := a.shownVideo()
+	shortVOD := s != nil && s.v.Live == nil && !s.v.IsAlbum()
 	var hp *hgPlayer
-	if a.mode == modeHongguo && a.hg != nil && a.hg.player != nil && a.hg.player.pl.vp != nil {
+	if a.mode == modeHongguo && a.hg != nil {
 		hp = a.hg.player
+	}
+	var bp *biliPlayer
+	var lp *biliLivePlayer
+	if a.mode == modeBili && a.bili != nil {
+		bp, lp = a.bili.player, a.bili.live
 	}
 	toggle := a.toggle
 	if a.mode == modeHongguo {
@@ -2763,6 +2771,7 @@ func (a *app) pipView(c *ui.Context) {
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketLeft, func() { a.pickSeeThrough(a.seeThrough - 0.1); a.redraw() })
 	c.OnShortcut(ui.Cmd|ui.Shift, ui.KeyBracketRight, func() { a.pickSeeThrough(a.seeThrough + 0.1); a.redraw() })
 	t := *ui.DarkTheme()
+	t.Inverse, t.InverseText = t.Text, t.Background // keep tooltip text opaque over the transparent video surface
 	t.Background = ui.Color{}
 	t.Accent, t.AccentText = paletteFor(true, a.mode).accent, white
 	t.Font = a.effectiveUIFont()
@@ -2771,7 +2780,23 @@ func (a *app) pipView(c *ui.Context) {
 	a.pipVideo.begin(a.pip)
 	defer a.pipVideo.end()
 	box := ui.Box(c).Fill().Font(t.Font).HandleInput(func(ev ui.InputEvent) bool {
-		if nav == nil || ev.Kind != ui.InputScroll || ev.Momentum || ev.DY == 0 {
+		delta, ok := wheelVolume(ev)
+		if !ok {
+			return false
+		}
+		if ev.Mods&ui.Alt != 0 {
+			switch {
+			case bp != nil && bp.owner != nil:
+				bp.owner.nudgeVolume(delta)
+			case s != nil || hp != nil || bp != nil || lp != nil:
+				a.nudgeVolume(delta)
+			default:
+				return false
+			}
+			a.redraw()
+			return true
+		}
+		if nav == nil {
 			return false
 		}
 		if ev.Precise { // a trackpad's swipe: one step
@@ -2793,11 +2818,6 @@ func (a *app) pipView(c *ui.Context) {
 			nav = a.biliPipContent(c, box)
 			return
 		}
-		p := a.cur()
-		var s *slot
-		if a.isShortVideo() && p.plays() && p.idx < len(p.list) {
-			s = p.list[p.idx]
-		}
 		paused, title := a.paused, ""
 		// What the bar has for what plays: the progress, the step to the
 		// previous (-1) or next (+1) one, and the comments flying at w×h.
@@ -2814,15 +2834,24 @@ func (a *app) pipView(c *ui.Context) {
 			}
 			return flying, next
 		}
-		if s != nil && hp == nil {
+		var waiting string
+		if s != nil {
+			p := a.cur()
 			step = func(d int) { a.stepVideo(p, d, time.Now()) }
 			canPrev, canNext = p.idx > 0, p.idx+1 < len(p.list)
 		}
 		defer func() { nav = step }() // set below for 红果
 		switch {
 		case hp != nil:
-			a.pipVideo.video(c, hp.pl.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
-			a.fitPip(hp.pl.vp.Size())
+			vp := hp.displayVP()
+			if vp != nil {
+				a.pipVideo.video(c, vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+				a.fitPip(vp.Size())
+			}
+			if !videoPictureReady(vp) {
+				a.hgPlaybackCover(c, a.hg, hp.coverOf(hp.epIdx))
+				waiting = onOff(hp.errInfo.Message == "" && hp.listErr.Message == "", "正在加载…", "视频暂时无法播放")
+			}
 			paused, title = hp.paused, hp.series.Title
 			if _, ok := hp.currentEpisode(); ok {
 				title += fmt.Sprintf(" · 第%d集", hp.episodeNumber(hp.epIdx))
@@ -2837,7 +2866,7 @@ func (a *app) pipView(c *ui.Context) {
 			fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
 				return a.hgFly(hp, w, h, late, dmPointer{})
 			}
-		case s == nil || !s.opened():
+		case s == nil:
 			a.pipPicture(c, nil) // dragged by it while the next video loads too
 			box.Center().Children(func() {
 				ui.Text(c, tl(onOff(a.mode == modeHongguo, "在主窗口里选一部剧播放", "在主窗口里选一个视频播放"))).FontSize(13).TextColor(vid.muted)
@@ -2855,18 +2884,25 @@ func (a *app) pipView(c *ui.Context) {
 			a.albumPicture(c, s, &a.pipVideo, 0)
 			title = "@" + s.v.Author
 		default:
-			a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
-			a.switchStream(s)
 			if s.vp != nil {
+				a.pipVideo.video(c, s.vp, false, ui.Element{}, 0).Fill().Fit(ui.Contain)
+				a.switchStream(s)
 				a.fitPip(s.vp.Size())
 			}
+			if !videoPictureReady(s.vp) {
+				a.playbackCover(c, a.img.get(s.v.Poster), ui.Contain)
+				waiting = onOff(s.err == nil, "正在加载…", "视频暂时无法播放")
+			}
 			title = "@" + s.v.Author
-			if s.v.Live == nil {
+			if shortVOD {
 				at, of := s.at(), s.v.Duration
 				if s.ap != nil && s.ap.Duration() > 0 {
 					of = s.ap.Duration()
 				}
 				progress = func() { a.progress(c, s, at, of, false) }
+				if s.vp == nil {
+					break
+				}
 				dmAt := at
 				if s.seeking {
 					dmAt = s.seekTarget
@@ -2881,6 +2917,11 @@ func (a *app) pipView(c *ui.Context) {
 				}
 			}
 		}
+		if waiting != "" {
+			ui.Column(c).Absolute().Top(0).Left(0).Right(0).Bottom(0).Center().PassThrough().Children(func() {
+				ui.Text(c, tl(waiting)).FontSize(13).TextColor(white).PassThrough()
+			})
+		}
 		if fly != nil && (hp != nil || !a.clear) {
 			a.danmakuLayer(c, "pip-danmaku", !paused, func(w, h float32, late time.Duration, _ dmPointer) ([]dmFlying, time.Duration) {
 				return fly(w, h, late)
@@ -2894,7 +2935,7 @@ func (a *app) pipView(c *ui.Context) {
 				if progress != nil {
 					progress()
 				}
-				ui.Row(c).Height(36).PaddingX(8).Gap(4).AlignItems(ui.Center).Children(func() {
+				ui.Row(c).Wrap().Padding(2, 6).GapX(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
 					stepButton := func(key string, icon *ui.SVG, label string, can bool, d int) {
 						b := iconButton(c.Key(key), icon, 15, onOff(can, white, vid.faint), label)
 						if !can {
@@ -2914,17 +2955,22 @@ func (a *app) pipView(c *ui.Context) {
 					if step != nil {
 						stepButton("pip-next", iconNext, nextLabel, canNext, 1)
 					}
-					ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Grow(1).Shrink(1).MinWidth(0)
-					a.pipShapeButton(c)
-					a.pipPinButton(c)
-					if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
-						a.toggleStealth()
-						a.redraw()
+					ui.Text(c, tl(title)).FontSize(12).TextColor(ui.RGBA(255, 255, 255, 0.85)).SingleLine().Basis(0).Grow(1).MinWidth(0)
+					if hp != nil || shortVOD {
+						a.pipSpeedButton(c, nil)
 					}
-					if iconButton(c.Key("pip-back"), iconPipBack, 16, white, "回到主窗口").Clicked() {
-						a.leavePip()
-						a.redraw()
-					}
+					ui.Row(c).Wrap().GapX(4).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+						a.pipShapeButton(c)
+						a.pipPinButton(c)
+						if iconButton(c.Key("pip-stealth"), iconEyeOff, 16, onOff(a.stealth.on, vid.accent, white), onOff(a.stealth.on, "关闭隐身模式", "隐身模式")).Clicked() {
+							a.toggleStealth()
+							a.redraw()
+						}
+						if iconButton(c.Key("pip-back"), iconPipBack, 16, white, "回到主窗口").Clicked() {
+							a.leavePip()
+							a.redraw()
+						}
+					})
 				})
 			})
 		}
@@ -2984,10 +3030,11 @@ func (a *app) pipPinButton(c *ui.Context) {
 type pipPress struct {
 	x, y          float32
 	down, dragged bool
+	clicked       bool // the OS counts presses even when the first one was a drag
 }
 
 // pipPicture is the picture's own input in 小窗: a click runs toggle, nil for
-// none, and a drag moves the window.
+// none, a double click returns to the main window, and a drag moves the window.
 func (a *app) pipPicture(c *ui.Context, toggle func()) {
 	ui.Box(c.Key("pip-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
 		return a.pipPictureInput(ev, toggle)
@@ -3002,7 +3049,7 @@ func (a *app) pipPictureInput(ev ui.InputEvent, toggle func()) bool {
 		return false
 	}
 	if ev.Kind == ui.InputPointerDown {
-		*p = pipPress{x: ev.X, y: ev.Y, down: true}
+		p.x, p.y, p.down, p.dragged = ev.X, ev.Y, true, false
 		return true
 	}
 	if !p.down || (ev.Kind != ui.InputPointerMove && ev.Kind != ui.InputPointerUp) {
@@ -3012,8 +3059,19 @@ func (a *app) pipPictureInput(ev ui.InputEvent, toggle func()) bool {
 	p.dragged = p.dragged || dx*dx+dy*dy >= 16
 	if ev.Kind == ui.InputPointerUp {
 		p.down = false
-		if !p.dragged && !ev.Canceled && toggle != nil {
-			toggle()
+		double := p.clicked && ev.Clicks == 2
+		p.clicked = !p.dragged && !ev.Canceled
+		if p.clicked {
+			if toggle != nil {
+				toggle() // the second click undoes the first before returning
+			}
+			if double {
+				if a.mode == modeBili && a.bili != nil && (a.bili.player != nil || a.bili.live != nil) {
+					a.biliRestoreFromPip()
+				} else {
+					a.leavePip()
+				}
+			}
 			a.redraw()
 		}
 	} else if p.dragged && a.pip != nil {
@@ -3032,17 +3090,45 @@ func (a *app) pipShapeButton(c *ui.Context) {
 			i = j
 		}
 	}
-	b := ui.ButtonBase(c.Key("pip-shape")).Height(22).PaddingX(7).Radius(6).Center().FocusRing(false).
-		Label(tl("小窗方向：" + pipShapes[i].label)).Tooltip(tl("小窗方向：自动跟随视频 / 固定竖屏 / 固定横屏，点一下切换"))
+	label := pipShapes[i].label
+	if pipChip(c.Key("pip-shape"), label, "小窗方向："+label, "小窗方向：自动跟随视频 / 固定竖屏 / 固定横屏，点一下切换") {
+		a.setPipShape(pipShapes[(i+1)%len(pipShapes)].value)
+	}
+}
+
+func (a *app) pipSpeedButton(c *ui.Context, bp *biliPlayer) {
+	speed := a.playSpeed()
+	if bp != nil {
+		speed = a.biliSpeedFor(bp)
+	}
+	label := strings.TrimSuffix(fmt.Sprintf("%.2f", speed), "0") + "x"
+	if !pipChip(c.Key("pip-speed"), label, "倍速："+label, "倍速") {
+		return
+	}
+	next := 1.0
+	for _, rate := range []float64{1, 1.25, 1.5, 2} {
+		if rate > speed {
+			next = rate
+			break
+		}
+	}
+	if bp != nil {
+		a.biliSetSpeedFor(bp, next)
+	} else {
+		a.setSpeed(a.mode, next)
+	}
+	a.redraw()
+}
+
+func pipChip(c *ui.Context, text, label, tip string) bool {
+	b := ui.ButtonBase(c).Height(22).PaddingX(7).Radius(6).Center().FocusRing(false).Label(tl(label)).Tooltip(tl(tip))
 	if b.Hovered() {
 		b.Background(ui.RGBA(255, 255, 255, 0.16))
 	}
 	b.Children(func() {
-		ui.Text(c, tl(pipShapes[i].label)).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
+		ui.Text(c, tl(text)).FontSize(11.5).FontWeight(600).TextColor(white).SingleLine()
 	})
-	if b.Clicked() {
-		a.setPipShape(pipShapes[(i+1)%len(pipShapes)].value)
-	}
+	return b.Clicked()
 }
 
 // redraw has both windows build again, after a change in the other one.
@@ -5552,12 +5638,21 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 
 // dmPanel is the inbox beside the page: the chats, each its peer and last
 // message, and a chat's messages once one is clicked, the user's on the
-// right. Opening the inbox or a chat leaves messages unread; chats can send text replies.
+// right. Opening a conversation sends no read receipt.
 func (a *app) dmPanel(c *ui.Context, d *dms) {
-	ui.Column(c.Key("dms")).Width(360).Radius(12).Clip().Background(pal.raised).Children(func() {
+	panel := ui.Column(c.Key("dms")).Width(360).FillHeight().Radius(12).Clip().Background(pal.raised)
+	panel.Children(func() {
 		var open *dy.Chat
 		if d.open >= 0 && d.open < len(d.chats) {
 			open = &d.chats[d.open]
+		}
+		if open != nil && !d.sending && !d.preparing {
+			if panel.FileDragOver() {
+				panel.Border(1.5, pal.accent)
+			}
+			if paths := panel.DroppedFiles(); len(paths) > 0 {
+				a.prepareDMFiles(d, *open, slices.Clone(paths), nil)
+			}
 		}
 		ui.Row(c).Padding(10, 8, 6, 8).Gap(2).AlignItems(ui.Center).Children(func() {
 			title := "私信"
@@ -5621,7 +5716,7 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 			}
 		})
 		if open == nil {
-			ui.Text(c, tl("打开不会标为已读；点进会话可回复文本")).FontSize(11).TextColor(pal.faint).Margin(6, 16, 12, 16)
+			ui.Text(c, tl("查看私信不会标为已读")).FontSize(11).TextColor(pal.faint).Margin(6, 16, 12, 16)
 		} else {
 			a.dmReplyInput(c, d, open)
 		}
@@ -5629,24 +5724,68 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 }
 
 func (a *app) dmReplyInput(c *ui.Context, d *dms, open *dy.Chat) {
-	ui.Column(c.Key("dm-compose")).Padding(8, 14, 12, 14).Gap(6).Children(func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			in := ui.TextInputBase(c.Key("dm-input"), &d.draft).Bind(&d.input).Grow(1).Shrink(1).MinWidth(0).
+	wrap := ui.Column(c.Key("dm-compose")).Padding(8, 12, 12, 12).Gap(6)
+	wrap.Children(func() {
+		a.dmPending(c, d, open.ID)
+		var smile, in ui.Element
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() {
+			files := iconButton(c.Key("dm-files"), iconFolder, 17, pal.muted, "图片、视频和文件").Disabled(d.sending || d.preparing || open.ID == "")
+			if files.Clicked() {
+				d.emojiOpen = false
+				a.prepareDMFiles(d, *open, nil, nil)
+			}
+			in = ui.TextInputBase(c.Key("dm-input"), &d.draft).Bind(&d.input).Grow(1).Shrink(1).MinWidth(0).
 				Height(32).PaddingX(9).Radius(7).Background(pal.hover).FontSize(13).
-				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending)
-			button := ui.Button(c.Key("dm-send"), tl(onOff(d.sending, "发送中…", "发送"))).Label(tl("发送私信")).
-				Disabled(d.sending || strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
+				Placeholder(tl("回复私信…")).Label(tl("私信回复内容")).Disabled(d.sending).OnPaste(func(text string) bool {
+				if text != "" || d.sending || d.preparing {
+					return false
+				}
+				data := readClipboardImage()
+				if len(data) == 0 {
+					return false
+				}
+				a.prepareDMFiles(d, *open, nil, data)
+				return true
+			})
+			if d.caret > 0 {
+				in.Focus().SetTextSelection(d.caret-1, d.caret-1)
+				d.caret = 0
+			}
+			smile = iconButton(c.Key("dm-emoji"), iconSmile, 18, onOff(d.emojiOpen, pal.accent, pal.muted), "选择表情").Disabled(d.sending || d.preparing)
+			if smile.Clicked() {
+				d.emojiOpen = !d.emojiOpen
+				if d.emojiOpen {
+					a.ensureEmojis()
+				}
+			}
+			count := len(d.pending[open.ID])
+			caption := "发送"
+			if d.sending {
+				caption = "发送中…"
+			} else if count > 0 && d.sendError != "" {
+				caption = "重试"
+			}
+			button := ui.Button(c.Key("dm-send"), tl(caption)).Label(tl("发送私信")).
+				Disabled(d.sending || d.preparing || count == 0 && strings.TrimSpace(d.draft) == "" || open.ShortID == 0)
 			if in.Changed() {
 				d.sendError = ""
 			}
 			if (in.Submitted() && !in.Composing()) || button.Clicked() {
+				d.emojiOpen = false
 				a.sendDirectMessage(d)
 			}
 		})
+		if d.emojiOpen {
+			a.dmEmojiPicker(c, d, open.ID, wrap, smile, in)
+		}
 		if d.sendError != "" {
 			ui.Text(c, tl(d.sendError)).FontSize(11).TextColor(commentLinkColor)
+		} else if d.preparing {
+			ui.Spinner(c).TextColor(pal.accent)
+		} else if n := len(d.pending[open.ID]); n > 0 {
+			ui.Text(c, tl(fmt.Sprintf("待发送 %d 项", n))).FontSize(11).TextColor(pal.muted)
 		} else {
-			ui.Text(c, tl("打开不会标为已读")).FontSize(11).TextColor(pal.faint)
+			ui.Text(c, tl("点文件夹选文件，也可拖入文件或粘贴截图")).FontSize(11).TextColor(pal.faint)
 		}
 	})
 }
@@ -5769,8 +5908,8 @@ func (a *app) chatText(c *ui.Context, text string, size float32, color ui.Color)
 func (a *app) chatSticker(c *ui.Context, sticker *dy.Sticker, label string, color ui.Color) {
 	const edge = 120
 	for _, url := range sticker.URLs {
-		bmp := a.img.getSized(url, commentPicEdge)
-		if a.img.failedAt(url) {
+		bmp, player := a.img.getMotion(url, url, commentPicEdge)
+		if a.img.failedAt("@motion:" + url) {
 			continue
 		}
 		w, h := sticker.Width, sticker.Height
@@ -5782,7 +5921,9 @@ func (a *app) chatSticker(c *ui.Context, sticker *dy.Sticker, label string, colo
 			scale := float32(edge) / float32(max(w, h))
 			width, height = float32(w)*scale, float32(h)*scale
 		}
-		if bmp != nil {
+		if player != nil {
+			ui.Video(c, player).Size(width, height).Label(tl(label))
+		} else if bmp != nil {
 			ui.Image(c, bmp).Size(width, height).Fit(ui.Contain).Label(tl(label))
 		} else {
 			ui.Box(c).Size(width, height).Center().Children(func() {
