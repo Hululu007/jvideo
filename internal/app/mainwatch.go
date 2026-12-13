@@ -63,7 +63,14 @@ func watchMainThread(ctx context.Context, post func(func()), file string, after 
 }
 
 func (a *app) startMainWatch() {
-	if a.win == nil || a.mainWatchCancel != nil {
+	if a.win == nil {
+		return
+	}
+	a.startMainWatchLoop()
+}
+
+func (a *app) startMainWatchLoop() {
+	if a.mainWatchCancel != nil {
 		return
 	}
 	f := settingsFile()

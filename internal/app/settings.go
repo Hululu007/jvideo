@@ -125,6 +125,7 @@ func (s settings) equal(other settings) bool {
 		eqBoolPtr(s.BiliAutoNext, other.BiliAutoNext, true) &&
 		s.BiliQuality == other.BiliQuality &&
 		s.BiliGridDensity == other.BiliGridDensity &&
+		s.BiliDynamicGridDensity == other.BiliDynamicGridDensity &&
 		s.BiliWatchLayout == other.BiliWatchLayout &&
 		normalizeBiliWindowMode(s.BiliWindowMode) == normalizeBiliWindowMode(other.BiliWindowMode) &&
 		s.BiliWindowSize == other.BiliWindowSize &&
@@ -164,6 +165,7 @@ func (s settings) equal(other settings) bool {
 		s.ClearScreen == other.ClearScreen &&
 		s.DockLabels == other.DockLabels &&
 		s.DockAway == other.DockAway &&
+		s.DockAwayMode == other.DockAwayMode &&
 		s.SoftwareRender == other.SoftwareRender &&
 		s.UIScale == other.UIScale &&
 		strings.TrimSpace(s.UIFont) == strings.TrimSpace(other.UIFont) &&
@@ -415,6 +417,7 @@ func (a *app) loadSettings(file string) {
 	a.biliAutoNextOff = s.BiliAutoNext != nil && !*s.BiliAutoNext
 	a.biliQuality = parseBiliQuality(s.BiliQuality)
 	a.biliGridDensity = normalizeBiliGridDensity(s.BiliGridDensity)
+	a.biliDynamicGridDensity = normalizeBiliDynamicGridDensity(s.BiliDynamicGridDensity)
 	a.biliWatchLayout = normalizeBiliWatchLayout(s.BiliWatchLayout)
 	a.settingsSave.biliWindowMode = normalizeBiliWindowMode(s.BiliWindowMode)
 	a.settingsSave.biliWindowSize = s.BiliWindowSize
@@ -503,7 +506,7 @@ func (a *app) loadSettings(file string) {
 	}
 	a.setClear(s.ClearScreen)
 	a.dockLabels = s.DockLabels
-	a.dockAwayWhilePlaying = s.DockAway
+	a.dockAwayMode = dockAwayMode(normalizeDockAwayMode(s.DockAwayMode, s.DockAway))
 	a.softwareRender = s.SoftwareRender
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
@@ -542,6 +545,7 @@ func (a *app) current() settings {
 	}
 	modeOrder, hiddenModes := a.modes.names()
 	dockOrder, hiddenDock := a.dyDock.names()
+	dynamicDensity := normalizeBiliDynamicGridDensity(a.biliDynamicGridDensity)
 	s := settings{
 		AutoNext:           a.autoNext,
 		ReverseNext:        a.reverseNext,
@@ -602,7 +606,8 @@ func (a *app) current() settings {
 		BiliAutoPip:        boolFalse(a.biliAutoPipOff),
 		BiliAutoNext:       boolFalse(a.biliAutoNextOff),
 		BiliQuality:        a.biliQuality,
-		BiliGridDensity:    normalizeBiliGridDensity(a.biliGridDensity),
+		BiliGridDensity:        normalizeBiliGridDensity(a.biliGridDensity),
+		BiliDynamicGridDensity: onOff(dynamicDensity == "medium", "", dynamicDensity),
 		BiliWatchLayout:    normalizeBiliWatchLayout(a.biliWatchLayout),
 		BiliWindowMode:     a.biliWindowModeValue(),
 		BiliWindowSize:     a.settingsSave.biliWindowSize,
@@ -640,7 +645,8 @@ func (a *app) current() settings {
 		BlurAction:         a.blurAction,
 		ClearScreen:        a.clear,
 		DockLabels:         a.dockLabels,
-		DockAway:           a.dockAwayWhilePlaying,
+		DockAway:           a.dockAwayMode != dockAwayOff,
+		DockAwayMode:       string(a.dockAwayMode),
 		SoftwareRender:     a.softwareRender,
 		UIScale:            onOff(a.uiScale == 1, 0, a.uiScale),
 		UIFont:             strings.TrimSpace(a.uiFont),
@@ -1882,8 +1888,13 @@ func (a *app) settingsBody(c *ui.Context) {
 			row("侧栏显示文字", "左侧栏图标下方常驻名称，宽度不变", func() {
 				ui.Switch(c.Key("dockLabels"), &a.dockLabels).Label(tl("侧栏显示文字开关"))
 			})
-			row("播放时隐藏侧栏", "播放视频或直播时收起左侧导航栏，鼠标移到窗口最左边缘再滑出", func() {
-				ui.Switch(c.Key("dockAway"), &a.dockAwayWhilePlaying).Label(tl("播放时隐藏侧栏开关"))
+			row("自动隐藏侧栏", "左侧栏收起让内容用满宽度，鼠标移到窗口左边缘时滑出", func() {
+				modes := []dockAwayMode{dockAwayOff, dockAwayPlaying, dockAwayAlways}
+				labels := []string{onOff(uiEnglish.Load(), "Off", "关闭"), "仅播放", "始终"}
+				cur := labels[slices.Index(modes, a.dockAwayMode)]
+				seg("dockAway", "自动隐藏侧栏选择", cur, labels, func(v string) {
+					a.dockAwayMode = modes[slices.Index(labels, v)]
+				})
 			})
 		})
 
@@ -2308,6 +2319,26 @@ func (a *app) settingsBody(c *ui.Context) {
 					if trSelect(c.Key("biliQuality"), &label, labels).Width(120).Label(tl("B站清晰度")).Changed() {
 						a.setBiliDefaultQuality(biliQualitySpecs[slices.Index(labels, label)].qn)
 					}
+				})
+				density := func(scope, key, label string) {
+					labels := make([]string, len(biliGridSpecs))
+					cur := ""
+					norm := normalizeBiliGridDensity(a.biliDensity(scope))
+					for i, spec := range biliGridSpecs {
+						labels[i] = spec.label
+						if spec.key == norm {
+							cur = spec.label
+						}
+					}
+					seg(key, label, cur, labels, func(v string) {
+						a.setBiliDensity(scope, biliGridSpecs[slices.Index(labels, v)].key)
+					})
+				}
+				row("首页卡片密度", "控制 B 站首页与热门页每行视频卡片列数", func() {
+					density("home", "biliGridDensity", "首页卡片密度选择")
+				})
+				row("动态卡片密度", "控制 B 站关注动态页每行卡片列数（默认 4 列）", func() {
+					density("dynamic", "biliDynamicGridDensity", "动态卡片密度选择")
 				})
 				for i, what := range [2]struct{ key, title, note string }{
 					{"biliRightClick", "B 站画面右键单击", "在 B 站视频画面上按一下鼠标右键"},

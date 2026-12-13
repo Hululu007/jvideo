@@ -573,9 +573,7 @@ type app struct {
 	commentsBelow bool    // 互动面板位置 下方: every mode's comments and live chat open under the video (#207, #325)
 	commentsH     float32 // their height there; 0 until first laid out
 
-	// 播放时隐藏侧栏: while a video plays the dock waits past the window's
-	// left edge, and the page takes its room (dockAway, #331).
-	dockAwayWhilePlaying bool
+	dockAwayMode         dockAwayMode
 	dockFrameRect        dockFrameMetrics
 	backToTop            backToTopTarget
 	dockBackToTopKey     string
@@ -756,8 +754,9 @@ type app struct {
 	openHGStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	newBiliService       func(bili.Config) bili.Service // test hook for lazy Bilibili service creation
 	openBiliStream       func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
-	biliGridDensity      string          // "", "medium", or "compact" (Bilibili wide feed grid density)
-	biliWatchLayout      string          // "" (classic wide) or "immersive" (full-height player + integrated sidebar)
+	biliGridDensity        string          // "" (large), "medium", or "compact" (Bilibili wide feed grid density)
+	biliDynamicGridDensity string          // "large", "medium" (default), or "compact"
+	biliWatchLayout        string          // "" (classic wide) or "immersive" (full-height player + integrated sidebar)
 	settingsSponsorOpen  bool            // collapsible B 站空降助手 panel (#278)
 	sponsor              sponsorSettings // B 站空降助手 settings (#278)
 	guestSigner          guestLiveSigner
@@ -5517,6 +5516,7 @@ func Run() error {
 		// mygo.App.Run points SetCrashOutput at PathLogs/crash.log;
 		// restore Jvideo/logs/crash.log so crashes and diagnostics stay together.
 		setCrashLog(logDir())
+		a.startMainWatchLoop()
 		a.win = mygo.NewWindow(mygo.WindowOptions{
 			Title:     tl(a.windowTitle()),
 			Hidden:    os.Getenv("DY_LIVE_WRITE") != "",
@@ -5605,7 +5605,6 @@ func Run() error {
 		if launchNotice != "" {
 			a.hgOpenReleaseNotice(launchNotice)
 		}
-		a.startMainWatch()
 		a.watchUpdates()
 		mygo.Theme.OnUpdated(func() { a.post(func() {}) })
 		if dir := os.Getenv("DY_SHOT"); dir != "" {

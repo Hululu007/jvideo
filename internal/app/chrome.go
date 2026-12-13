@@ -31,9 +31,35 @@ const (
 	dockEdgeW    = float32(10)
 )
 
-// dockAway reports whether 播放时隐藏侧栏 has the dock out of the way: a
-// video plays, and the page takes the room the dock had (#331).
-func (a *app) dockAway() bool { return a.dockAwayWhilePlaying && a.showsPlayer() }
+type dockAwayMode string
+
+const (
+	dockAwayOff     = ""
+	dockAwayPlaying = "playing"
+	dockAwayAlways  = "always"
+)
+
+func normalizeDockAwayMode(mode string, legacyBool bool) string {
+	switch mode {
+	case dockAwayAlways, dockAwayPlaying:
+		return mode
+	case "":
+		if legacyBool {
+			return dockAwayPlaying
+		}
+	}
+	return dockAwayOff
+}
+
+func (a *app) dockAway() bool {
+	if a.split.on && a.split.zoomed {
+		return false
+	}
+	if a.mode == modeFanqie && (a.fqBeside() || a.fq != nil && a.fq.top() != nil && a.fq.top().kind == fqPageReader) {
+		return false
+	}
+	return a.dockAwayMode == dockAwayAlways || a.dockAwayMode == dockAwayPlaying && a.showsPlayer()
+}
 
 // pageLeft is where a page's content starts: right of the dock at rest, or
 // near the window's edge while the dock is away.
@@ -731,7 +757,7 @@ func (a *app) dockFrame(c *ui.Context, key string, winH float32, rows, divs int)
 		Background(pal.dockTint).Border(1, pal.dockBorder).
 		InsetShadow(0, 1, 0, 0, pal.dockInset).Shadow(0, 16, 38, -8, pal.dockShadow).ZIndex(35)
 	openW := onOff(uiEnglish.Load(), dockExpandedW+36, dockExpandedW) // room for New releases, Watch history
-	if a.dockAway() {
+	if a.dockFrameRect.atEdge {
 		// Away, it waits past the window's left edge: the pointer at that edge
 		// brings it out over the page, until it leaves the dock.
 		edge := ui.Box(c.Key(key + "-edge")).Absolute().Left(0).Top(54).Bottom(0).ZIndex(34)

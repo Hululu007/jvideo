@@ -29,8 +29,8 @@ var (
 	iconTrash     = strokeIcon(`<path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/>`)
 )
 
-func neteasePageInset(winW float32) float32 {
-	avail := winW - contentLeft
+func (a *app) neteasePageInset(winW float32) float32 {
+	avail := winW - a.pageLeft()
 	if avail > neteaseMaxContentW+40 {
 		return (avail - neteaseMaxContentW) / 2
 	}
@@ -327,8 +327,8 @@ func (a *app) neteasePlaylistCard(c *ui.Context, n *neteaseApp, key string, pl n
 	}
 }
 
-func neteaseGridCols(winW, inset float32) (cols int, cardW float32) {
-	avail := winW - contentLeft - inset*2 - barGutter
+func (a *app) neteaseGridCols(winW, inset float32) (cols int, cardW float32) {
+	avail := winW - a.pageLeft() - inset*2 - barGutter
 	if avail < 300 {
 		avail = 300
 	}
@@ -342,8 +342,8 @@ func neteaseGridCols(winW, inset float32) (cols int, cardW float32) {
 // playlists grid, and new songs list.
 func (a *app) neteaseDiscoverView(c *ui.Context, n *neteaseApp) {
 	winW, _ := a.roomSize(c)
-	inset := neteasePageInset(winW)
-	cols, cardW := neteaseGridCols(winW, inset)
+	inset := a.neteasePageInset(winW)
+	cols, cardW := a.neteaseGridCols(winW, inset)
 
 	plRows := (len(n.discoverPlaylists) + cols - 1) / cols
 	songRows := (len(n.discoverNewSongs) + 1) / 2
@@ -490,8 +490,8 @@ func (a *app) neteaseCompactSongTile(c *ui.Context, n *neteaseApp, key string, s
 // neteasePlaylistsView renders 歌单广场 with category pills and infinite-scroll grid.
 func (a *app) neteasePlaylistsView(c *ui.Context, n *neteaseApp) {
 	winW, _ := a.roomSize(c)
-	inset := neteasePageInset(winW)
-	cols, cardW := neteaseGridCols(winW, inset)
+	inset := a.neteasePageInset(winW)
+	cols, cardW := a.neteaseGridCols(winW, inset)
 	l := n.catList(n.playlistCat)
 
 	ui.ScrollHorizontal(c.Key("netease-cats")).Height(44+barGutter).Padding(6, inset+barGutter, barGutter, inset).Gap(8).AlignItems(ui.Center).Children(func() {
@@ -553,8 +553,8 @@ func (a *app) neteasePlaylistsView(c *ui.Context, n *neteaseApp) {
 // neteaseToplistsView renders 排行榜: official charts with top-3 previews + global charts grid.
 func (a *app) neteaseToplistsView(c *ui.Context, n *neteaseApp) {
 	winW, _ := a.roomSize(c)
-	inset := neteasePageInset(winW)
-	cols, cardW := neteaseGridCols(winW, inset)
+	inset := a.neteasePageInset(winW)
+	cols, cardW := a.neteaseGridCols(winW, inset)
 
 	if n.toplistsLoading && !n.toplistsLoaded {
 		ui.Box(c.Key("netease-top-loading")).Grow(1).Center().Children(func() {
@@ -636,7 +636,7 @@ func (a *app) neteaseToplistsView(c *ui.Context, n *neteaseApp) {
 // neteaseMineView renders 我的: login prompt when signed out, or personal playlists when signed in.
 func (a *app) neteaseMineView(c *ui.Context, n *neteaseApp) {
 	winW, _ := a.roomSize(c)
-	inset := neteasePageInset(winW)
+	inset := a.neteasePageInset(winW)
 	if !n.signedIn {
 		ui.Column(c.Key("netease-mine-guest")).Grow(1).Center().Gap(14).Padding(24).Children(func() {
 			if neteaseLogo != nil {
@@ -672,7 +672,7 @@ func (a *app) neteaseMineView(c *ui.Context, n *neteaseApp) {
 		return
 	}
 
-	cols, cardW := neteaseGridCols(winW, inset)
+	cols, cardW := a.neteaseGridCols(winW, inset)
 	nRows := (len(n.minePlaylists) + cols - 1) / cols
 	ui.List(c.Key("netease-mine-list"), &n.mineList, 1+nRows, func(row int) {
 		if row == 0 {
@@ -701,7 +701,7 @@ func (a *app) neteaseMineView(c *ui.Context, n *neteaseApp) {
 // neteaseSearchView renders 单曲 / 歌单 search results with infinite load more.
 func (a *app) neteaseSearchView(c *ui.Context, n *neteaseApp, p *neteasePage) {
 	winW, _ := a.roomSize(c)
-	inset := neteasePageInset(winW)
+	inset := a.neteasePageInset(winW)
 
 	ui.Row(c.Key("netease-search-tabs")).Padding(4, inset+barGutter, 8, inset).Gap(22).AlignItems(ui.Center).Children(func() {
 		if a.biliUnderlineTab(c, "ns-tab-songs", "单曲", p.searchTab == 0) {
@@ -747,7 +747,7 @@ func (a *app) neteaseSearchView(c *ui.Context, n *neteaseApp, p *neteasePage) {
 			})
 			return
 		}
-		cols, cardW := neteaseGridCols(winW, inset)
+		cols, cardW := a.neteaseGridCols(winW, inset)
 		nRows := (len(l.items) + cols - 1) / cols
 		l.list.EndReached = func(int) {
 			if l.hasMore && !l.loading {
@@ -827,7 +827,7 @@ func (a *app) neteaseSearchView(c *ui.Context, n *neteaseApp, p *neteasePage) {
 // neteasePlaylistDetailView renders a playlist or daily-recommend detail header + track table.
 func (a *app) neteasePlaylistDetailView(c *ui.Context, n *neteaseApp, p *neteasePage) {
 	winW, _ := a.roomSize(c)
-	inset := neteasePageInset(winW)
+	inset := a.neteasePageInset(winW)
 	pl := p.playlist
 
 	if p.loading && !p.loaded && len(pl.Tracks) == 0 {
