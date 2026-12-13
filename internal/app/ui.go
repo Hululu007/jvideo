@@ -3060,13 +3060,14 @@ type pipPress struct {
 // none, a double click returns to the main window, and a drag moves the window.
 func (a *app) pipPicture(c *ui.Context, toggle func()) {
 	ui.Box(c.Key("pip-picture")).Absolute().Top(0).Left(0).Right(0).Bottom(0).HandleInput(func(ev ui.InputEvent) bool {
-		return a.pipPictureInput(ev, toggle)
+		return a.pipPictureInput(ev, toggle, startPipSystemDrag)
 	})
 }
 
-// DragWindow hands the press to the OS immediately, losing the release of a
-// plain click. Keep the grab point relative to the moving picture instead.
-func (a *app) pipPictureInput(ev ui.InputEvent, toggle func()) bool {
+// Keep presses in the client for clicks and double clicks under 4 px (#620).
+// At 4 px, hand the drag to the OS for snapping (#643), falling back to
+// SetPosition where native dragging is unavailable.
+func (a *app) pipPictureInput(ev ui.InputEvent, toggle func(), startDrag func(*mygo.Window) bool) bool {
 	p := &a.pipPress
 	if ev.Button != 0 {
 		return false
@@ -3079,7 +3080,18 @@ func (a *app) pipPictureInput(ev ui.InputEvent, toggle func()) bool {
 		return false
 	}
 	dx, dy := ev.X-p.x, ev.Y-p.y
-	p.dragged = p.dragged || dx*dx+dy*dy >= 16
+	if !p.dragged && dx*dx+dy*dy >= 16 {
+		p.dragged, p.clicked = true, false
+		if ev.Kind == ui.InputPointerMove {
+			// ReleaseCapture can synchronously send a canceled pointer up.
+			drag := *p
+			*p = pipPress{}
+			if startDrag(a.pip) {
+				return true
+			}
+			*p = drag
+		}
+	}
 	if ev.Kind == ui.InputPointerUp {
 		p.down = false
 		double := p.clicked && ev.Clicks == 2
