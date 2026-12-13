@@ -810,6 +810,22 @@ type DynamicCommentInteractions interface {
 	LikeCommentByType(ctx context.Context, commentType int, oid, rpid int64, like bool) error
 }
 
+// Collection is a subscribed UGC season or another user's favorite folder.
+type Collection struct {
+	ID           int64
+	Season       bool
+	Title, Cover string
+	Owner        Author
+	Count        int
+}
+
+// CollectionService extends Service for clients that browse subscriptions.
+type CollectionService interface {
+	Service
+	CollectedFolders(ctx context.Context) ([]Collection, error)
+	CollectionVideos(ctx context.Context, collection Collection) (Collection, []Video, error)
+}
+
 // Service defines the Bilibili operations consumed by the UI layer.
 type Service interface {
 	// Read feeds & metadata
