@@ -537,6 +537,9 @@ type app struct {
 	trayTrimTimer                    *time.Timer
 	mainWatchCancel                  context.CancelFunc
 	quitting                         bool
+	shutdownStarted                  bool
+	shutdownDone                     bool
+	stopReleases                     func()
 	quitFn                           func()
 	uiScale                          float32         // 界面大小, one of uiScales; 0 for 100% (#37)
 	uiFont                           string          // 界面字体, "" for default, preset value, or custom family list (#498)
@@ -3684,7 +3687,7 @@ func (a *app) more(p *page) {
 // fill only opens the visible video. The next item can preload its track data
 // without creating another decoder.
 func (a *app) fill() {
-	if !a.isShortVideo() || (a.inTray && a.trayHibernated) {
+	if a.quitting || !a.isShortVideo() || (a.inTray && a.trayHibernated) {
 		return
 	}
 	p := a.cur()
@@ -4915,7 +4918,7 @@ func (a *app) windowAway() bool {
 // awayPlaybackActive reports whether any player is actively playing (or
 // loading its next episode/video) and needs periodic background ticks.
 func (a *app) awayPlaybackActive() bool {
-	if a.inTray && a.trayHibernated {
+	if a.quitting || (a.inTray && a.trayHibernated) {
 		return false
 	}
 	if sp, ok := a.sidePlayback(); ok && !sp.paused {
@@ -5334,6 +5337,102 @@ func (a *app) startDouyinServices() {
 	}()
 }
 
+func (a *app) onMainClose(e *mygo.CloseEvent) {
+	if a.shutdownStarted && !a.shutdownDone {
+		// COM can dispatch another WM_CLOSE while we release a player.
+		e.PreventDefault()
+		return
+	}
+	if !a.shutdownDone && a.onWindowCloseRequest() {
+		e.PreventDefault()
+		return
+	}
+	a.shutdownBeforeDestroy()
+}
+
+func (a *app) beforeQuit(e *mygo.QuitEvent) {
+	a.shutdownBeforeDestroy()
+	if !a.shutdownDone && !e.SessionEnding {
+		e.PreventDefault()
+	}
+}
+
+// Windows installs this hook to drain players still being opened off the UI thread.
+var shutdownPlayback func()
+
+// OnClose and OnBeforeQuit run while the host window is still usable.
+// OnClosed also covers a direct Destroy, which skips OnClose. All three run
+// on the UI thread and may reenter one another during native calls.
+func (a *app) shutdownBeforeDestroy() {
+	if a.shutdownStarted {
+		return
+	}
+	a.shutdownStarted = true
+	a.quitting = true
+	a.web.closed, a.guestSigner.closed = true, true
+	if a.portrait {
+		a.exitPortrait()
+	}
+	// Persist pending changes before any slow player or WebView teardown (#504).
+	if err := a.flushSettings(); err != nil {
+		log.Printf("settings: flush on close: %v", err)
+	}
+	a.blurResume, a.blurPip = nil, false
+	a.unregisterBossKey()
+	a.unregisterGlobalPlayKey()
+	a.stopStealth()
+	a.stopMainWatch()
+	a.cancelTrayMemoryTrim()
+	a.destroyTray() // Windows leaves a dead icon in the tray otherwise (#503)
+	a.followAway(false)
+	if a.stopReleases != nil {
+		a.stopReleases()
+	}
+	a.cancelUpdate()
+	a.cancelAllActiveTransfers()
+	a.keepWatched()
+	if a.watchTimer != nil {
+		a.watchTimer.Stop()
+		a.watchTimer = nil
+	}
+	a.closeAISubSession()
+	a.preload.close()
+	a.clipPreload.close()
+	a.closeClip()
+	a.closeLiveRoom()
+	for _, p := range a.pages {
+		for _, s := range p.list {
+			a.release(s)
+		}
+	}
+	if a.held != nil {
+		a.release(a.held)
+	}
+	if a.ext.release != nil {
+		a.ext.release()
+		a.ext.release = nil
+	}
+	a.mainVideo.hide()
+	a.setPip(false)
+	a.hgClose()
+	a.biliClose()
+	a.neteaseClose()
+	a.fqClose()
+	if a.win != nil && shutdownPlayback != nil {
+		shutdownPlayback()
+	}
+	a.cancelLogin()
+	a.web.destroy()
+	a.destroyGuestLiveSigner()
+	if a.hub != nil {
+		_ = a.hub.Flush()
+	}
+	if err := a.flushSettings(); err != nil {
+		log.Printf("settings: %v", err)
+	}
+	a.shutdownDone = true
+}
+
 // Run opens the window and blocks until it closes.
 func Run() error {
 	initPortablePaths() // 便携数据模式 (#479): before any path is read
@@ -5431,29 +5530,23 @@ func Run() error {
 			TitleBarHeight:       topBarHeight,
 			TrafficLightPosition: &mygo.Point{X: 18, Y: 18},
 			BackgroundColor:      onOff(a.theme == "dark" || a.theme == "" && mygo.Theme.IsDark(), darkPal.bgHex, lightPal.bgHex),
-			Content:              ui.View(a.view),
+			Content: ui.View(func(c *ui.Context) {
+				if !a.quitting {
+					a.view(c)
+				}
+			}),
 		})
 		// loadSettings ran before the window, when applyThemeSource could not
 		// reach the native parts: without this, Windows' caption buttons are
 		// drawn for the system's appearance, black on a dark page (#57, #59).
 		a.applyThemeSource()
-		stopReleases := a.hgWatchReleases()
+		a.stopReleases = a.hgWatchReleases()
 		if os.Getenv("DY_LIVE_WRITE") == "" {
 			_ = a.syncBossKey()
 			a.applyStealthKey()
 			a.applyGlobalPlayKey()
 		}
-		mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) {
-			a.saveSettings()
-			a.quitting = true
-			if a.portrait {
-				a.exitPortrait()
-			}
-			a.unregisterBossKey()
-			a.unregisterGlobalPlayKey()
-			a.stopStealth()
-			a.destroyTray() // Windows leaves a dead icon in the tray otherwise (#503)
-		})
+		mygo.App.OnBeforeQuit(a.beforeQuit)
 		a.syncTray() // 托盘图标常驻 (#503): loadSettings ran before the window could hold one
 		if a.seeThroughUnpinned {
 			a.syncAlwaysOnTop() // 未置顶时也应用透明度 (#485): see-through from launch
@@ -5466,11 +5559,7 @@ func Run() error {
 				offUnlock()
 			})
 		}
-		a.win.OnClose(func(e *mygo.CloseEvent) {
-			if a.onWindowCloseRequest() {
-				e.PreventDefault()
-			}
-		})
+		a.win.OnClose(a.onMainClose)
 		// Leaving the window, the user may look for what was watched on the phone.
 		a.win.OnBlur(func() {
 			if !a.inTray {
@@ -5493,56 +5582,7 @@ func Run() error {
 		a.win.OnFocus(a.cameBack)
 		a.followWhileMinimized(a.win)
 		a.win.OnMinimize(func() { a.post(a.minimizedToTray) }) // out of the minimize's own messages
-		a.win.OnClosed(func() {
-			// Flush settings before closing players and WebViews so a slow
-			// teardown cannot drop pending changes (#504).
-			if err := a.flushSettings(); err != nil {
-				log.Printf("settings: flush on close: %v", err)
-			}
-			a.quitting = true
-			a.blurResume, a.blurPip = nil, false
-			a.unregisterBossKey()
-			a.unregisterGlobalPlayKey()
-			a.stopStealth()
-			stopReleases()
-			a.stopMainWatch()
-			a.cancelTrayMemoryTrim()
-			a.destroyTray()
-			a.hgClose()
-			a.biliClose()
-			a.neteaseClose()
-			a.fqClose()
-			a.cancelUpdate()
-			a.cancelAllActiveTransfers()
-			a.keepWatched()
-			if a.hub != nil {
-				_ = a.hub.Flush()
-			}
-			a.preload.close()
-			a.clipPreload.close()
-			a.closeLiveRoom()
-			if a.watchTimer != nil {
-				a.watchTimer.Stop()
-				a.watchTimer = nil
-			}
-			a.cancelLogin()
-			a.web.closed = true
-			a.web.destroy()
-			a.guestSigner.closed = true
-			a.destroyGuestLiveSigner()
-			for _, p := range a.pages {
-				for _, s := range p.list {
-					a.release(s)
-				}
-			}
-			if a.ext.release != nil {
-				a.ext.release()
-				a.ext.release = nil
-			}
-			a.mainVideo.hide()
-			a.closeAISubSession()
-			a.setPip(false)
-		})
+		a.win.OnClosed(a.shutdownBeforeDestroy)
 		a.win.OnLeaveFullScreen(func() {
 			a.syncAlwaysOnTop()
 		})

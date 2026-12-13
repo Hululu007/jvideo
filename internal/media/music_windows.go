@@ -22,6 +22,7 @@ type Music struct {
 	p       *audio.Player
 	norm    *atomic.Bool // 音量均衡, read by the decoder ahead of the player
 	release func()
+	group   *playbackGroup
 
 	mu     sync.Mutex
 	vol    float64
@@ -36,6 +37,11 @@ type Music struct {
 // has read its head. It loops over [start, end), end 0 or before start
 // meaning to its end. Play starts it.
 func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, end time.Duration) (*Music, error) {
+	ctx, finish := playback.opening(ctx)
+	if finish == nil {
+		return nil, context.Canceled
+	}
+	defer finish()
 	if source == "" {
 		return nil, errors.New("media: empty music address")
 	}
@@ -44,16 +50,23 @@ func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, en
 	if err != nil {
 		return nil, err
 	}
+	stop := context.AfterFunc(ctx, release)
 	dec, err := openAudioDecoder(proxyURL)
+	stop()
 	if err != nil {
 		release()
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		release()
+		dec.Close()
 		return nil, err
 	}
 	norm := &atomic.Bool{}
 	norm.Store(opts.LoudnessNorm)
 	proc := NewLoudnessProcessor()
 	proc.Reset(sampleRate, 2, opts.Loudness)
-	p := audio.NewPlayer(&levelledAudio{AudioDecoder: dec, proc: proc, on: norm})
+	p := newAudioPlayer(&levelledAudio{AudioDecoder: dec, proc: proc, on: norm})
 	start = max(0, start)
 	if end <= start {
 		end = 0
@@ -69,7 +82,7 @@ func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, en
 	if start > 0 {
 		p.Seek(start)
 	}
-	m := &Music{p: p, norm: norm, release: release, vol: 1, loop: true}
+	m := &Music{p: p, norm: norm, release: release, group: playback, vol: 1, loop: true}
 	p.OnEnd(func() {
 		m.mu.Lock()
 		if m.closed || m.loop {
@@ -85,6 +98,11 @@ func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, en
 		}
 	})
 	m.apply()
+	if !m.group.add(m, m.Close) {
+		m.group = nil
+		m.Close()
+		return nil, context.Canceled
+	}
 	return m, nil
 }
 
@@ -226,6 +244,9 @@ func (m *Music) Close() {
 	}
 	m.closed = true
 	m.mu.Unlock()
-	m.p.Close() // closes the decoder
 	m.release()
+	m.p.Close()
+	if m.group != nil {
+		m.group.done(m)
+	}
 }
