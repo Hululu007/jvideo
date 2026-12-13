@@ -91,6 +91,7 @@ fork 和原作者、margbug01 的仓库在同一个 GitHub fork 网络里，提�
    `download.imfourj.cn`，应用内更新随即可见。
 4. 官网自动更新：发版完成、`website/` 或 `CHANGELOG.md` 合并到 `main`、以及每天定时，`pages.yml` 都会同时发布
    GitHub Pages 和国内官网 `jvideo.imfourj.cn`，并核对线上版本号。`./scripts/deploy-website.sh` 只作手动兜底。
+   更新记录里的新字由 `website/extra_font.py` 在构建时自动补进字体，本机手动发布需先装 `fonttools` 和 `brotli`。
 
 国内镜像依赖仓库 Secrets `JVIDEO_MIRROR_HOST`、`JVIDEO_MIRROR_SSH_KEY`、`JVIDEO_MIRROR_SSH_KNOWN_HOSTS`，
 以及服务器上的受限部署闸门 `/usr/local/libexec/jvideo-download-gate`（提供 `publish-stable` 推安装包、`publish-site` 推官网静态文件；
