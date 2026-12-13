@@ -21,6 +21,11 @@ func (d *delayedPCM) Read(buf []float32) (int, error) {
 }
 
 func TestWindowsSplitWaitsForStarvedAudio(t *testing.T) {
+	// Without an audio output, as on a CI runner, restoreNative would take
+	// over before the wait under test. mygo's null device still keeps time.
+	outputErr := splitOutputErr
+	splitOutputErr = func() error { return nil }
+	t.Cleanup(func() { splitOutputErr = outputErr })
 	l, _ := reenteringLive(t)
 	dec := &delayedPCM{silentPCMDecoder{frames: 10 * sampleRate}, make(chan struct{})}
 	release := sync.OnceFunc(func() { close(dec.ready) })

@@ -70,6 +70,11 @@ type splitAudio struct {
 	resumed resumeWatch
 }
 
+// splitOutputErr tells why the split sound has no output to play through:
+// restoreNative then hands it back to Media Foundation. Tests replace it, as
+// a CI runner has no audio output.
+var splitOutputErr = audio.Err
+
 const (
 	// splitMute is how long the sound may stand while the picture plays
 	// before the stream's own sound takes over (restoreNative). A segment
@@ -618,7 +623,7 @@ func (l *Live) restoreNative(old *ui.VideoPlayer, oldErr error) bool {
 
 	s := l.split
 	if l.vp != old || s == nil || s.native == "" || l.restoreFailed ||
-		!s.failed() && audio.Err() == nil && oldErr == nil {
+		!s.failed() && splitOutputErr() == nil && oldErr == nil {
 		l.mu.Unlock()
 		return false
 	}
