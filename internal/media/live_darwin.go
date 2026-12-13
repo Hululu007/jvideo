@@ -734,6 +734,8 @@ func (l *Live) markAudioOnly() {
 // Player returns nil on macOS, where Live presents through AVPlayerLayer or
 // AVPlayerItemVideoOutput rather than mygo/ui/video.
 func (l *Live) Player() *ui.VideoPlayer        { return nil }
+func (l *Live) SourcePlayer() *SourcePlayer    { return nil }
+func (l *Live) UsedSourceReader() bool         { return false }
 func (l *Live) StandbyPlayer() *ui.VideoPlayer { return nil }
 func (l *Live) Restoring() bool                { return false }
 func (l *Live) RestoreErr() error              { return nil }
