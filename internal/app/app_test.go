@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"image"
@@ -1562,6 +1563,39 @@ func TestDMReplyVerifyTriggersPromptAndRetryCallback(t *testing.T) {
 	tt.Frame()
 	if d.sendError != "验证已完成，请再点发送" || !tt.HasText("验证已完成，请再点发送") {
 		t.Fatalf("after verify done: error = %q, UI = %q", d.sendError, tt.Texts())
+	}
+}
+
+// A challenge that came with the receipt runs in the verification window. It
+// keeps the draft and never sends the message again by itself (#638).
+func TestDMReplyChallengeKeepsDraft(t *testing.T) {
+	for _, tc := range []struct{ name, result, want string }{
+		{"passed", "true", "验证已完成，请再点发送"},
+		{"failed", "false", "私信验证未完成，请在抖音 App 查看提示后再试"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := withRoots(&app{pages: []*page{stub("推荐", 1)}, posted: make(chan func(), 8)})
+			a.web.a = a
+			a.web.openFn = func(string) error { return nil }
+			a.web.destroyFn = func() {}
+			a.web.evalFn = func(context.Context, string) ([]byte, error) { return []byte(tc.result), nil }
+			d := &dms{open: 0, draft: "你好", chats: []dy.Chat{{ID: "single", ShortID: 1, Peer: dy.User{Name: "甲"}}}}
+			a.dms = d
+			var attempts atomic.Int32
+			a.sendDM = func(dy.Chat, string) (dy.Message, error) {
+				attempts.Add(1)
+				return dy.Message{}, &dy.IMVerifyError{}
+			}
+			a.sendDirectMessage(d)
+			pumpUntil(t, a, func() bool { return a.loginOpen })
+			if d.sendError != "需要完成验证，验证后请再点发送" {
+				t.Fatalf("while verifying: error = %q", d.sendError)
+			}
+			pumpUntil(t, a, func() bool { return !a.loginOpen })
+			if d.sendError != tc.want || d.draft != "你好" || d.sending || attempts.Load() != 1 {
+				t.Fatalf("error = %q, draft = %q, sending = %v, attempts = %d", d.sendError, d.draft, d.sending, attempts.Load())
+			}
+		})
 	}
 }
 

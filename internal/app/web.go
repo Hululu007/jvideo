@@ -54,7 +54,7 @@ type web struct {
 }
 
 const (
-	douyinHome = "https://www.douyin.com/user/self" // no video plays there; logged out, it shows the login
+	douyinHome = dy.LoginURL // no video plays there; logged out, it shows the login
 	webIdle    = 10 * time.Second
 )
 
@@ -1334,6 +1334,14 @@ func (a *app) verify(path string, retry func()) {
 // an active verification panel) so callers can pause automatic retries until
 // retry or onCancel runs (#421).
 func (a *app) verifyFor(key any, path string, retry, onCancel func()) bool {
+	return a.verifyPanel(key, path, retry, onCancel, func(ctx context.Context, gen int) bool {
+		return a.passVerification(ctx, gen, path)
+	})
+}
+
+// verifyPanel shows the verification window and runs verify in it. path is what
+// verifyFor asks for instead once a missing WebView2 runtime is installed.
+func (a *app) verifyPanel(key any, path string, retry, onCancel func(), verify func(context.Context, int) bool) bool {
 	if a.loginOpen {
 		if a.login.verify && a.login.stop != nil { // one verification open already: runs this too once passed
 			if key != nil && slices.ContainsFunc(a.login.retry, func(r verifyRetry) bool { return r.key == key }) {
@@ -1377,7 +1385,7 @@ func (a *app) verifyFor(key any, path string, retry, onCancel func()) bool {
 			case <-time.After(500 * time.Millisecond):
 			}
 		}
-		passed := a.passVerification(ctx, gen, path)
+		passed := verify(ctx, gen)
 		if passed && a.c != nil {
 			a.c.SyncCookies()
 			_ = a.c.RefreshGuard()
