@@ -5,6 +5,7 @@
 更新记录取自仓库根目录的 CHANGELOG.md（并以镜像 latest.json 的 body 补齐最新版），
 所以官网展示的版本与更新内容始终和镜像上真正能下载到的版本一致。
 镜像暂时不可用时，保留 index.html 里写好的版本，并用 CHANGELOG.md 刷新更新记录。
+最后为更新记录里的新字生成补充字体（见 extra_font.py）。
 """
 import html as html_lib
 import json
@@ -13,6 +14,8 @@ import shutil
 import sys
 import urllib.request
 from pathlib import Path
+
+from extra_font import add_extra_font
 
 MIRROR = "https://download.imfourj.cn/jvideo"
 SRC = Path(__file__).resolve().parent
@@ -338,6 +341,11 @@ def main():
     if merged:
         page_html = inject_changelog(page_html, merged)
     page.write_text(page_html, "utf-8")
+
+    try:
+        print(f"补充字体：{add_extra_font(out)} 字")
+    except Exception as e:  # noqa: BLE001  缺字时浏览器会用系统字体，不应阻断发布
+        print(f"::warning::补充字体生成失败，部分文字会使用系统字体：{e}")
 
 
 if __name__ == "__main__":
