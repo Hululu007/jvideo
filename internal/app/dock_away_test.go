@@ -162,3 +162,25 @@ func TestDockAwayBrowse(t *testing.T) {
 		t.Fatal("关闭 did not clear both auto-hide settings")
 	}
 }
+
+func TestDockAwayBiliImmersiveKeepsEdgeDock(t *testing.T) {
+	t.Parallel()
+	a, tt, _ := newBiliTestApp(t, &stubBiliService{})
+	a.switchMode(modeBili)
+	a.biliWatchLayout = "immersive"
+	a.dockAwayMode = dockAwayAlways
+	a.bili.player = &biliPlayer{pl: players{vp: &fakeHGVideoPlayer{dur: time.Minute}}}
+	a.bili.stack = []*biliPage{{kind: biliPagePlayer}}
+	tt.SetSize(1280, 900)
+	tt.Frame()
+	if !a.biliImmersiveStage(nil) {
+		t.Fatal("expected immersive Bili stage")
+	}
+	tt.Move(4, 400)
+	tt.Frame()
+	tt.Advance(dockDwell + 50*time.Millisecond)
+	tt.Frame()
+	if !a.edge.open {
+		t.Fatal("left edge did not open mode dock in Bili immersive watch with dockAwayAlways")
+	}
+}

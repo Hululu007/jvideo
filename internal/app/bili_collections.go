@@ -145,6 +145,9 @@ func (a *app) biliMineCollectionsBody(c *ui.Context, b *biliApp, m *biliMineStat
 		}
 	})
 	active := m.activeCollection
+	if active == nil || active.videos == nil {
+		return
+	}
 	col, list := active.Collection, active.videos
 	key := fmt.Sprintf("collection:%t:%d", col.Season, col.ID)
 	if len(list.items) > 0 {

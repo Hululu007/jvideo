@@ -90,3 +90,29 @@ func TestWindowsSourceReaderLateRejection(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowsSourceReaderDefersToActiveRestore(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		isolatePlayback(t)
+		vp, err := ui.NewVideoPlayer(&rejectedVideo{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := newLive(vp, nil, true, StreamOptions{})
+		defer l.Close()
+		calls := 0
+		l.fallback = &readerFallback{open: func(context.Context) (*Live, error) {
+			calls++
+			return nil, errors.New("unexpected fallback during restore")
+		}}
+		l.restore = &nativeRestore{since: time.Now()}
+		cause := errors.New("video: Media Foundation could not play the video (error 4, 0xc00d5212)")
+		if l.retryReader(vp, cause) {
+			t.Fatal("retryReader preempted an active standby restore")
+		}
+		synctest.Wait()
+		if calls != 0 || l.UsedSourceReader() || l.restore == nil {
+			t.Fatalf("calls=%d used=%v restore=%v", calls, l.UsedSourceReader(), l.restore)
+		}
+	})
+}

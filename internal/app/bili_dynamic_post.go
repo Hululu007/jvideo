@@ -44,7 +44,7 @@ func (a *app) biliDynamicPostView(c *ui.Context, b *biliApp, page *biliPage) {
 	v, state := page.video, page.post
 	p := v.Dynamic
 	winW, _ := a.roomSize(c)
-	inset, pad := biliPageInset(winW), float32(20)
+	inset, pad := pageMargin(winW-a.pageLeft()), float32(20)
 	if winW < 900 {
 		inset, pad = 8, 12
 	}

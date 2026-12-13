@@ -168,9 +168,11 @@ func (p *SourcePlayer) Seek(at time.Duration) {
 	p.err, p.ended = p.VideoPlayer.Err(), p.VideoPlayer.Ended()
 	if p.err == nil {
 		p.pos = p.VideoPlayer.Position()
-		p.end = p.dec.at + p.dec.current.Duration
-		p.bitmap.Update(p.dec.current.Image)
-		p.pictures++
+		if p.dec.current.Image != nil {
+			p.end = p.dec.at + p.dec.current.Duration
+			p.bitmap.Update(p.dec.current.Image)
+			p.pictures++
+		}
 	}
 }
 

@@ -62,7 +62,7 @@ func (l *Live) retryReader(old *ui.VideoPlayer, cause error) bool {
 	}
 	l.mu.Lock()
 	r := l.fallback
-	if l.closed || l.vp != old || r == nil {
+	if l.closed || l.vp != old || r == nil || l.restore != nil {
 		l.mu.Unlock()
 		return false
 	}
