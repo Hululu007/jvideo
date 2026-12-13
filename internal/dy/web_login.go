@@ -2,6 +2,9 @@ package dy
 
 import "encoding/json"
 
+// LoginURL shows the login prompt when a session is absent.
+const LoginURL = "https://www.douyin.com/user/self"
+
 // PassportVerifyJS invokes Douyin's bundled passport second-verification SDK
 // (uc_account_verify) on a full Douyin page using the raw
 // x-tt-verify-passport-decision header returned by the gateway. Douyin's global

@@ -3,11 +3,58 @@
 package media
 
 import (
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/egoist/mygo/audio"
 )
+
+type delayedPCM struct {
+	silentPCMDecoder
+	ready chan struct{}
+}
+
+func (d *delayedPCM) Read(buf []float32) (int, error) {
+	<-d.ready
+	return d.silentPCMDecoder.Read(buf)
+}
+
+func TestWindowsSplitWaitsForStarvedAudio(t *testing.T) {
+	// Without an audio output, as on a CI runner, restoreNative would take
+	// over before the wait under test. mygo's null device still keeps time.
+	outputErr := splitOutputErr
+	splitOutputErr = func() error { return nil }
+	t.Cleanup(func() { splitOutputErr = outputErr })
+	l, _ := reenteringLive(t)
+	dec := &delayedPCM{silentPCMDecoder{frames: 10 * sampleRate}, make(chan struct{})}
+	release := sync.OnceFunc(func() { close(dec.ready) })
+	t.Cleanup(release)
+	ap := audio.NewPlayer(dec)
+	ap.SetVolume(0)
+	start := time.Now().Add(-300 * time.Millisecond)
+	l.split = &splitAudio{split: fakeSplitSource{dur: 10 * time.Second}, native: "fallback", p: ap, playAt: start, lastAAt: start}
+	l.Play()
+	vp := l.Player()
+	vp.Seek(300 * time.Millisecond)
+	ap.Play()
+	l.Sync()
+	if vp.Playing() || !ap.Playing() {
+		t.Fatal("starved audio must keep reading while the picture waits")
+	}
+	l.Sync()
+	if vp.Playing() || ap.Position() != 0 {
+		t.Fatal("waiting for data advanced the picture or skipped audio")
+	}
+	release()
+	for deadline := time.Now().Add(2 * time.Second); !vp.Playing() && time.Now().Before(deadline); {
+		l.Sync()
+		time.Sleep(time.Millisecond)
+	}
+	if !vp.Playing() || ap.Position() < vp.Position()-splitLeadResume {
+		t.Fatalf("playback did not resume in sync at video %v, sound %v", vp.Position(), ap.Position())
+	}
+}
 
 func TestWindowsSplitSeekWaitsForMovingPicture(t *testing.T) {
 	l, _ := reenteringLive(t)

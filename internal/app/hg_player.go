@@ -2561,6 +2561,7 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 		widths[hgBarSplit] = 0
 		widths[hgBarPip] = 0
 		widths[hgBarExt] = 0
+		widths[hgBarShare] = 0
 		widths[hgBarRotate] = 0
 	}
 	show := fitBar(w-fit.width(), base, widths[:])
@@ -2649,6 +2650,9 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 				if show[hgBarExt] {
 					a.extPlayerButton(c, "hg-ext", a.hgHandoff)
 				}
+				if show[hgBarShare] && iconButton(c.Key("hg-share"), iconShare, 16, white, "分享").Clicked() {
+					a.hgOpenShare(hp.series, hp.episodeNumber(hp.epIdx))
+				}
 				if show[hgBarSplit] {
 					a.splitButton(c)
 				}
@@ -2701,8 +2705,9 @@ const (
 	hgBarSubtitle
 	hgBarDanmakuSet
 	hgBarClear
+	hgBarShare    // also in the drawer when space is tight
 	hgBarInput
-	hgBarDownload // 下载这一集 (#315), first to give way: 选集's 下载全部 and the shortcut also save
+	hgBarDownload // 下载这一集 (#315), also in 选集 and on V
 	hgBarStealth  // 隐身模式 (#370), gives way on narrow stages before 弹幕 input
 	hgBarRotate
 	hgBarItems
@@ -2711,7 +2716,7 @@ const (
 // hgBarWidth is how much of the bar each takes with the gap before it, as
 // laid out (measured 2026-11-29; the definition's as barWidth's, 1080P; the
 // 弹幕 input as Douyin's barInput).
-var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 36, 49, 49, 36, 76, 49, 34, 73, 270, 36, 36, rotationButtonSize + 4}
+var hgBarWidth = [hgBarItems]float32{70, 49, 36, 36, 36, 36, 49, 49, 36, 76, 49, 34, 73, 36, 270, 36, 36, rotationButtonSize + 4}
 
 // hgBarBase is what the bar always shows: padding, play, the time, the
 // volume, the two fills, gaps, the least room between.
@@ -3030,10 +3035,11 @@ func (a *app) hgEpisodeDrawer(c *ui.Context, h *hgApp, hp *hgPlayer) {
 					meta = fmt.Sprintf("全 %d 集", len(hp.episodes))
 				}
 				if meta != "" {
-					ui.Text(c, tl(meta)).FontSize(12).TextColor(pal.muted).SingleLine().Grow(1)
+					ui.Text(c, tl(meta)).FontSize(12).TextColor(pal.muted).SingleLine().Grow(1).Shrink(1).MinWidth(0)
 				} else {
 					ui.Spacer(c)
 				}
+				a.hgShareButton(c, "hg-drawer-share", hp.series, hp.episodeNumber(hp.epIdx))
 				a.hgDownloadAllPill(c, hp)
 				if hp.series.ID != "" {
 					favLabel := onOff(fav, "已追剧", "追剧")

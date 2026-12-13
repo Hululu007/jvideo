@@ -2,6 +2,7 @@ package dy
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -34,6 +35,9 @@ func TestChatDecode(t *testing.T) {
 		bytes(2, msg(1, 1, `{"tips":"火花当天重燃 {{0}}","template":[{"key":0,"name":"去聊天"}]}`, 1500)).
 		bytes(2, msg(7, 2, `{"text":"你好"}`, 2000)).
 		bytes(2, msg(7, 1, `{"text":"在的"}`, 3000)).
+		bytes(2, msg(27, 1, `{}`, 3100)).
+		bytes(2, msg(30, 1, `{}`, 3200)).
+		bytes(2, msg(150, 2, `{"name":"旅行.pdf"}`, 3300)).
 		bytes(2, msg(70, 2, `{"actions":{}}`, 4000)).
 		bytes(2, msg(8, 2, `{"aweType":800,"itemId":"7097473243912621351","content_title":"猫 ","cover_url":{"url_list":["https://p/c.jpg"]}}`, 5000)).
 		bytes(2, msg(8, 1, `{"aweType":800,"itemId":"7097473243912621352","content_title":""}`, 6000)).
@@ -48,6 +52,9 @@ func TestChatDecode(t *testing.T) {
 		{Mine: true, Tip: true, Text: "火花当天重燃 去聊天", Time: time.UnixMilli(1500)},
 		{Text: "你好", Time: time.UnixMilli(2000)},
 		{Mine: true, Text: "在的", Time: time.UnixMilli(3000)},
+		{Mine: true, Text: "[图片]", Time: time.UnixMilli(3100)},
+		{Mine: true, Text: "[视频]", Time: time.UnixMilli(3200)},
+		{Text: "[文件] 旅行.pdf", Time: time.UnixMilli(3300)},
 		{Text: "[分享或卡片，请在抖音里查看]", Time: time.UnixMilli(4000)},
 		{Text: "[视频] 猫", Share: Share{ID: "7097473243912621351", Title: "猫", Cover: "https://p/c.jpg"}, Time: time.UnixMilli(5000)},
 		{Mine: true, Text: "[视频]", Share: Share{ID: "7097473243912621352"}, Time: time.UnixMilli(6000)},
@@ -412,17 +419,32 @@ func TestChatDecodeMetadata(t *testing.T) {
 	}
 }
 
+type imTestWeb struct {
+	fakeWeb
+	send func([]byte) (imSendReply, error)
+}
+
+func (w *imTestWeb) Eval(_ context.Context, js string) ([]byte, error) {
+	line, _, _ := strings.Cut(js, ";\n")
+	var raw []byte
+	if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "const payload = ")), &raw); err != nil {
+		return nil, err
+	}
+	reply, err := w.send(raw)
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(reply)
+}
+
 func TestSendDirectMessage(t *testing.T) {
 	config := t.TempDir()
 	t.Setenv("APPDATA", config)
 	t.Setenv("XDG_CONFIG_HOME", config)
 	t.Setenv("HOME", config)
-	chat := Chat{ID: "0:1:1:2", ShortID: 92837465123456789, InboxType: 3, Ticket: "ticket"}
+	chat := Chat{ID: "0:1:1:2", ShortID: 92837465123456789, InboxType: 3, Ticket: "ticket", ownerUID: "1"}
 	messageResponse := func(id, status uint64, extra string) pb {
 		return pb(nil).uint(3, 0).bytes(6, pb(nil).bytes(100, pb(nil).uint(1, id).uint(3, status).str(6, extra)))
-	}
-	webResponse := func(b pb) string {
-		return fmt.Sprintf(`{"http":200,"b64":%q}`, base64.StdEncoding.EncodeToString(b))
 	}
 	decode := func(t *testing.T, raw []byte) map[int]field {
 		t.Helper()
@@ -436,8 +458,26 @@ func TestSendDirectMessage(t *testing.T) {
 		}
 		return byNumber
 	}
-	w := &fakeWeb{replies: []string{webResponse(messageResponse(123, 0, ""))}, cookies: []Cookie{{Name: "sessionid", Value: "synced"}}}
+	var raw []byte
+	var attempts int
+	var verify, passport bool
+	status, reply := 200, messageResponse(123, 0, "")
+	w := &imTestWeb{send: func(request []byte) (imSendReply, error) {
+		attempts++
+		raw = request
+		r := imSendReply{HTTP: status, Body: reply}
+		if passport {
+			r.Passport = `{"account_flow":"verify","event_params":{"verify_scene":"/v1/message/send"}}`
+		}
+		if verify {
+			r.Captcha = "required"
+		}
+		return r, nil
+	}}
+	w.cookies = []Cookie{{Name: "sessionid", Value: "test"}}
 	c := &Client{web: w}
+	c.login.Store(&login{cookie: "sessionid=test"})
+	chat.ownerSession = imSession(c.cookies())
 	var previousID string
 	for _, group := range []bool{false, true} {
 		ch, conversationType := chat, uint64(1)
@@ -449,23 +489,8 @@ func TestSendDirectMessage(t *testing.T) {
 		if err != nil || !m.Mine || m.Text != text || m.Time.IsZero() {
 			t.Fatalf("send = %+v, %v", m, err)
 		}
-		if got := c.requestCookies().cookie; !strings.Contains(got, "sessionid=synced") {
-			t.Fatalf("sending did not sync cookies: %q", got)
-		}
-		if len(w.scripts) != int(conversationType) {
-			t.Fatalf("group=%v: got %d Eval calls", group, len(w.scripts))
-		}
-		js := w.scripts[len(w.scripts)-1]
-		const prefix = "const [payloadB64] = "
-		args, _, _ := strings.Cut(strings.TrimPrefix(js, prefix), ";")
-		var payload []string
-		if !strings.Contains(js, "https://imapi.douyin.com/v1/message/send?") || strings.Count(js, "fetch(") != 1 ||
-			json.Unmarshal([]byte(args), &payload) != nil || len(payload) != 1 {
-			t.Fatalf("unexpected send script: %s", js)
-		}
-		raw, err := base64.StdEncoding.DecodeString(payload[0])
-		if err != nil {
-			t.Fatal(err)
+		if attempts != int(conversationType) {
+			t.Fatalf("group=%v: got %d attempts", group, attempts)
 		}
 		env := decode(t, raw)
 		if env[1].v != 100 || env[2].v != 10000+conversationType || env[6].v != ch.InboxType {
@@ -496,37 +521,70 @@ func TestSendDirectMessage(t *testing.T) {
 		}
 	}
 
+	const restricted = `{"status_code":8610,"tips":"","status_msg":{"msg_type":2,"msg_content":{"tips":"","template":[]}},"raw_check_code":2,"decision_conf":"","identity_verification_decision":""}`
+	const restriction = "私信发送受限（8610），请在抖音 App 查看提示或稍后再试"
+	const unconfirmed = "私信发送结果未确认，请稍后刷新私信确认"
 	for _, tc := range []struct {
-		name, response, want string
-		wantErr              error
+		name, want string
+		response   pb
+		httpCode   int
+		verify     bool
+		passport   bool
+		wantErr    error
 	}{
-		{name: "extra refusal", response: webResponse(messageResponse(123, 0, `{"status_code":9,"status_msg":"blocked"}`)), want: "blocked"},
-		{name: "8101", response: webResponse(messageResponse(123, 0, `{"status_code":8101}`))},
-		{name: "7174", response: webResponse(messageResponse(123, 0, `{"status_code":7174}`))},
-		{name: "HTTP login", response: `{"http":401}`, wantErr: ErrNeedLogin},
-		{name: "outer login", response: webResponse(pb(nil).uint(3, 8)), wantErr: ErrNeedLogin},
-		{name: "extra login", response: webResponse(messageResponse(0, 0, `{"status_code":8}`)), wantErr: ErrNeedLogin},
-		{name: "verify", response: `{"http":200,"b64":"","verify":true}`, wantErr: ErrVerify},
-		{name: "empty response", response: webResponse(nil), want: "抖音返回空响应，请稍后刷新私信确认"},
-		{name: "HTTP error", response: `{"http":503}`, want: "私信发送失败（HTTP 503）"},
-		{name: "outer refusal", response: webResponse(pb(nil).uint(3, 9).str(4, "refused")), want: "refused"},
-		{name: "missing body", response: webResponse(pb(nil).uint(3, 0)), want: "私信发送结果未确认，请稍后刷新私信确认"},
-		{name: "plain extra", response: webResponse(messageResponse(123, 0, "发送频率过快")), want: "发送频率过快"},
-		{name: "message refusal", response: webResponse(messageResponse(0, 5, "")), want: "私信发送被拒绝（状态 5）"},
+		{name: "638 JSON", response: pb(restricted), want: restriction},
+		{name: "638 check", response: messageResponse(0, 3, restricted), want: restriction},
+		{name: "638 outer", response: pb(nil).uint(3, 9).str(4, restricted), want: restriction},
+		{name: "638 HTTP", httpCode: 403, response: pb(restricted), want: restriction},
+		{name: "nested tip", response: messageResponse(0, 3, `{"status_code":8610,"status_msg":{"msg_content":{"tips":"请前往{{1}}验证","template":[{"key":1,"name":"抖音"}]}}}`), want: "请前往抖音验证"},
+		{name: "JSON login", response: pb(`{"status_code":8}`), wantErr: ErrNeedLogin},
+		{name: "decision", response: messageResponse(0, 3, `{"status_code":8610,"decision_conf":"{\"type\":\"verify\"}"}`), wantErr: ErrVerify},
+		{name: "passport decision", response: pb(`{"status_code":8610,"identity_verification_decision":{"account_flow":"verify","verify_from":"verify_center"}}`), wantErr: ErrVerifyPassport},
+		{name: "no ack", response: pb(`{"status_code":0}`), want: unconfirmed},
+		{name: "broken JSON", response: pb(`{"status_code":`), want: unconfirmed},
+		{name: "broken protobuf", response: pb{3}, want: unconfirmed},
+		{name: "self visible", response: messageResponse(123, 4, ""), want: "这条私信仅自己可见，对方未收到"},
+		{name: "extra refusal", response: messageResponse(123, 0, `{"status_code":9,"status_msg":"blocked"}`), want: "blocked"},
+		{name: "8101", response: messageResponse(123, 0, `{"status_code":8101}`)},
+		{name: "7174", response: messageResponse(123, 0, `{"status_code":7174}`)},
+		{name: "HTTP login", httpCode: 401, wantErr: ErrNeedLogin},
+		{name: "outer login", response: pb(nil).uint(3, 8), wantErr: ErrNeedLogin},
+		{name: "extra login", response: messageResponse(0, 0, `{"status_code":8}`), wantErr: ErrNeedLogin},
+		{name: "verify", verify: true, wantErr: ErrVerify},
+		{name: "identity", httpCode: 403, passport: true, wantErr: ErrVerifyPassport},
+		{name: "empty response", want: "抖音返回空响应，请稍后刷新私信确认"},
+		{name: "HTTP error", httpCode: 503, want: "私信发送失败（HTTP 503）"},
+		{name: "outer refusal", response: pb(nil).uint(3, 9).str(4, "refused"), want: "refused"},
+		{name: "missing body", response: pb(nil).uint(3, 0), want: "私信发送结果未确认，请稍后刷新私信确认"},
+		{name: "plain extra", response: messageResponse(123, 0, "发送频率过快"), want: "发送频率过快"},
+		{name: "message refusal", response: messageResponse(0, 5, ""), want: "私信发送被拒绝（状态 5）"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			w := &fakeWeb{replies: []string{tc.response, webResponse(messageResponse(123, 0, ""))}}
-			c := &Client{web: w}
+			attempts, reply, verify, status = 0, tc.response, tc.verify, tc.httpCode
+			passport = tc.passport
+			if status == 0 {
+				status = 200
+			}
 			_, err := c.SendDirectMessage(chat, "hi")
 			if tc.want == "" && !errors.Is(err, tc.wantErr) || tc.want != "" && (err == nil || err.Error() != tc.want) {
 				t.Fatalf("send error = %v, want %q %v", err, tc.want, tc.wantErr)
 			}
-			if len(w.scripts) != 1 {
-				t.Fatalf("attempts = %d, want 1", len(w.scripts))
+			if tc.wantErr == ErrVerify {
+				var challenge *IMVerifyError
+				want := base64.StdEncoding.EncodeToString([]byte(`{"type":"verify"}`))
+				if tc.verify {
+					want = "required"
+				}
+				if !errors.As(err, &challenge) || challenge.parameters != want || challenge.uid != chat.ownerUID {
+					t.Fatal("missing or altered IM verification challenge")
+				}
+			}
+			if attempts != 1 {
+				t.Fatalf("attempts = %d, want 1", attempts)
 			}
 		})
 	}
-	w.scripts = nil
+	attempts = 0
 	for _, tc := range []struct {
 		chat       Chat
 		text, want string
@@ -539,11 +597,15 @@ func TestSendDirectMessage(t *testing.T) {
 			t.Fatalf("validation error = %v, want %q", err, tc.want)
 		}
 	}
-	if len(w.scripts) != 0 {
-		t.Fatalf("validation made %d attempts", len(w.scripts))
+	if attempts != 0 {
+		t.Fatalf("validation made %d attempts", attempts)
 	}
-	if _, err := (&Client{}).SendDirectMessage(chat, "hi"); !errors.Is(err, errNoWeb) {
-		t.Fatalf("without a signing page: %v", err)
+	w.cookies[0].Value = "other"
+	if _, err := c.SendDirectMessage(chat, "hi"); !errors.Is(err, ErrNeedLogin) || attempts != 0 {
+		t.Fatalf("changed web account: %v, attempts %d", err, attempts)
+	}
+	if _, err := (&Client{}).SendDirectMessage(chat, "hi"); !errors.Is(err, ErrNeedLogin) {
+		t.Fatalf("without a login: %v", err)
 	}
 }
 
