@@ -15,6 +15,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/media"
+	"douyin/internal/netease"
 )
 
 // The player's keys are Douyin's web player's: → or D tapped goes on 5 s;
@@ -694,5 +695,144 @@ func TestSpaceNonShortVideoInstantToggle(t *testing.T) {
 	tt.Frame()
 	if a.hg.player.paused || len(a.likeHearts) != 0 {
 		t.Fatalf("Hongguo second Space: paused=%v likeHearts=%+v", a.hg.player.paused, a.likeHearts)
+	}
+}
+
+func TestShortcutSeekStartBindings(t *testing.T) {
+	t.Parallel()
+	if got := english("回到开头 00:00"); hasHan(got) || !strings.Contains(got, "00:00") {
+		t.Fatalf("English indicator = %q", got)
+	}
+	defaults := resolveKeys(nil)
+	for id := range actCount {
+		for _, k := range keyActions[id].keys {
+			if owners := keyOwners(&defaults, id, actNone, k); len(owners) != 0 {
+				t.Errorf("%s default %v also bound to %v", keyActions[id].id, k, owners)
+			}
+		}
+	}
+	if b := resolveKeys(map[string]string{"clear": "0"}); len(b[actSeekStart].combos) != 0 || b[actClear].name != "0" {
+		t.Fatal("new default stole a custom 0 binding")
+	}
+
+	a, tt, s := newPlayingShortVideo(t)
+	s.dec.done.Store(int64(42 * time.Second))
+	tt.Key(ui.Cmd, ui.Key0)
+	tt.Frame()
+	if s.seeking || tt.HasText("回到开头") {
+		t.Fatal("window zoom reset triggered seek")
+	}
+	tt.Key(0, ui.Key0)
+	tt.Frame()
+	if !s.seeking || s.seekTarget != 0 || !tt.HasText("回到开头") || !tt.HasText("00:00") {
+		t.Fatalf("0: seeking=%v target=%v texts=%q", s.seeking, s.seekTarget, tt.Texts())
+	}
+	s.seeking = false
+	if err := tt.Click("搜索"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Key(0, ui.Key0)
+	tt.Type("0")
+	tt.Frame()
+	if s.seeking || a.query != "0" {
+		t.Fatalf("typing 0: seeking=%v query=%q", s.seeking, a.query)
+	}
+}
+
+func TestShortcutSeekStartShortVideos(t *testing.T) {
+	t.Parallel()
+	a, _, s := newPlayingShortVideo(t)
+	tt := ui.NewTester(func(c *ui.Context) { a.playerKeys(c, false, false) }, 800, 450)
+	for _, tc := range []struct {
+		video dy.Video
+		want  bool
+	}{
+		{dy.Video{ID: "clip"}, true},
+		{dy.Video{ID: localIDPrefix + "clip"}, true},
+		{dy.Video{Live: &dy.Live{}}, false},
+		{dy.Video{Album: &dy.PhotoAlbum{Photos: []dy.Photo{{}, {}}}}, false},
+	} {
+		a.mode, s.v, a.indicator = modeDouyin, tc.video, indicator{}
+		s.seeking, s.seekTarget = false, 42*time.Second
+		tt.Frame()
+		tt.Key(0, ui.Key0)
+		tt.Frame()
+		if s.seeking != tc.want || (s.seekTarget == 0) != tc.want || (a.indicator.label == "回到开头") != tc.want {
+			t.Errorf("id=%q: target=%v indicator=%+v", tc.video.ID, s.seekTarget, a.indicator)
+		}
+	}
+}
+
+func TestShortcutSeekStartPip(t *testing.T) {
+	t.Parallel()
+	a, _, s := newPlayingShortVideo(t)
+	a.setPip(true)
+	pt := ui.NewTester(a.pipView, 480, 270)
+	pt.Frame()
+	a.seek(s, 42*time.Second)
+	pt.Key(0, ui.Key0)
+	pt.Frame()
+	if s.seekTarget != 0 || !pt.HasText("回到开头 00:00") {
+		t.Fatalf("pip 0: target=%v texts=%q", s.seekTarget, pt.Texts())
+	}
+}
+
+func TestShortcutSeekStartPlayers(t *testing.T) {
+	t.Parallel()
+	const mid = 42 * time.Second
+	video := map[appMode]*fakeHGVideoPlayer{}
+	player := func(mode appMode) players {
+		video[mode] = &fakeHGVideoPlayer{dur: time.Minute, pos: mid}
+		return players{vp: video[mode]}
+	}
+	audio := &fakeNeteaseAudio{dur: time.Minute}
+	audio.Seek(mid)
+	a := withRoots(&app{
+		pages:   []*page{stub("推荐", 1)},
+		hg:      &hgApp{player: &hgPlayer{pl: player(modeHongguo)}, stack: []*hgPage{{kind: hgPagePlayer}}},
+		bili:    &biliApp{player: &biliPlayer{pl: player(modeBili)}, stack: []*biliPage{{kind: biliPagePlayer}}},
+		netease: &neteaseApp{player: &neteasePlayer{current: &netease.Song{ID: 1, Name: "测试歌曲"}, audio: audio}},
+	})
+	tt := ui.NewTester(func(c *ui.Context) { a.playerKeys(c, false, false) }, 800, 450)
+	for _, mode := range []appMode{modeHongguo, modeBili, modeNetease} {
+		a.mode, a.indicator = mode, indicator{}
+		tt.Frame()
+		tt.Key(0, ui.Key0)
+		tt.Frame()
+		pos := audio.Position()
+		if mode != modeNetease {
+			pos = video[mode].Position()
+		}
+		if pos != 0 || a.indicator.label != "回到开头" || a.indicator.value != "00:00" {
+			t.Errorf("mode %v: pos=%v indicator=%+v", mode, pos, a.indicator)
+		}
+	}
+
+	a.mode = modeBili
+	vp := video[modeBili]
+	a.bindKey(actSeekStart, keyCombo{0, ui.KeyHome})
+	vp.setPos(mid)
+	tt.Frame()
+	tt.Key(0, ui.Key0)
+	tt.KeyRepeat(0, ui.KeyHome)
+	tt.Frame()
+	if vp.Position() != mid {
+		t.Fatal("old binding or auto-repeat triggered seek")
+	}
+	tt.Key(0, ui.KeyHome)
+	tt.Frame()
+	if vp.Position() != 0 {
+		t.Fatal("Home did not seek after rebinding")
+	}
+
+	a.keys = defaultBindings
+	a.bili.top().kind = biliPageLive
+	a.mode, a.indicator = modeBili, indicator{}
+	video[modeBili].setPos(mid)
+	tt.Frame()
+	tt.Key(0, ui.Key0)
+	tt.Frame()
+	if a.indicator.label != "" || video[modeBili].Position() != mid {
+		t.Errorf("bili live: unexpected seek or indicator %+v", a.indicator)
 	}
 }
