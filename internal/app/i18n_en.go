@@ -3866,4 +3866,10 @@ var enText = map[string]string{
 	"全局播放 / 暂停": "Global play / pause",
 	"暂停或继续当前播放，不隐藏窗口；在别的程序里也能按":                   "Pauses or resumes current playback without hiding the window, from other apps too",
 	"全局播放 / 暂停在别的程序里也生效，要带 %s、%s 或 %s，或者用 F1～F12": "Global play / pause works in other apps too, so it needs %s, %s or %s, or use F1–F12",
+
+	// B站关注直播 (2311b09)
+	"关注直播":             "Following live",
+	"登录查看关注直播":         "Sign in to see who’s live",
+	"只显示你关注且正在直播的 UP 主": "Only creators you follow who are live now",
+	"关注的 UP 主暂未开播":      "No one you follow is live right now",
 }

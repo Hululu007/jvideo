@@ -3310,6 +3310,16 @@ func (a *app) panelWidth(panel ui.Element, w float32) ui.Element {
 	return panel.Width(w)
 }
 
+func volumeWheel(nudge func(float64)) func(ui.InputEvent) bool {
+	return func(ev ui.InputEvent) bool {
+		delta, ok := wheelVolume(ev)
+		if ok {
+			nudge(delta)
+		}
+		return ok
+	}
+}
+
 // wheelVolume is how much a turn of the wheel, or a trackpad's swipe, ev
 // turns the sound up (above 0) or down; false for an event that turns none.
 func wheelVolume(ev ui.InputEvent) (float64, bool) {
@@ -4037,7 +4047,8 @@ func (a *app) volumeButton(c *ui.Context) {
 	// Silent is muted, or a slider dragged to zero: either way the speaker
 	// offers sound, and a click brings it back.
 	silent := a.muted || a.volume == 0
-	b := iconButton(c.Key("volume"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音"))
+	b := iconButton(c.Key("volume"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音")).
+		HandleInput(volumeWheel(a.nudgeVolume))
 	if b.Clicked() {
 		if silent {
 			if a.volume == 0 {
