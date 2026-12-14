@@ -23,6 +23,7 @@ import (
 
 	"douyin/internal/aisub"
 	"douyin/internal/bili"
+	"douyin/internal/hub"
 	"douyin/internal/netease"
 	"douyin/internal/settingsfile"
 )
@@ -68,6 +69,7 @@ func (s settings) equal(other settings) bool {
 		s.ReverseNext == other.ReverseNext &&
 		s.FollowLatest == other.FollowLatest &&
 		s.SearchVideos == other.SearchVideos &&
+		maps.Equal(s.IsolatedSearch, other.IsolatedSearch) &&
 		s.SkipLive == other.SkipLive &&
 		s.SkipAds == other.SkipAds &&
 		s.AutoHideHUD == other.AutoHideHUD &&
@@ -368,6 +370,7 @@ func (a *app) loadSettings(file string) {
 	}
 	a.autoNext, a.autoHideHUD, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
 	a.reverseNext, a.followLatest, a.searchVideos = s.ReverseNext, s.FollowLatest, s.SearchVideos
+	a.isolatedSearch = maps.Clone(s.IsolatedSearch)
 	if a.follow != nil && a.follow.restart != nil && len(a.follow.list) == 0 && !a.follow.fetching {
 		a.follow.next = a.follow.restart()
 	}
@@ -561,6 +564,7 @@ func (a *app) current() settings {
 		ReverseNext:        a.reverseNext,
 		FollowLatest:       a.followLatest,
 		SearchVideos:       a.searchVideos,
+		IsolatedSearch:     maps.Clone(a.isolatedSearch),
 		SkipLive:           a.skipLive,
 		SkipAds:            a.skipAds,
 		AutoHideHUD:        a.autoHideHUD,
@@ -691,6 +695,7 @@ func (s settings) clone() settings {
 	}
 	s.BiliSponsorPolicy = maps.Clone(s.BiliSponsorPolicy)
 	s.ModeSpeeds = maps.Clone(s.ModeSpeeds)
+	s.IsolatedSearch = maps.Clone(s.IsolatedSearch)
 	if s.AISub != nil {
 		cp := *s.AISub
 		s.AISub = &cp
@@ -1386,6 +1391,31 @@ func (a *app) settingsDialog(c *ui.Context) {
 	a.settingsWasOpen = a.settingsOpen
 }
 
+func segmented(c *ui.Context, key, label, cur string, opts []string, onPick func(string)) {
+	ui.Row(c.Key(key)).Padding(3).Gap(2).Radius(9).AlignItems(ui.Center).
+		Background(onOff(pal.dark, ui.RGBA(0, 0, 0, 0.28), ui.RGBA(17, 20, 30, 0.06))).
+		Border(1, pal.hairline).Label(tl(label)).Children(func() {
+		for _, opt := range opts {
+			on := opt == cur
+			b := ui.ButtonBase(c.Key(key + ":" + opt)).Height(26).PaddingX(10).Radius(6).Center().FocusRing(false).
+				AccessSelected(on).Label(tl(opt))
+			switch {
+			case on:
+				b.Background(onOff(pal.dark, ui.Hex("#2c2e38"), ui.Hex("#ffffff")))
+			case b.Hovered() || b.FocusVisible():
+				b.Background(pal.hover)
+			}
+			b.Children(func() {
+				ui.Text(c, tl(opt)).FontSize(12).FontWeight(onOff(on, 600, 500)).
+					TextColor(onOff(on, pal.strong, pal.muted)).SingleLine()
+			})
+			if b.Clicked() && !on {
+				onPick(opt)
+			}
+		}
+	})
+}
+
 // settingsBody renders the chosen settings page in grouped cards.
 func (a *app) settingsBody(c *ui.Context) {
 	rows := 0 // in the card being built, each after the first under a hairline
@@ -1452,7 +1482,7 @@ func (a *app) settingsBody(c *ui.Context) {
 		})
 	}
 	seg := func(key, label, cur string, opts []string, onPick func(string)) {
-		segAt(key, label, cur, opts, func(v string, _ ui.Point) { onPick(v) })
+		segmented(c, key, label, cur, opts, onPick)
 	}
 	disclosure := func(key, title, note, pillText string, pillOK bool, open *bool, body func()) {
 		if rows > 0 {
@@ -2186,6 +2216,19 @@ func (a *app) settingsBody(c *ui.Context) {
 		}
 
 		a.modeSettings(c, group, row)
+		group("搜索历史", func() {
+			disclosure("isolated-search", "独立搜索历史", "开启后只显示本模式的搜索记录，也不向其他模式共享", "", false, &a.hubUI.isolationOpen, func() {
+				for _, src := range hub.Sources() {
+					label := src.Label()
+					row(label, "", func() {
+						on := a.isolatedSearch[src]
+						if ui.Switch(c.Key("isolated-search:"+string(src)), &on).Label(tl(fmt.Sprintf("%s 独立搜索历史", label))).Changed() {
+							a.toggleSearchIsolation(src)
+						}
+					})
+				}
+			})
+		})
 		if a.isModeEnabled(modeDouyin) {
 			a.dyDockSettings(c, group, row)
 		}

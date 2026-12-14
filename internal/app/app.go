@@ -204,13 +204,16 @@ type page struct {
 	order        worksSort
 	paused       bool       // playback state while another page is open
 	authorID     string     // an author's works, where is_top is meaningful
+	replays      bool       // this creator's 直播回放 grid
 	worksFeed    *sheetFeed // TA的作品 feed backing this page, for bidirectional newer-works paging (#567)
 	covers       coverShape // the shape of the covers Douyin serves this list, which its cards take
 
 	restart func() dy.Pager[dy.Video] // a root's list from the top, as refresh takes it; nil goes on with next
 
-	user  *dy.User  // an author's page: their profile atop the videos, once loaded
-	users []dy.User // a search's: the accounts found, atop the videos
+	user       *dy.User  // an author's page: their profile atop the videos, once loaded
+	users      []dy.User // a search's: the accounts found, atop the videos
+	searchCols int       // row width of the last search layout, for keeping the first visible result
+	searchTab  string    // per-page search tab override ("live" for 直播, "" follows a.searchVideos)
 
 	// verifyPath is the read the app's page asks to pass Douyin's
 	// verification when next is held back for it (dy.ErrVerify), a search's;
@@ -368,7 +371,9 @@ type app struct {
 	dySync    accountSync    // when Douyin's account and follows were last fetched (platform.go)
 	relations relationDialog // the 关注 / 粉丝 lists, opened from the counts (chrome.go)
 
-	pickPrev pickPreview // which of 精选's covers plays, and how (#210)
+	pickPrev     pickPreview // which of 精选's covers plays, and how (#210)
+	searchSingle bool        // Douyin search layout for this session
+	searchInline *slot       // the one result playing inside the list
 
 	picks, feed  *page                    // the roots: 精选's covers, 推荐's videos one by one
 	theme        string                   // "", "light", or "dark"; "" follows system appearance
@@ -513,6 +518,7 @@ type app struct {
 	chaptersReveal      bool
 	scaleOpen           bool
 	dyScale             dyScaleMode
+	zoomState           dyZoomState
 	volumeRect          ui.Rect      // the volume slider's box as laid out last, so the speaker and it hover as one
 	volumeHeld          bool         // the volume slider pressed: it stays open while the drag strays
 	pip                 *mygo.Window // 小窗, which shows the current video over other windows
@@ -687,9 +693,10 @@ type app struct {
 	// would wipe the user's settings, so writes to it are held back (#504).
 	settingsLoadBlocked string
 
-	hub    *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
-	hubUI  hubUIState // its 历史 / 全部来源搜索 panel
-	hubRev int        // counts what was recorded, so the panel reloads after one
+	isolatedSearch map[hub.Source]bool
+	hub            *hub.Log   // the cross-mode watch timeline and recent searches (hub_ui.go)
+	hubUI          hubUIState // its 历史 / 全部来源搜索 panel
+	hubRev         int        // counts what was recorded, so the panel reloads after one
 
 	mode          appMode
 	enabledModes  []appMode    // empty means all four modes enabled (backward compatible default)
@@ -1440,7 +1447,7 @@ func (a *app) adjustProfileFollowers(secUID string, delta int) {
 // back what the screen shows goes next, so Douyin keeps the last press.
 // A write Douyin did not take puts the screen back as Douyin has it.
 func (a *app) write(s *slot, busy, on *bool, n *int, send func(string, bool) error, what string) {
-	if send == nil || s.v.Live != nil {
+	if send == nil || s.v.Live != nil || s.v.IsReplay() {
 		return
 	}
 	turn(on, n, !*on)
@@ -2525,6 +2532,9 @@ var sheetTabOrder = []sheetTab{sheetTabAuthor, sheetTabComments, sheetTabMix, sh
 
 // tabShows reports whether tab t has a place beside v.
 func (a *app) tabShows(t sheetTab, v dy.Video) bool {
+	if v.IsReplay() {
+		return false
+	}
 	switch t {
 	case sheetTabMix:
 		return v.Mix.ID != ""
@@ -3771,6 +3781,11 @@ func (a *app) more(p *page) {
 				a.keepShownInFeed(shown)
 			}
 			if added > 0 {
+				if p.replays {
+					playing := p.list[p.idx]
+					slices.SortStableFunc(p.list, func(a, b *slot) int { return b.v.Created.Compare(a.v.Created) })
+					p.idx = slices.Index(p.list, playing)
+				}
 				p.emptyBatches = 0
 				if prevLen == 0 {
 					a.prewarmListHead(p, 0, prewarmListCount)
@@ -3812,9 +3827,9 @@ func (a *app) fill() {
 	}
 	p := a.cur()
 	defer a.preloadNextVideo(p)
-	if !p.plays() { // covers, the grid asking for more as it scrolls; only 精选's card previewing plays
+	if !p.plays() { // covers, the grid asking for more as it scrolls
 		for i, s := range p.list {
-			if a.previews(p, i) {
+			if s == a.searchInline || a.previews(p, i) {
 				a.prepare(s)
 			} else if s != a.held {
 				a.release(s)
@@ -3915,10 +3930,14 @@ func (a *app) setFollowLatest(on bool) {
 }
 
 // searchPage is what Douyin finds for q: 综合, as Douyin's own search page
-// opens, or 视频 only while the select atop it says so (#358).
+// opens, or 视频 / 直播 while the select atop it says so (#358).
 func (a *app) searchPage(q string) *page {
 	p := &page{title: "搜索：" + q, grid: true, query: q}
 	p.restart = func() dy.Pager[dy.Video] {
+		if p.searchTab == "live" || p.liveOnly {
+			p.verifyPath = dy.SearchLiveVerifyPath(q)
+			return a.c.SearchLive(q)
+		}
 		if a.searchVideos {
 			p.verifyPath = dy.SearchVerifyPath(q)
 			return a.c.Search(q)
@@ -3930,13 +3949,34 @@ func (a *app) searchPage(q string) *page {
 	return p
 }
 
-// setSearchVideos searches 视频 only or 综合 from then on, p's search anew.
-func (a *app) setSearchVideos(p *page, on bool) {
-	if a.searchVideos == on {
+func (a *app) searchTabLabel(p *page) string {
+	if p != nil && (p.searchTab == "live" || p.liveOnly) {
+		return "直播"
+	}
+	return onOff(a.searchVideos, "视频", "综合")
+}
+
+func (a *app) setSearchTab(p *page, tab string) {
+	if a.searchTabLabel(p) == tab {
 		return
 	}
-	a.searchVideos = on
+	if tab == "直播" {
+		p.searchTab = "live"
+		p.liveOnly = true
+		p.covers = liveCovers
+	} else {
+		p.searchTab = ""
+		p.liveOnly = false
+		p.covers = 0
+		a.searchVideos = tab == "视频"
+		a.saveSettings()
+	}
 	a.refresh(p)
+}
+
+// setSearchVideos searches 视频 only or 综合 from then on, p's search anew.
+func (a *app) setSearchVideos(p *page, on bool) {
+	a.setSearchTab(p, onOff(on, "视频", "综合"))
 }
 
 // picksPage is 精选's tab id, which refresh takes from the top again.
@@ -4025,6 +4065,8 @@ func (a *app) empty(p *page) {
 
 // play plays p's video i, from its covers.
 func (a *app) play(p *page, i int) {
+	// The stage takes over the same slot and playback position.
+	a.searchInline = nil
 	p.idx, p.playing, a.paused, a.sheet = i, true, false, nil
 	if a.mode == modeDouyin {
 		a.resetModeSpeedToDefault(modeDouyin)
@@ -4568,6 +4610,16 @@ func (a *app) build(ctx context.Context, v dy.Video, quality string, resume time
 	vq := videoQuality(v, quality)
 	url, opts := vq.URL, a.vodOptions(v)
 	opts.FallbackSources = vq.BackupURLs
+	if len(v.ReplayAudioURLs) > 0 {
+		// A regular MP4 preload holds only the video track. Let the DASH
+		// bridge fetch both indexes and serve seekable HLS from the start.
+		preload = nil
+		opts.DASH = &media.DASHSource{
+			Video:    media.DASHTrack{URLs: append([]string{url}, vq.BackupURLs...)},
+			Audio:    &media.DASHTrack{URLs: v.ReplayAudioURLs},
+			Duration: v.Duration,
+		}
+	}
 	// A native player shows AVPlayerLayer, TikTok's too: a stream opened
 	// with pixels for it would keep a BGRA pool it never reads.
 	var stream *media.Live
@@ -4695,6 +4747,10 @@ func (a *app) reloadStalledVideo(s *slot) bool {
 
 // release remembers progress and cancels work that can no longer be shown.
 func (a *app) release(s *slot) {
+	if a.searchInline == s {
+		a.searchInline = nil
+		a.dragging = false
+	}
 	if a.held == s {
 		a.held = nil
 	}
@@ -4763,7 +4819,7 @@ func (a *app) sync() {
 			} else {
 				s.play(a.pickPrev.sound)
 			}
-		case i == p.idx && !a.paused && p.plays():
+		case !a.paused && (s == a.searchInline || i == p.idx && p.plays()):
 			s.play(true)
 			s.clock.run(now)
 		default:
@@ -4783,7 +4839,7 @@ func (a *app) syncAwake() {
 	on, display := false, false
 	switch {
 	case a.isShortVideo():
-		if p := a.cur(); p.plays() && p.idx < len(p.list) {
+		if p := a.cur(); (p.plays() || a.searchInline != nil) && p.idx < len(p.list) {
 			s := p.list[p.idx]
 			on, display = s.vp != nil && s.vp.Playing() || s.albumOpen() && s.clock.running(), !a.listen
 		}
@@ -5247,10 +5303,11 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 		return false
 	}
 	local := isLocalVideo(s.v) // counted here, nothing of it told Douyin
-	if at >= time.Second && !local {
+	aweme := !local && !s.v.IsReplay()
+	if at >= time.Second && aweme {
 		a.prefetchComments(s)
 	}
-	if !s.reported && at >= watchedAfter && !local {
+	if !s.reported && at >= watchedAfter && aweme {
 		s.reported = true
 		a.markWatched(s.v)
 	}
@@ -5774,9 +5831,7 @@ func Run() error {
 		newDouyinClient: newDouyinClientAt(portableConfigRoot()),
 	}
 	activeApp = a
-	a.img = newImages(a.fetchImage, a.post)
-	a.img.cacheDir = a.coverCacheDir()
-	a.img.releasePixels = true
+	a.initFeedImages()
 	a.photos = newImages(a.fetchImage, a.post)
 	a.photos.keep, a.photos.budget, a.photos.releasePixels = photoKeep, photoBudget, true
 	a.openMusic = openMusic

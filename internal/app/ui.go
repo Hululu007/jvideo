@@ -664,6 +664,9 @@ func (a *app) view(c *ui.Context) {
 					a.topBar(c, p)
 					ui.Column(c.Key("main-body")).Grow(1).PaddingStart(a.pageLeft()).Children(func() {
 						if !p.plays() {
+							if p.query != "" && a.mode == modeDouyin {
+								a.searchHeader(c, p)
+							}
 							switch {
 							case p == a.picks:
 								a.tabsRow(c)
@@ -678,7 +681,7 @@ func (a *app) view(c *ui.Context) {
 							case p.user != nil:
 								a.profileHeader(c, *p.user, false)
 								if p.authorID != "" {
-									a.authorWorksHeader(c, p)
+									a.creatorTabs(c, p)
 								}
 							case len(p.users) > 0:
 								a.usersRow(c.Key("users"), p.users, nil)
@@ -702,6 +705,8 @@ func (a *app) view(c *ui.Context) {
 								a.stage(c, p)
 							case p == a.lv.page:
 								a.localGrid(c, p)
+							case p.replays:
+								a.replayList(c, p)
 							default:
 								a.grid(c, p)
 							}
@@ -907,7 +912,8 @@ func (a *app) searchList(c *ui.Context) {
 		words = a.sugs
 	}
 	words = words[:min(10, len(words))]
-	hasRecent := a.hub != nil && len(a.hub.Searches(1)) > 0
+	history := a.searchHistory(a.shortVideoSource())
+	hasRecent := len(history.Searches(1)) > 0
 	if len(words) == 0 && !hasRecent {
 		return
 	}
@@ -915,7 +921,7 @@ func (a *app) searchList(c *ui.Context) {
 	ui.Column(c.Key("hot")).Absolute().Top(52).Left(left).Width(width).Padding(8, 6).Radius(12).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).Children(func() {
 		if q == "" {
-			a.hubRecentRows(c, func(w string) {
+			a.hubRecentRows(c, history, func(w string) {
 				a.query = w
 				a.search(w)
 			})
@@ -1250,12 +1256,8 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			if mine {
 				ui.Text(c, tl("我的")).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 			} else if a.pages[0] != p || p.grid && p.playing {
-				ui.Text(c, tl(p.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
-				if p.query != "" && !(p.grid && p.playing) { // 综合 as Douyin's search opens, or 视频 only (#358)
-					tab := onOff(a.searchVideos, "视频", "综合")
-					if trSelect(c.Key("search-tab"), &tab, []string{"综合", "视频"}).Width(112).Label(tl("搜索分类")).Changed() {
-						a.setSearchVideos(p, tab == "视频")
-					}
+				if p.query == "" || p.plays() || a.mode != modeDouyin {
+					ui.Text(c, tl(p.title)).FontSize(15).FontWeight(600).TextColor(pal.text).SingleLine().Shrink(1).MinWidth(0).MaxWidth(220)
 				}
 			} else { // a root, which the dock names: the brand switcher
 				a.brandSwitcher(c)
@@ -1380,6 +1382,9 @@ func (a *app) grid(c *ui.Context, p *page) {
 		inner -= 360 + 16
 	}
 	cols := max(2, int((inner+16)/(p.covers.minWidth()+16)))
+	if p.query != "" && a.mode == modeDouyin {
+		cols = a.searchColumns(p, cols)
+	}
 	colW := (inner - 16*float32(cols-1)) / float32(cols)
 	// 精选's first video spans span columns and two rows; the next ones take
 	// the rest of those two rows, side to a row.
@@ -1434,6 +1439,10 @@ func (a *app) grid(c *ui.Context, p *page) {
 			ui.Row(c.Key("grid-foot")).Padding(24, 0, 32, 0).Justify(ui.Center).Children(func() {
 				ui.Text(c, tl(text)).FontSize(12.5).TextColor(pal.faint)
 			})
+			return
+		}
+		if cols == 1 {
+			a.searchCard(c.Key(fmt.Sprint(row)), p, row, viewport)
 			return
 		}
 		if hasBig && row == 0 {
@@ -1722,16 +1731,18 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 	}
 	if ev.Kind == ui.InputPointerDown {
 		a.blurClick.onPointerDown(a.clockNow(), ev.Clicks, a.blurResume != nil)
+		s := a.shownVideo()
 		a.picturePress = picturePress{
 			page:   p,
-			slot:   a.shownVideo(),
+			slot:   s,
 			nav:    a.lastNav,
 			downAt: a.pictureEventNow(ev),
 			x:      ev.X,
 			y:      ev.Y,
 			mouse:  ev.Pointer == ui.PointerMouse,
 		}
-		if a.effectiveVideoZoom() > 1.005 { // a drag pans the zoomed frame (#484)
+		a.dyZoom().dragging = false
+		if s != nil && !s.v.IsAlbum() && !a.listen && a.effectiveVideoZoom() > 1.005 { // a drag pans the zoomed frame (#484)
 			st := a.dyZoom()
 			st.dragX, st.dragY, st.dragging = ev.X, ev.Y, true
 		}
@@ -1747,8 +1758,7 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 	case ui.InputPointerMove:
 		press.moved = press.moved || max(dx, dy) >= clickSlop
 		if st := a.dyZoom(); st.dragging && press.moved {
-			st.panX += ev.X - st.dragX
-			st.panY += ev.Y - st.dragY
+			st.pan(ev.X-st.dragX, ev.Y-st.dragY)
 			st.dragX, st.dragY = ev.X, ev.Y
 		}
 		return true
@@ -1760,6 +1770,9 @@ func (a *app) pictureInput(p *page, ev ui.InputEvent) bool {
 		if st := a.dyZoom(); st.dragging {
 			st.dragging = false
 			zoomedDrag = started.moved || max(dx, dy) >= clickSlop
+			if zoomedDrag && !ev.Canceled && started.slot == a.shownVideo() {
+				st.pan(ev.X-st.dragX, ev.Y-st.dragY)
+			}
 		}
 		if !ev.Canceled && started.page == p && a.cur() == p && started.slot == a.shownVideo() && started.nav == a.lastNav {
 			if zoomedDrag { // panned a zoomed frame instead of swiping the feed (#484)
@@ -1958,7 +1971,9 @@ func (a *app) stage(c *ui.Context, p *page) {
 				if s.seeking {
 					dmAt = s.seekTarget
 				}
-				a.loadDanmaku(s, dmAt)
+				if !s.v.IsReplay() {
+					a.loadDanmaku(s, dmAt)
+				}
 			}
 		}
 		if !a.listen && !a.pipOn {
@@ -2032,7 +2047,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 			if a.caption(c, p, s, bounds.H, alpha, wantControls) {
 				overlayHovered = true
 			}
-			if a.rail(c, p, s, bounds.H, alpha, wantControls) {
+			if !s.v.IsReplay() && a.rail(c, p, s, bounds.H, alpha, wantControls) {
 				overlayHovered = true
 			}
 			if s.v.Live != nil && a.liveChat != nil {
@@ -2925,7 +2940,9 @@ func (a *app) pipView(c *ui.Context) {
 				if s.seeking {
 					dmAt = s.seekTarget
 				}
-				a.loadDanmaku(s, dmAt) // as the stage does, which a minimized window builds none of
+				if !s.v.IsReplay() {
+					a.loadDanmaku(s, dmAt)
+				} // as the stage does, which a minimized window builds none of
 				fly = func(w, h float32, late time.Duration) ([]dmFlying, time.Duration) {
 					t := s.seekTarget
 					if !s.seeking {
@@ -4040,10 +4057,7 @@ func (a *app) speedMenu(c *ui.Context) {
 	})
 }
 
-// volumeButton shows the volume, muted or not. Hovering the speaker opens the
-// slider; clicking the speaker mutes or unmutes. The speaker and the slider
-// hover as one, so moving up through the gap between them does not close it.
-func (a *app) volumeButton(c *ui.Context) {
+func (a *app) speakerButton(c *ui.Context) ui.Element {
 	// Silent is muted, or a slider dragged to zero: either way the speaker
 	// offers sound, and a click brings it back.
 	silent := a.muted || a.volume == 0
@@ -4059,6 +4073,12 @@ func (a *app) volumeButton(c *ui.Context) {
 			a.setVolume(a.volume, true)
 		}
 	}
+	return b
+}
+
+// The speaker and slider hover as one so the gap between them stays open.
+func (a *app) volumeButton(c *ui.Context) {
+	b := a.speakerButton(c)
 
 	// The speaker and its slider are one hover target: the pointer's place
 	// over the button, read from its own box, also counts when it is inside
