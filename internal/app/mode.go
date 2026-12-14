@@ -250,6 +250,7 @@ func (a *app) isHubSourceEnabled(src hub.Source) bool {
 }
 
 func (a *app) douyinDisableCleanup() {
+	a.stopDMWatch()
 	a.setPip(false)
 	a.preload.close()
 	a.closeLiveRoom()
@@ -381,6 +382,9 @@ func (a *app) setModeEnabled(m appMode, on bool) bool {
 		a.enabledModes = normalizeEnabledModes(append(cur, m))
 		a.saveSettings()
 		a.toast = a.ensureModuleResources(m)
+		if m == modeDouyin {
+			a.syncDMWatch()
+		}
 		a.redraw()
 		return true
 	}

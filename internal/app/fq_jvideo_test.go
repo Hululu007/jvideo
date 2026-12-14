@@ -41,7 +41,7 @@ func settingsApp(t *testing.T, json string) *app {
 // openModeSettings opens the settings page holding m's options: Jvideo keeps
 // every channel's under 频道与账号, where upstream groups them by mode.
 func (a *app) openModeSettings(m appMode) {
-	a.settingsScrollMode = m
+	a.settingsScrollMode = m.String()
 	a.openSettings(settingsChannels)
 }
 

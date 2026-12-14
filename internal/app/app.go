@@ -418,6 +418,14 @@ type app struct {
 	dms             *dms   // the direct messages open beside the page, or nil
 	hiddenDMs       hiddenDMs
 	fetchDMs        func() ([]dy.Chat, error)
+	dmFetching      bool
+	dmPrefs         dmNotificationSettings
+	dmWatch         *dmWatch
+	dmLaunch        string
+	dmNotify        func(mygo.NotificationOptions)
+	trayDMCount     int
+	trayDMEnglish   bool
+	trayDMOnly      bool
 
 	mentionSeq int // invalidates a pending mention lookup on another click or navigation
 
@@ -654,7 +662,7 @@ type app struct {
 
 	settingsOpen        bool         // the settings dialog (settings.go)
 	settingsPage        settingsPage // the page of it shown
-	settingsScrollMode  appMode      // optional channel section to scroll into view once
+	settingsScrollMode  string       // optional channel section to scroll into view once
 	settingsKeyQuery    string       // live search query on 快捷键
 	settingsKeyBox      ui.Handle    // focus handle for 快捷键 search input
 	settingsAISubOpen   bool         // collapsible AI 实时字幕接口 panel
@@ -822,6 +830,7 @@ type dms struct {
 	chats     []dy.Chat // unfiltered, so hiding a row never shifts open
 	sync      syncGate
 	account   string
+	jump      string // notification target, resolved by ID when the inbox arrives
 	open      int
 	loading   bool
 	msg       string
@@ -857,6 +866,7 @@ func (a *app) saveDMDraft(d *dms) {
 }
 
 func (a *app) closeChat(d *dms) {
+	a.readDMs("")
 	a.saveDMDraft(d)
 	d.open, d.draft, d.sendError = -1, "", ""
 	d.emojiOpen, d.caret, d.tab = false, 0, 0
@@ -865,6 +875,8 @@ func (a *app) closeChat(d *dms) {
 // openChat shows chat i of the inbox and reads the works it shares, the
 // latest first, as the latest are what shows.
 func (a *app) openChat(d *dms, i int) {
+	d.jump = ""
+	a.readDMs(d.chats[i].ID)
 	a.saveDMDraft(d)
 	d.emojiOpen, d.caret, d.tab = false, 0, 0
 	d.open = i
@@ -1034,11 +1046,9 @@ func (a *app) playShare(d *dms, s dy.Share) {
 }
 
 // openDMs shows the direct messages, in the place of the comments and the
-// notifications; reading them marks nothing read.
+// notifications. Reading clears local badges only, never server read receipts.
 func (a *app) openDMs() {
-	a.sheet, a.notes = nil, nil
-	a.dms = &dms{open: -1, loading: true, account: a.me.ID}
-	a.refreshDMs(a.dms)
+	a.openDMTarget("")
 }
 
 // openNotes shows the notifications, in the place of the comments.
@@ -5461,6 +5471,7 @@ func (a *app) shutdownBeforeDestroy() {
 	}
 	a.shutdownStarted = true
 	a.quitting = true
+	a.stopDMWatch()
 	a.web.closed, a.guestSigner.closed = true, true
 	if a.portrait {
 		a.exitPortrait()
@@ -5577,9 +5588,12 @@ func Run() error {
 	a.loadDyDownloads()
 	a.loadLocalVideos()
 	a.settingsDebounce = settingsSaveDebounce
-	if a.mode == modeDouyin {
+	if a.mode == modeDouyin || (a.dmPrefs.Enabled && a.isModeEnabled(modeDouyin)) {
 		if err := a.ensureDouyin(); err != nil {
-			return err
+			if a.mode == modeDouyin {
+				return err
+			}
+			log.Printf("douyin: ensure client for DM watch: %v", err)
 		}
 	}
 	a.muteAtStart()
@@ -5589,12 +5603,19 @@ func Run() error {
 		mygo.App.SetActivationPolicy(mygo.ActivationPolicyProhibited)
 	}
 	a.installZoomMenu()
-	// A click on a notification of a reserved series coming out opens it; one
-	// that launched the app comes before the window, which opens it then.
+	// A notification that launched the app may arrive before its window.
 	var launchNotice string
 	mygo.App.OnNotificationClick(func(id string) {
 		if a.win == nil {
 			launchNotice = id
+			return
+		}
+		if a.openDMNotice(id) {
+			mygo.App.Focus()
+			a.win.Invalidate()
+			return
+		}
+		if strings.HasPrefix(id, dmNoticePrefix) {
 			return
 		}
 		if a.inTray {
@@ -5695,8 +5716,11 @@ func Run() error {
 		default:
 			a.startDouyinServices()
 		}
+		a.syncDMWatch()
 		if launchNotice != "" {
-			a.hgOpenReleaseNotice(launchNotice)
+			if !a.openDMNotice(launchNotice) {
+				a.hgOpenReleaseNotice(launchNotice)
+			}
 		}
 		a.watchUpdates()
 		mygo.Theme.OnUpdated(func() { a.post(func() {}) })
