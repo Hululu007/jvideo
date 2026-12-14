@@ -70,7 +70,7 @@ type rawDynamicItem struct {
 						URL string `json:"url"`
 					} `json:"pics"`
 				} `json:"opus"`
-				// Most picture posts in the feed come as draw, not opus.
+				// Legacy draw cards can omit both the title and the description.
 				Draw *struct {
 					ID    flexInt64 `json:"id"`
 					RID   flexInt64 `json:"rid"`
@@ -185,7 +185,9 @@ func (it *rawDynamicItem) card(includeText bool) (Video, bool) {
 		origTitle := orig.Title
 		origText := orig.Desc
 		var origPics []string
+		var ref PostRef
 		if orig.Dynamic != nil {
+			ref = orig.Dynamic.BodyRef
 			origTitle = orig.Dynamic.Title
 			if orig.Dynamic.Text != "" {
 				origText = orig.Dynamic.Text
@@ -202,6 +204,7 @@ func (it *rawDynamicItem) card(includeText bool) (Video, bool) {
 		orig.Dynamic = &DynamicPost{
 			ID:           cmp.Or(idStr, strings.TrimPrefix(origLink, "https://t.bilibili.com/")),
 			Kind:         "forward",
+			BodyRef:      ref,
 			Topic:        topic,
 			ForwardText:  descText,
 			OrigAuthor:   origAuthor,
@@ -323,6 +326,14 @@ func (it *rawDynamicItem) card(includeText bool) (Video, bool) {
 		Pictures: pics,
 	}
 	it.setCommentTarget(v.Dynamic)
+	if kind == "article" || kind == "draw" || (major != nil && major.Opus != nil) {
+		v.Dynamic.BodyRef.OpusID = idStr
+		if major != nil && major.Article != nil {
+			if id := cmp.Or(major.Article.CVID, major.Article.ID, it.Basic.RID); id > 0 {
+				v.Dynamic.BodyRef.CVID = strconv.FormatInt(int64(id), 10)
+			}
+		}
+	}
 	return v, true
 }
 
@@ -358,6 +369,10 @@ func (c *Client) dynamicPage(ctx context.Context, q DynamicQuery) (DynamicPage, 
 		"type":            "all",
 		"timezone_offset": "-480",
 	}
+	if q.All {
+		// Without itemOpusStyle, Bilibili sends some titled posts as images only.
+		params["features"] = "itemOpusStyle"
+	}
 	if !q.All && q.MID > 0 {
 		params["type"] = "video"
 	}
@@ -371,7 +386,10 @@ func (c *Client) dynamicPage(ctx context.Context, q DynamicQuery) (DynamicPage, 
 	if q.Space {
 		path, ref = "/x/polymer/web-dynamic/v1/feed/space", "https://space.bilibili.com/"+params["host_mid"]+"/dynamic"
 	}
-	data, _, err := c.getAPI(ctx, path, params, false, ref)
+	data, code, err := c.getAPI(ctx, path, params, false, ref)
+	if code == riskCodeBlocked {
+		data, _, err = c.getAPI(ctx, path, params, true, ref)
+	}
 	if err != nil {
 		return DynamicPage{}, err
 	}
