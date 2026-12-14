@@ -72,8 +72,10 @@ func (a *app) setVideoZoom(z float32) {
 		}
 	}
 	st.zoom = float32(math.Round(float64(z)*100) / 100)
-	pct := int(math.Round(float64(st.zoom) * 100))
-	a.toast = fmt.Sprintf("画面缩放：%d%%", pct)
+	if !a.scaleOpen {
+		pct := int(math.Round(float64(st.zoom) * 100))
+		a.toast = fmt.Sprintf("画面缩放：%d%%", pct)
+	}
 }
 
 // handleVideoZoomInput intercepts Ctrl/Cmd+Wheel and trackpad pinch gestures

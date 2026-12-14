@@ -178,6 +178,24 @@ func TestParseSemverAndTrustedURL(t *testing.T) {
 	}
 }
 
+// Older builds relaunch short feeds without a resume argument. The main
+// window can still come back fullscreen from mygo's saved window state (#721).
+func TestWindowsRelaunchRestoresCaption(t *testing.T) {
+	for _, goos := range []string{"windows", "darwin", "linux"} {
+		a := withRoots(&app{pages: []*page{stub("推荐", 1)}, winFS: true})
+		a.restoreLaunchWindow(goos)
+		tt := newTester(a)
+		tt.Frame()
+		if goos == "windows" {
+			if a.fullScreen() || a.theater || a.buttonsHide {
+				t.Fatal("relaunch left Windows caption buttons hidden")
+			}
+		} else if !a.fullScreen() {
+			t.Fatalf("%s lost native fullscreen restoration", goos)
+		}
+	}
+}
+
 func TestReleaseUpdaterMirrorFallbackAndSHA256(t *testing.T) {
 	pubB64, priv := newTestUpdateKeyPair(t)
 	payload := []byte("fake-jvideo-installer-binary-payload-0.3.0")

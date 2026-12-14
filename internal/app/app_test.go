@@ -904,6 +904,7 @@ func TestControlBar(t *testing.T) {
 	a := withRoots(&app{pages: []*page{p}})
 	a.setSpeed(a.mode, 1)
 	tt := newTester(a)
+	tt.Frame() // the bar learns the widths of its groups in its first frame
 	for _, name := range []string{"弹幕", "连播", "清屏"} {
 		if err := tt.Click(name); err != nil {
 			t.Fatal(name, err)
@@ -2490,8 +2491,7 @@ func TestProgressDrag(t *testing.T) {
 }
 
 // However narrow the video, as with the comments open beside it in a small
-// window, the bar's controls stay within it: those it has no room for give
-// way, 全屏 and 网页全屏 never, and the time keeps to one line.
+// window, the bar's controls stay within it and the time keeps to one line.
 func TestBarFitsNarrowVideo(t *testing.T) {
 	p := stub("推荐", 1)
 	p.list[0].v.Duration = 260 * time.Second
@@ -3988,19 +3988,19 @@ func TestSmallWindowFillsWithVideo(t *testing.T) {
 	ready(t, a.pages[0].list[0])
 	a.fill()
 	tt.Frame()
-	if a.theater || !tt.HasText("设置") {
+	if _, settings := tt.Find("设置"); a.theater || !settings {
 		t.Fatal("a regular window should show the regular layout")
 	}
 	tt.SetSize(520, 320)
 	tt.Frame()
 	tt.Frame()
-	if !a.theater || tt.HasText("设置") {
+	if _, settings := tt.Find("设置"); !a.theater || settings {
 		t.Fatalf("shrunk: 网页全屏 %v, texts %q", a.theater, tt.Texts())
 	}
 	tt.SetSize(1100, 760)
 	tt.Frame()
 	tt.Frame()
-	if a.theater || !tt.HasText("设置") {
+	if _, settings := tt.Find("设置"); a.theater || !settings {
 		t.Fatal("grown back: the regular layout should return")
 	}
 

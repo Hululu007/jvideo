@@ -202,7 +202,7 @@ func TestDouyinPortraitMode(t *testing.T) {
 	tt.Frame()
 	tt.Frame()
 
-	if tt.HasText("设置") {
+	if _, ok := tt.Find("设置"); ok {
 		t.Fatalf("regular chrome should hide in portrait mode: %q", tt.Texts())
 	}
 	for _, label := range []string{"播放", "取消静音", "退出小竖屏", "取消置顶"} {

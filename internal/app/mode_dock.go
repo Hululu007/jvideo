@@ -176,10 +176,8 @@ var modeAbout = [modeCount]struct{ short, sub string }{
 	modeFanqie:  {"番茄", "番茄小说 · 书架 · 阅读"},
 }
 
-// modeDock is the mode switcher that comes out of the window's left edge
-// while a player shows (#197), so that another mode is a click away however
-// deep the page: the pointer resting dockDwell at the edge brings it out, and
-// it goes once the pointer has been dockLinger away from it.
+// modeDock slides out after dockDwell at the window's left edge and
+// retracts after dockLinger away from it.
 type modeDock struct {
 	edgeAt time.Time // when the pointer came to the edge; zero away from it
 	awayAt time.Time // when the pointer left the dock out; zero near it
