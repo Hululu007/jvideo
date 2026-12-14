@@ -924,7 +924,7 @@ func (a *app) searchList(c *ui.Context) {
 			ui.Text(c, tl("抖音热搜")).FontSize(12).FontWeight(600).TextColor(pal.faint).Margin(2, 10, 6, 10)
 		}
 		for i, w := range words {
-			row := ui.Row(c.Key(w)).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(w))
+			row := ui.Row(c.Key(fmt.Sprintf("search-word:%d:%s", i, w))).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(w))
 			row.HandleInput(func(ev ui.InputEvent) bool {
 				if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 					a.query = w
@@ -1295,7 +1295,7 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			}
 			if a.query != "" && iconButton(c.Key("search-clear"), iconClose, 12, pal.muted, "清空搜索").Tooltip(tl("清空搜索")).Clicked() {
 				a.query, a.sugFor, a.sugs = "", "", nil
-				a.sugSeq++
+				a.cancelSuggestions()
 				in.Focus()
 			}
 			ui.Box(c).Width(1).Height(16).Background(pal.hairline)
@@ -1528,8 +1528,12 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 	previewing := a.previews(p, i) && s.vp != nil
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(p.covers.ratio()).Radius(10).Clip().Background(pal.well)
+		pictureReady := previewing && videoPictureReady(s.vp)
+		if pictureReady && nativePlayer(s.vp) {
+			cover.Background(ui.Color{}) // AVPlayerLayer sits behind the card.
+		}
 		cover.Children(func() {
-			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil && !(previewing && videoPictureReady(s.vp)) {
+			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil && !pictureReady {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
 			}
 			if previewing {

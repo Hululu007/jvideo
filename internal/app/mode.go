@@ -802,7 +802,7 @@ func (a *app) switchMode(next appMode) {
 	a.blurResume, a.blurPip = nil, false
 	a.closeAISubSession()
 	a.sheet, a.notes, a.dms = nil, nil, nil
-	a.sugSeq++
+	a.cancelSuggestions()
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.subtitleOpen, a.dmSettingsOpen = false, false, false, false, false, false, false
 	a.group.open = false
 	a.picViewer.open = false

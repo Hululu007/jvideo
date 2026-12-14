@@ -414,8 +414,8 @@ type app struct {
 	hot             []dy.Hot // the hot search list, under the search box
 	sugs            []string // what Douyin suggests for sugFor, under the search box
 	sugFor          string
-	sugSeq          int  // the search box's changes, the last of which a suggestion waits for
-	dms             *dms // the direct messages open beside the page, or nil
+	stopSuggest     func() // cancels the shared search box's timer and pending result
+	dms             *dms   // the direct messages open beside the page, or nil
 	hiddenDMs       hiddenDMs
 	fetchDMs        func() ([]dy.Chat, error)
 
@@ -2752,6 +2752,26 @@ func (a *app) toggleReplies(cm dy.Comment) {
 	}
 }
 
+// A page can overlap earlier pages and comments just posted locally. Keep
+// the first row and its local state. Rows without an ID are keyed by index.
+func appendCommentPage(items, page []dy.Comment) []dy.Comment {
+	if len(page) == 0 {
+		return items
+	}
+	seen := make(map[string]bool, len(items)+len(page))
+	for i := range items {
+		seen[items[i].ID] = true
+	}
+	for _, cm := range page {
+		if cm.ID != "" && seen[cm.ID] {
+			continue
+		}
+		seen[cm.ID] = true
+		items = append(items, cm)
+	}
+	return items
+}
+
 // moreReplies loads the next page of th.
 func (a *app) moreReplies(th *thread) {
 	if th.fetching || th.verifying || th.done {
@@ -2791,7 +2811,11 @@ func (a *app) moreReplies(th *thread) {
 				return
 			}
 			th.msg, th.done, th.verified = "", len(cs) == 0, false
-			th.items = append(th.items, cs...)
+			before := len(th.items)
+			th.items = appendCommentPage(th.items, cs)
+			if !th.done && len(th.items) == before && th.open && a.sheet == sh {
+				a.moreReplies(th)
+			}
 		})
 	}()
 }
@@ -3130,7 +3154,12 @@ func (a *app) moreComments(sh *sheet) {
 				return
 			}
 			sh.msg, sh.done, sh.verified = "", len(cs) == 0, false
-			sh.items = append(sh.items, cs...)
+			before := len(sh.items)
+			sh.items = appendCommentPage(sh.items, cs)
+			// EndReached won't fire again for the same row count.
+			if !sh.done && len(sh.items) == before {
+				a.moreComments(sh)
+			}
 		})
 	}()
 }
@@ -5155,6 +5184,7 @@ func (a *app) toggle() {
 // Douyin's 直播 tab or a search of it, the rooms on air found for q.
 func (a *app) search(q string) {
 	if q = strings.TrimSpace(q); q != "" {
+		a.cancelSuggestions()
 		a.query = q
 		if a.hub != nil {
 			a.hub.RecordSearch(q, a.shortVideoSource())
@@ -5173,36 +5203,63 @@ func (a *app) search(q string) {
 	}
 }
 
-// suggest asks Douyin what it suggests for the search box's text once the
-// typing rests a moment.
+func (a *app) cancelSuggestions() {
+	if a.stopSuggest != nil {
+		a.stopSuggest()
+		a.stopSuggest = nil
+	}
+}
+
+// All modes using a.query share one debounce timer. Posting even an empty
+// callback invalidates every open player window, so only post a live result.
+func (a *app) scheduleSuggestions(delay, timeout time.Duration, fetch func(context.Context, string) ([]string, error), apply func(string, []string)) {
+	a.cancelSuggestions()
+	q := strings.TrimSpace(a.query)
+	if q == "" {
+		apply("", nil)
+		return
+	}
+	if delay <= 0 {
+		delay = 300 * time.Millisecond
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	timer := time.AfterFunc(delay, func() {
+		if ctx.Err() != nil {
+			return
+		}
+		req, done := context.WithTimeout(ctx, timeout)
+		defer done()
+		words, err := fetch(req, q)
+		if err != nil || req.Err() != nil {
+			return
+		}
+		a.post(func() {
+			// The user may have switched modes after the result was queued.
+			if ctx.Err() == nil && strings.TrimSpace(a.query) == q {
+				apply(q, words)
+			}
+		})
+	})
+	a.stopSuggest = func() {
+		cancel()
+		timer.Stop()
+	}
+}
+
 func (a *app) suggest() {
 	if a.c == nil {
 		return
 	}
-	a.sugSeq++
-	seq, q := a.sugSeq, strings.TrimSpace(a.query)
-	if q == "" || q == a.sugFor {
+	if strings.TrimSpace(a.query) == a.sugFor {
+		a.cancelSuggestions()
 		return
 	}
-	go func() {
-		time.Sleep(300 * time.Millisecond)
-		a.post(func() {
-			if seq != a.sugSeq {
-				return // typed on
-			}
-			go func() {
-				ws, err := a.c.Suggest(q)
-				if err == nil {
-					a.post(func() {
-						if seq != a.sugSeq {
-							return
-						}
-						a.sugs, a.sugFor = ws, q
-					})
-				}
-			}()
-		})
-	}()
+	client := a.c
+	a.scheduleSuggestions(0, 20*time.Second, func(_ context.Context, q string) ([]string, error) {
+		return client.Suggest(q)
+	}, func(q string, words []string) {
+		a.sugs, a.sugFor = words, q
+	})
 }
 
 // openAuthor opens a user's videos, their profile above, unless p is that

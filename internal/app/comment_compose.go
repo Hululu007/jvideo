@@ -1008,6 +1008,10 @@ func (a *app) sendComment(sh *sheet) {
 			sh.draft.reply = nil
 			sh.draft.err = ""
 			sh.draft.resetMention()
+			a.toast = "评论已发送"
+			if cm.ID != "" && sh.find(cm.ID) != nil { // A page arrived before the publish callback.
+				return
+			}
 			sh.total++
 
 			if reply == nil {
@@ -1035,7 +1039,6 @@ func (a *app) sendComment(sh *sheet) {
 					}
 				}
 			}
-			a.toast = "评论已发送"
 		}
 		cm, err := publish(req)
 		a.post(func() {
