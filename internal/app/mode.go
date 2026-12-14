@@ -672,9 +672,7 @@ func (a *app) ensureBili() *biliApp {
 	b.root = parseBiliStartPageRoot(a.biliStartPage)
 	newSvc := a.newBiliService
 	if newSvc == nil {
-		newSvc = func(c bili.Config) bili.Service {
-			return bili.New(c)
-		}
+		newSvc = newDesktopBili
 	}
 	b.svc = newSvc(cfg)
 	b.initImages(a)
