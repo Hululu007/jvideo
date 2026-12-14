@@ -1341,7 +1341,7 @@ func (a *app) hgDetailView(c *ui.Context, h *hgApp, p *hgPage) {
 						if num <= 0 {
 							num = i + 1
 						}
-						watched := hasHist && ((histEntry.EpisodeID != "" && histEntry.EpisodeID == ep.ID) || (histEntry.EpisodeIndex > 0 && histEntry.EpisodeIndex == num))
+						watched := hasHist && histEntry.HasWatched(ep.ID, num)
 						epLabel := fmt.Sprintf("第%d集", num)
 						eb := ui.ButtonBase(c.Key(fmt.Sprintf("ep:%s:%d", ep.ID, i))).MinWidth(74).Height(38).PaddingX(12).Radius(10).
 							Center().FocusRing(false).Label(tl(epLabel))

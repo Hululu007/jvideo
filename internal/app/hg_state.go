@@ -635,6 +635,22 @@ func (a *app) hgPrefetchDiscoverCovers(h *hgApp, channel string) {
 	}
 }
 
+func (a *app) hgResetDiscover() {
+	h := a.hg
+	if h == nil {
+		return
+	}
+	for _, l := range h.discPages {
+		l.reset()
+	}
+	if a.mode != modeHongguo {
+		return
+	}
+	if h.root == hgRootDiscover {
+		a.hgLoadDiscover(h.discChannel, true)
+	}
+}
+
 func (a *app) hgLoadDiscover(channel string, reset bool) {
 	h := a.hg
 	if h == nil || h.svc == nil {
@@ -663,7 +679,7 @@ func (a *app) hgLoadDiscover(channel string, reset bool) {
 		page, err := svc.Discover(ctx, channel, cursor)
 		cancel()
 		a.post(func() {
-			if l.gen != gen {
+			if a.hg != h || l.gen != gen {
 				return
 			}
 			l.loading = false
@@ -1702,6 +1718,7 @@ func (a *app) hgRemoveHistory(seriesID string, inCloud bool) {
 		a.toast = "删除观看记录失败：" + err.Error()
 		return
 	}
+	a.forgetHubItem(hub.Item{Source: hub.Hongguo, ID: seriesID})
 	a.toast = onOff(inCloud, "已从本机的最近观看移除，红果账号里的记录不变", "已删除观看记录")
 }
 

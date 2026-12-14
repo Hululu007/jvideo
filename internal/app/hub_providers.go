@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -40,7 +41,13 @@ func (a *app) hubProviders() []hub.Provider {
 		ps = append(ps, dyHubProvider{a: a})
 	}
 	if a.isModeEnabled(modeHongguo) && a.hg != nil && a.hg.svc != nil {
-		ps = append(ps, hgHubProvider{a: a, h: a.hg})
+		h := a.hg
+		ps = append(ps, hgHubProvider{
+			svc:   h.svc,
+			hist:  h.hist,
+			cloud: slices.Clone(h.auth.cloudHistory()),
+			read:  h.auth.histRead,
+		})
 	}
 	if a.isModeEnabled(modeBili) && a.bili != nil && a.bili.svc != nil {
 		ps = append(ps, biliHubProvider{a: a, b: a.bili})
@@ -54,14 +61,26 @@ func (a *app) hubProviders() []hub.Provider {
 	return ps
 }
 
-// hubHistoryNow merges the local watch log with every server history ready,
-// newest first. Local always wins on time; a server copy adds metadata.
-func (a *app) hubHistoryNow(ctx context.Context) []hub.Item {
+// hubHistoryNow runs off the UI thread with providers captured before launch.
+func (a *app) hubHistoryNow(ctx context.Context, providers []hub.Provider) []hub.Item {
 	var local []hub.Item
 	if a.hub != nil {
 		local = a.hub.Recent(0)
 	}
-	server, _ := hub.RecentAll(ctx, a.hubProviders())
+	server, _ := hub.RecentAll(ctx, providers)
+	// Hongguo already resolved stale uploads vs intentional rewinds. Keep
+	// the log's metadata, but don't let Merge's max position undo that choice.
+	checkpoints := make(map[string]*hub.Item)
+	for i := range local {
+		if local[i].Source == hub.Hongguo {
+			checkpoints[local[i].ID] = &local[i]
+		}
+	}
+	for _, it := range server {
+		if old := checkpoints[it.ID]; it.Source == hub.Hongguo && old != nil && it.WatchedAt.After(old.WatchedAt) {
+			old.Progress = it.Progress
+		}
+	}
 	visible := a.hub.Visible(hub.Merge(local, server))
 	out := make([]hub.Item, 0, len(visible))
 	for _, it := range visible {
@@ -123,23 +142,29 @@ func dyHubItems(vs []dy.Video, src hub.Source) []hub.Item {
 	return out
 }
 
-// hgHubProvider serves Hongguo. Its history is local already, so Recent
-// just reads the same store the 追剧 tab does.
+// Account fields belong to the UI thread. Recent can read the locked local
+// store and a snapshot of the signed-in account, including an offline fallback.
 type hgHubProvider struct {
-	a *app
-	h *hgApp
+	svc   hg.Service
+	hist  *hg.HistoryStore
+	cloud []hg.CloudProgress
+	read  *hgHistoryRead
 }
 
 func (p hgHubProvider) Source() hub.Source { return hub.Hongguo }
 
-func (p hgHubProvider) Recent(context.Context) ([]hub.Item, error) {
-	if p.h.hist == nil {
-		return nil, nil
+func (p hgHubProvider) Recent(ctx context.Context) ([]hub.Item, error) {
+	if p.read != nil {
+		select {
+		case <-p.read.done:
+			p.cloud = p.read.items
+		case <-ctx.Done():
+		}
 	}
-	entries := p.h.hist.Recent()
+	entries := hgMergeHistory(p.hist, p.cloud)
 	out := make([]hub.Item, 0, len(entries))
 	for _, e := range entries {
-		out = append(out, hgHubItem(e))
+		out = append(out, hgHubItem(e.WatchEntry))
 	}
 	return out, nil
 }
@@ -159,7 +184,7 @@ func hgHubItem(e hg.WatchEntry) hub.Item {
 }
 
 func (p hgHubProvider) Search(ctx context.Context, q string) ([]hub.Item, error) {
-	page, err := p.h.svc.Search(ctx, q, "", hg.SearchAll)
+	page, err := p.svc.Search(ctx, q, "", hg.SearchAll)
 	if err != nil {
 		return nil, err
 	}
