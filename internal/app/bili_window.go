@@ -754,7 +754,7 @@ func (bw *biliWindow) nudgeVolume(delta float64) {
 	if bw.muted {
 		base = 0
 	}
-	bw.setVolume(base+delta, false)
+	bw.setVolume(nudgedVolume(base, delta), false)
 	bw.indicate("音量", fmt.Sprintf("%d%%", int(math.Round(bw.volume*100))))
 }
 
@@ -1143,14 +1143,7 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 		}
 	})
 
-	c.OnShortcut(0, ui.KeyUp, func() { bw.nudgeVolume(0.1) })
-	c.OnShortcut(0, ui.KeyDown, func() { bw.nudgeVolume(-0.1) })
-	for _, k := range a.bound(actVolumeUp).combos {
-		c.OnShortcut(k.mods, k.key, func() { bw.nudgeVolume(0.1) })
-	}
-	for _, k := range a.bound(actVolumeDown).combos {
-		c.OnShortcut(k.mods, k.key, func() { bw.nudgeVolume(-0.1) })
-	}
+	a.volumeKeys(c, true, bw.nudgeVolume)
 
 	bindOnce(actSpeedUp, func() { bw.nudgeSpeed(1) })
 	bindOnce(actSpeedDown, func() { bw.nudgeSpeed(-1) })

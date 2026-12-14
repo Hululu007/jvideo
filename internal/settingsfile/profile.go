@@ -33,6 +33,7 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	PlaybackSpeed      float64  `json:"playbackSpeed"`
 	DouyinDefaultSpeed float64  `json:"douyinDefaultSpeed,omitempty"` // 抖音全局默认倍速 (#576); 0 = 记住上次
 	BiliDefaultSpeed   float64  `json:"biliDefaultSpeed,omitempty"`   // B 站全局默认倍速 (#576); 0 = 记住上次
+	VolumeStepPercent  int      `json:"volumeStepPercent,omitempty"`  // 音量快捷键步进 (1..25); 0 = 默认 10% (#688)
 	SpeedStep          float64  `json:"speedStep,omitempty"`          // 调速步进 of the speed keys
 	BoostRate          float64  `json:"boostRate,omitempty"`          // 长按前进倍速 while → is held (#518)
 	Muted              bool     `json:"muted"`
@@ -95,6 +96,8 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	FQLineHeight         int       `json:"fqLineHeight,omitempty"` // line-height percent 130..240 (1.30..2.40); 0 for default 175
 	FQPageWidth          int       `json:"fqPageWidth,omitempty"`
 	FQPaperTheme         string    `json:"fqPaperTheme,omitempty"` // "", "follow", "paper", "sepia", "green", "night"
+	FQReaderFont         string    `json:"fqReaderFont,omitempty"`
+	FQPageAnimation      string    `json:"fqPageAnimation,omitempty"`
 	FQPageMode           string    `json:"fqPageMode,omitempty"`
 	FQSpineStyle         string    `json:"fqSpineStyle,omitempty"`
 	FQTapTurn            string    `json:"fqTapTurn,omitempty"`

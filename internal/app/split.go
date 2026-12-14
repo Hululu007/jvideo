@@ -140,6 +140,10 @@ func (a *app) setSideVolume(v float64, muted bool) {
 	a.applyVolume(a.volume, a.muted) // each player to the sound of its pane
 }
 
+func (a *app) nudgeSideVolume(d float64) {
+	a.setSideVolume(nudgedVolume(a.sideVolume(), d), false)
+}
+
 // roomSize is the room the main pane's mode lays out in: the window's, less
 // the side pane's while 分屏 shows both. Dialogs over the whole window keep
 // c.Size.

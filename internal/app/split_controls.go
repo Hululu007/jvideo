@@ -333,7 +333,7 @@ func (a *app) sideVolumeButton(c *ui.Context) {
 		HandleInput(func(ev ui.InputEvent) bool {
 			d, ok := sideWheelVolume(ev)
 			if ok {
-				a.setSideVolume(a.sideVolume()+d, false)
+				a.nudgeSideVolume(d)
 			}
 			return ok
 		})

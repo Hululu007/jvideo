@@ -3872,4 +3872,9 @@ var enText = map[string]string{
 	"登录查看关注直播":         "Sign in to see who’s live",
 	"只显示你关注且正在直播的 UP 主": "Only creators you follow who are live now",
 	"关注的 UP 主暂未开播":      "No one you follow is live right now",
+
+	// 音量快捷键步进 (2e9254f)
+	"音量步进":                  "Volume step",
+	"每次按音量快捷键增减的百分比，不影响滚轮": "Change per volume keypress. Does not affect scrolling.",
+	"音量快捷键步进":               "Volume shortcut step",
 }

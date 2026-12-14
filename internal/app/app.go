@@ -423,6 +423,7 @@ type app struct {
 
 	speeds              [modeCount]float64 // each mode's own speed (#217); 0 plays at 1x
 	defaultSpeeds       [modeCount]float64 // per-mode global default speed (#576); 0 remembers last speed
+	volumeStepPct       int                // 音量步进 in percent; 0 defaults to 10 (#688)
 	speedStep           float64            // 调速步进, one of speedSteps; 0 for the default
 	boostRate           float64            // 长按前进倍速, one of boostRates; 0 for the default (#518)
 	keys                keyBindings        // every action's keys (shortcuts.go); zero for the defaults
@@ -653,6 +654,7 @@ type app struct {
 
 	settingsOpen        bool         // the settings dialog (settings.go)
 	settingsPage        settingsPage // the page of it shown
+	settingsScrollMode  appMode      // optional channel section to scroll into view once
 	settingsKeyQuery    string       // live search query on 快捷键
 	settingsKeyBox      ui.Handle    // focus handle for 快捷键 search input
 	settingsAISubOpen   bool         // collapsible AI 实时字幕接口 panel
@@ -704,7 +706,9 @@ type app struct {
 	fqLineHeightPct      int    // default 175 (130..240 -> 1.30..2.40)
 	fqPageWidth          int    // default 760 (520..1200)
 	fqPaperTheme         string // "", "follow", "paper", "sepia", "green", "night"
-	fqPageMode           string // "", "scroll", "paged"
+	fqReaderFont         string
+	fqPageAnimation      string
+	fqPageMode           string // "", "scroll", "paged", "double"
 	fqSpineStyle         string
 	fqTapTurn            string // "", "off", "lr", "lcr"
 	fqCacheLimitMB       int    // default 100 (0..2048); paired with fqCacheLimitSet
@@ -1905,7 +1909,7 @@ func (a *app) applyVolume(v float64, muted bool) {
 	a.hgApplyVolume(a.sound(modeHongguo))
 	a.biliApplyVolume(a.sound(modeBili))
 	a.neteaseApplyVolume(g, muted)
-	a.fqApplyVolume(g, muted)
+	a.fqApplyVolume(a.sound(modeFanqie))
 }
 
 // setLoudnessNorm turns 音量均衡 on or off for every stream, open or not.

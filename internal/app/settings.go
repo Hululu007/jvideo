@@ -89,6 +89,7 @@ func (s settings) equal(other settings) bool {
 		s.Volume == other.Volume &&
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		maps.Equal(s.ModeSpeeds, other.ModeSpeeds) &&
+		s.VolumeStepPercent == other.VolumeStepPercent &&
 		s.SpeedStep == other.SpeedStep &&
 		s.DouyinDefaultSpeed == other.DouyinDefaultSpeed &&
 		s.BiliDefaultSpeed == other.BiliDefaultSpeed &&
@@ -464,6 +465,7 @@ func (a *app) loadSettings(file string) {
 	}
 	a.boostRate = normalizeBoostRate(s.BoostRate)
 	a.applyRate()
+	a.volumeStepPct = s.VolumeStepPercent
 	a.speedStep = s.SpeedStep
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
 	a.hiddenDMs = s.HiddenDMs
@@ -576,6 +578,7 @@ func (a *app) current() settings {
 		DouyinDefaultSpeed: a.defaultSpeedOf(modeDouyin),
 		BiliDefaultSpeed:   a.defaultSpeedOf(modeBili),
 		ModeSpeeds:         a.modeSpeeds(),
+		VolumeStepPercent:  a.volumeStep(),
 		SpeedStep:          a.playSpeedStep(),
 		BoostRate:          onOff(a.boostRateValue() == defaultBoostRate, 0, a.boostRateValue()),
 		Muted:              a.muted && !a.startMuted,
@@ -1712,6 +1715,15 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.commentsBelow = v == "下方"
 				})
 			})
+			row("音量步进", "每次按音量快捷键增减的百分比，不影响滚轮", func() {
+				step := float64(a.volumeStep())
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					if ui.Slider(c.Key("volumeStep"), &step, 1, maxVolumeStep).Step(1).Width(150).Label(tl("音量快捷键步进")).Changed() {
+						a.volumeStepPct = int(step)
+					}
+					ui.Text(c, fmt.Sprintf("%d%%", a.volumeStep())).FontSize(13).TextColor(pal.muted).Width(36)
+				})
+			})
 			row("调速步进", "按 [ / ] 快捷键增减倍速的幅度", func() {
 				labels := make([]string, len(speedSteps))
 				for i, step := range speedSteps {
@@ -2447,7 +2459,14 @@ func (a *app) settingsBody(c *ui.Context) {
 		})
 
 		if a.isModeEnabled(modeFanqie) {
-			a.fqSettingsSection(c, group, row, seg, disclosure)
+			fqCol := ui.Column(c.Key("settings-mode-fanqie"))
+			if a.settingsScrollMode == modeFanqie {
+				a.settingsScrollMode = modeNone
+				fqCol.ScrollIntoView()
+			}
+			fqCol.Children(func() {
+				a.fqSettingsSection(c, group, row, seg, disclosure)
+			})
 		}
 
 		if a.isModeEnabled(modeDouyin) {
