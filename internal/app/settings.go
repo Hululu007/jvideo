@@ -89,6 +89,7 @@ func (s settings) equal(other settings) bool {
 		s.Volume == other.Volume &&
 		s.PlaybackSpeed == other.PlaybackSpeed &&
 		maps.Equal(s.ModeSpeeds, other.ModeSpeeds) &&
+		s.VolumeStepPercent == other.VolumeStepPercent &&
 		s.SpeedStep == other.SpeedStep &&
 		s.DouyinDefaultSpeed == other.DouyinDefaultSpeed &&
 		s.BiliDefaultSpeed == other.BiliDefaultSpeed &&
@@ -171,6 +172,7 @@ func (s settings) equal(other settings) bool {
 		s.UIScale == other.UIScale &&
 		strings.TrimSpace(s.UIFont) == strings.TrimSpace(other.UIFont) &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
+		s.DMNotifications == other.DMNotifications &&
 		maps.EqualFunc(s.HiddenDMs, other.HiddenDMs, maps.Equal[map[string]int64, map[string]int64]) &&
 		s.BossKey == other.BossKey
 }
@@ -464,9 +466,12 @@ func (a *app) loadSettings(file string) {
 	}
 	a.boostRate = normalizeBoostRate(s.BoostRate)
 	a.applyRate()
+	a.volumeStepPct = s.VolumeStepPercent
 	a.speedStep = s.SpeedStep
 	a.setKeyBindings(resolveKeys(s.KeyBindings))
 	a.hiddenDMs = s.HiddenDMs
+	a.dmPrefs = dmNotificationSettings(s.DMNotifications)
+	a.dmPrefs.normalize()
 	a.bossKey = parseBossKey(s.BossKey)
 	a.subSize = s.SubtitleSize
 	if s.AISub != nil {
@@ -517,6 +522,9 @@ func (a *app) loadSettings(file string) {
 	a.backup.dav = loadWebDAV(webdavFile(file))
 	a.backup.saved = a.backup.dav
 	a.settingsFile, a.saved = file, a.current()
+	if a.win != nil {
+		a.syncDMWatch()
+	}
 	a.maybeOpenWhatsNew(settingsExisted)
 }
 
@@ -576,6 +584,7 @@ func (a *app) current() settings {
 		DouyinDefaultSpeed: a.defaultSpeedOf(modeDouyin),
 		BiliDefaultSpeed:   a.defaultSpeedOf(modeBili),
 		ModeSpeeds:         a.modeSpeeds(),
+		VolumeStepPercent:  a.volumeStep(),
 		SpeedStep:          a.playSpeedStep(),
 		BoostRate:          onOff(a.boostRateValue() == defaultBoostRate, 0, a.boostRateValue()),
 		Muted:              a.muted && !a.startMuted,
@@ -655,6 +664,7 @@ func (a *app) current() settings {
 		UIFont:             strings.TrimSpace(a.uiFont),
 		KeyBindings:        a.keyOverrides,
 		HiddenDMs:          a.hiddenDMs,
+		DMNotifications:    settingsfile.DMNotifications(a.dmPrefs.withDefaults()),
 		BossKey:            bossKey,
 	}
 	s.DownloadDanmakuFormat = a.dl.danmakuFormat
@@ -1712,6 +1722,15 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.commentsBelow = v == "下方"
 				})
 			})
+			row("音量步进", "每次按音量快捷键增减的百分比，不影响滚轮", func() {
+				step := float64(a.volumeStep())
+				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+					if ui.Slider(c.Key("volumeStep"), &step, 1, maxVolumeStep).Step(1).Width(150).Label(tl("音量快捷键步进")).Changed() {
+						a.volumeStepPct = int(step)
+					}
+					ui.Text(c, fmt.Sprintf("%d%%", a.volumeStep())).FontSize(13).TextColor(pal.muted).Width(36)
+				})
+			})
 			row("调速步进", "按 [ / ] 快捷键增减倍速的幅度", func() {
 				labels := make([]string, len(speedSteps))
 				for i, step := range speedSteps {
@@ -1823,7 +1842,11 @@ func (a *app) settingsBody(c *ui.Context) {
 				})
 			})
 			row("界面语言 · Language", "界面菜单与提示文字语言", func() {
+				wasEn := uiEnglish.Load()
 				langSegmented(c)
+				if uiEnglish.Load() != wasEn {
+					a.refreshTrayMenu()
+				}
 			})
 			row("界面缩放", "文字与按钮整体缩放，也可按 "+zoomKeyName, func() {
 				labels := make([]string, len(uiScales))
@@ -2250,15 +2273,23 @@ func (a *app) settingsBody(c *ui.Context) {
 
 		group("各频道专属选项", func() {
 			if a.isModeEnabled(modeDouyin) {
-				startPageRow("startPage", "抖音启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", "启动默认页选择", douyinStartPages, &a.startPage)
-				q := a.quality
-				if q == "" {
-					q = "智能"
+				dyCol := ui.Column(c.Key("settings-mode-douyin")).FillWidth()
+				if a.settingsScrollMode == modeDouyin.String() {
+					a.settingsScrollMode = ""
+					dyCol.ScrollIntoView()
 				}
-				row("抖音默认清晰度", "智能：按网速自动选择", func() {
-					if trSelect(c.Key("quality"), &q, qualityChoices).Width(120).Label(tl("清晰度")).Changed() {
-						a.setQuality(q)
+				dyCol.Children(func() {
+					a.dmNotificationRows(c, row)
+					startPageRow("startPage", "抖音启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", "启动默认页选择", douyinStartPages, &a.startPage)
+					q := a.quality
+					if q == "" {
+						q = "智能"
 					}
+					row("抖音默认清晰度", "智能：按网速自动选择", func() {
+						if trSelect(c.Key("quality"), &q, qualityChoices).Width(120).Label(tl("清晰度")).Changed() {
+							a.setQuality(q)
+						}
+					})
 				})
 			}
 
@@ -2447,7 +2478,14 @@ func (a *app) settingsBody(c *ui.Context) {
 		})
 
 		if a.isModeEnabled(modeFanqie) {
-			a.fqSettingsSection(c, group, row, seg, disclosure)
+			fqCol := ui.Column(c.Key("settings-mode-fanqie"))
+			if a.settingsScrollMode == modeFanqie.String() {
+				a.settingsScrollMode = ""
+				fqCol.ScrollIntoView()
+			}
+			fqCol.Children(func() {
+				a.fqSettingsSection(c, group, row, seg, disclosure)
+			})
 		}
 
 		if a.isModeEnabled(modeDouyin) {
@@ -2786,5 +2824,69 @@ func (a *app) defaultSpeedRow(c *ui.Context, row func(string, string, func()), m
 				}
 			}
 		}
+	})
+}
+
+type dmNotificationSettings settingsfile.DMNotifications
+
+func (p dmNotificationSettings) withDefaults() dmNotificationSettings {
+	if p.Start == "" {
+		p.Start = "23:00"
+	}
+	if p.End == "" {
+		p.End = "08:00"
+	}
+	return p
+}
+
+func (p *dmNotificationSettings) normalize() {
+	if _, err := time.Parse("15:04", p.Start); err != nil || len(p.Start) != 5 {
+		p.Start = ""
+	}
+	if _, err := time.Parse("15:04", p.End); err != nil || len(p.End) != 5 {
+		p.End = ""
+	}
+	*p = p.withDefaults()
+}
+
+func (p dmNotificationSettings) quietAt(now time.Time) bool {
+	if !p.Quiet || p.Start == p.End {
+		return false
+	}
+	t := now.Format("15:04")
+	if p.Start < p.End {
+		return p.Start <= t && t < p.End
+	}
+	return t >= p.Start || t < p.End
+}
+
+func (a *app) dmNotificationRows(c *ui.Context, row func(title, note string, control func())) {
+	p := &a.dmPrefs
+	row("抖音私信桌面通知", "未在前台查看该会话时，显示新消息预览和托盘未读提示", func() {
+		if ui.Switch(c.Key("dmNotifications"), &p.Enabled).Label(tl("抖音私信桌面通知开关")).Changed() {
+			a.syncDMWatch()
+		}
+	})
+	if !p.Enabled {
+		return
+	}
+	row("私信免打扰时段", "仅保留托盘未读提示，不弹出桌面通知", func() {
+		ui.Switch(c.Key("dmQuiet"), &p.Quiet).Label(tl("私信免打扰开关"))
+	})
+	if !p.Quiet {
+		return
+	}
+	row("免打扰时间", "按本地时间，可跨午夜。起止时间相同时不静音", func() {
+		input := func(key, label string, value *string) {
+			t, _ := time.Parse("15:04", *value)
+			if ui.TimeInput(c.Key(key), &t).Label(tl(label)).Changed() {
+				*value = t.Format("15:04")
+			}
+		}
+		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+			input("dmQuietStart", "免打扰开始时间", &p.Start)
+			ui.Text(c, "–").TextColor(pal.muted)
+			input("dmQuietEnd", "免打扰结束时间", &p.End)
+		})
 	})
 }

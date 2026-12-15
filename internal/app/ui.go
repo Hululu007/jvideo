@@ -924,7 +924,7 @@ func (a *app) searchList(c *ui.Context) {
 			ui.Text(c, tl("抖音热搜")).FontSize(12).FontWeight(600).TextColor(pal.faint).Margin(2, 10, 6, 10)
 		}
 		for i, w := range words {
-			row := ui.Row(c.Key(w)).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(w))
+			row := ui.Row(c.Key(fmt.Sprintf("search-word:%d:%s", i, w))).Height(34).PaddingX(10).Gap(10).Radius(8).AlignItems(ui.Center).Cursor(ui.CursorPointer).Label(tl(w))
 			row.HandleInput(func(ev ui.InputEvent) bool {
 				if ev.Kind == ui.InputPointerDown && ev.Button == 0 {
 					a.query = w
@@ -1295,7 +1295,7 @@ func (a *app) topBar(c *ui.Context, p *page) {
 			}
 			if a.query != "" && iconButton(c.Key("search-clear"), iconClose, 12, pal.muted, "清空搜索").Tooltip(tl("清空搜索")).Clicked() {
 				a.query, a.sugFor, a.sugs = "", "", nil
-				a.sugSeq++
+				a.cancelSuggestions()
 				in.Focus()
 			}
 			ui.Box(c).Width(1).Height(16).Background(pal.hairline)
@@ -1528,8 +1528,12 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 	previewing := a.previews(p, i) && s.vp != nil
 	b.Children(func() {
 		cover := ui.Box(c).AspectRatio(p.covers.ratio()).Radius(10).Clip().Background(pal.well)
+		pictureReady := previewing && videoPictureReady(s.vp)
+		if pictureReady && nativePlayer(s.vp) {
+			cover.Background(ui.Color{}) // AVPlayerLayer sits behind the card.
+		}
 		cover.Children(func() {
-			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil && !(previewing && videoPictureReady(s.vp)) {
+			if bmp := a.img.getSized(v.Cover, coverEdge); bmp != nil && !pictureReady {
 				ui.Image(c, bmp).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover).Transition(coverFade)
 			}
 			if previewing {
@@ -3306,6 +3310,16 @@ func (a *app) panelWidth(panel ui.Element, w float32) ui.Element {
 	return panel.Width(w)
 }
 
+func volumeWheel(nudge func(float64)) func(ui.InputEvent) bool {
+	return func(ev ui.InputEvent) bool {
+		delta, ok := wheelVolume(ev)
+		if ok {
+			nudge(delta)
+		}
+		return ok
+	}
+}
+
 // wheelVolume is how much a turn of the wheel, or a trackpad's swipe, ev
 // turns the sound up (above 0) or down; false for an event that turns none.
 func wheelVolume(ev ui.InputEvent) (float64, bool) {
@@ -4033,7 +4047,8 @@ func (a *app) volumeButton(c *ui.Context) {
 	// Silent is muted, or a slider dragged to zero: either way the speaker
 	// offers sound, and a click brings it back.
 	silent := a.muted || a.volume == 0
-	b := iconButton(c.Key("volume"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音"))
+	b := iconButton(c.Key("volume"), onOff(silent, iconMuted, iconVolume), 17, white, onOff(silent, "取消静音", "静音")).
+		HandleInput(volumeWheel(a.nudgeVolume))
 	if b.Clicked() {
 		if silent {
 			if a.volume == 0 {
@@ -5705,6 +5720,11 @@ func (a *app) dmPanel(c *ui.Context, d *dms) {
 	if a.me.ID != "" && d.account != a.me.ID {
 		a.dms = nil
 		return
+	}
+	if a.dmWatch != nil && a.dmWatch.total > 0 {
+		if id := a.readingDM(); id != "" {
+			a.readDMs(id)
+		}
 	}
 	hidden := a.hiddenDMs[d.account]
 	hiddenCount := 0

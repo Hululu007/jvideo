@@ -247,7 +247,6 @@ type neteaseApp struct {
 	searchFieldEl ui.Element
 	sugs          []string
 	sugFor        string
-	sugSeq        int
 	suggestDelay  time.Duration
 	hot           []netease.HotWord
 	hotLoaded     bool
@@ -460,33 +459,11 @@ func (a *app) neteaseSuggest() {
 	if n == nil || n.svc == nil {
 		return
 	}
-	q := strings.TrimSpace(a.query)
-	n.sugSeq++
-	seq := n.sugSeq
-	if q == "" {
-		n.sugs, n.sugFor = nil, ""
-		return
-	}
-	delay := n.suggestDelay
-	svc := n.svc
-	go func() {
-		if delay > 0 {
-			time.Sleep(delay)
+	a.scheduleSuggestions(n.suggestDelay, neteaseRequestTimeout, n.svc.SearchSuggest, func(q string, words []string) {
+		if a.netease == n {
+			n.sugs, n.sugFor = words, q
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), neteaseRequestTimeout)
-		words, err := svc.SearchSuggest(ctx, q)
-		cancel()
-		if err != nil {
-			return
-		}
-		a.post(func() {
-			if a.netease != n || n.sugSeq != seq || strings.TrimSpace(a.query) != q {
-				return
-			}
-			n.sugs = words
-			n.sugFor = q
-		})
-	}()
+	})
 }
 
 func (a *app) neteaseFetchDiscover(refresh bool) {
@@ -808,6 +785,7 @@ func (a *app) neteaseSearch(raw string) {
 	n := a.ensureNetease()
 	n.lyricsOpen = false
 	a.query = q
+	a.cancelSuggestions()
 	n.sugs, n.sugFor = nil, ""
 	if a.hub != nil {
 		a.hub.RecordSearch(q, hub.Netease)

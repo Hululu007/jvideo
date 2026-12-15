@@ -170,6 +170,50 @@ func (c *Client) SearchLive(ctx context.Context, keyword string, page int) ([]Li
 	return out, len(out) > 0 && (payload.NumPages == 0 || page < int(payload.NumPages)), nil
 }
 
+// LiveFollowing lists the signed-in user's followed channels that are live now.
+func (c *Client) LiveFollowing(ctx context.Context, page int) ([]LiveRoom, bool, error) {
+	const size = 20
+	page = max(1, page)
+	data, _, err := c.getAPIAt(ctx, c.liveBaseURL, "/xlive/web-ucenter/v1/xfetter/GetWebList", map[string]string{
+		"page": itoa(page), "page_size": itoa(size),
+	}, false, liveReferer)
+	if err != nil {
+		return nil, false, err
+	}
+	var payload struct {
+		Count flexInt64 `json:"count"`
+		List  []struct {
+			RoomID     flexInt64 `json:"roomid"`
+			UID        flexInt64 `json:"uid"`
+			LiveStatus flexInt64 `json:"live_status"`
+			Title      string    `json:"title"`
+			UName      string    `json:"uname"`
+			Face       string    `json:"face"`
+			Cover      string    `json:"cover_from_user"`
+			Keyframe   string    `json:"keyframe"`
+			Area       string    `json:"area_v2_name"`
+			Parent     string    `json:"area_v2_parent_name"`
+			Online     flexInt64 `json:"online"`
+		} `json:"list"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil {
+		return nil, false, err
+	}
+	rooms := make([]LiveRoom, 0, len(payload.List))
+	for _, r := range payload.List {
+		if r.RoomID <= 0 || r.LiveStatus != 1 {
+			continue
+		}
+		rooms = append(rooms, LiveRoom{
+			RoomID: int64(r.RoomID), UID: int64(r.UID), LiveStatus: 1,
+			Title: cleanHTMLText(r.Title), UName: strings.TrimSpace(r.UName),
+			Face: NormalizeImageURL(r.Face), Cover: NormalizeImageURL(cmp.Or(r.Cover, r.Keyframe)),
+			AreaName: r.Area, ParentAreaName: r.Parent, Online: int64(r.Online),
+		})
+	}
+	return rooms, len(payload.List) > 0 && page*size < int(payload.Count), nil
+}
+
 // LiveRoomInfo fetches room title, live status, viewer count, and area details.
 func (c *Client) LiveRoomInfo(ctx context.Context, roomID int64) (LiveRoom, error) {
 	if roomID <= 0 {
@@ -432,6 +476,8 @@ type parsedBiliLivePlay struct {
 	urls       []string
 }
 
+var errNoCompatibleLiveStream = errors.New("未获取到兼容的直播流")
+
 func parseBiliLivePlay(roomID int64, goos string, payload biliPlayInfoPayload, requested int) (parsedBiliLivePlay, error) {
 	rid := payload.RoomID
 	if rid == 0 {
@@ -502,7 +548,7 @@ func parseBiliLivePlay(roomID int64, goos string, payload biliPlayInfoPayload, r
 		}
 	}
 	if len(candidates) == 0 {
-		return res, errors.New("未获取到兼容的直播流")
+		return res, errNoCompatibleLiveStream
 	}
 	// A manual quality is a ceiling. If the server only offers higher
 	// streams, prefer the lowest of those instead of jumping to the top.
@@ -591,13 +637,26 @@ func (c *Client) LivePlayURL(ctx context.Context, roomID int64, qn int) (LivePla
 		return LivePlayback{}, err
 	}
 	parsed, err := parseBiliLivePlay(roomID, runtime.GOOS, payload, qn)
+	// An empty highest tier has no accept_qn to guide upgrades. Try one
+	// standard tier, keeping manual selection and offline rooms untouched.
+	emptyTier := autoHighest && errors.Is(err, errNoCompatibleLiveStream)
+	if emptyTier {
+		fallbackQN := 400
+		if c.hasSessdata() {
+			fallbackQN = 10000
+		}
+		payload, err = fetchPlayInfo(fallbackQN)
+		if err == nil {
+			parsed, err = parseBiliLivePlay(roomID, runtime.GOOS, payload, qn)
+		}
+	}
 	if err != nil {
 		return LivePlayback{RoomID: parsed.roomID, LiveStatus: parsed.liveStatus}, err
 	}
 
 	// Silent-downgrade retry guard: requesting qn=30000 on a room whose accept_qn
 	// only reaches 10000/20000 (or <=400 when logged out) can silently drop to 150/250.
-	if autoHighest && len(parsed.acceptQN) > 0 {
+	if autoHighest && !emptyTier && len(parsed.acceptQN) > 0 {
 		hasSess := c.hasSessdata()
 		var candidates []int
 		for _, aq := range parsed.acceptQN {

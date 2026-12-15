@@ -93,12 +93,12 @@ func (a *app) fqTTSEnsureEngine(f *fqApp) *tts.Engine {
 	opts := a.fqTTSEngineOptions(f)
 	if f.tts.engine == nil {
 		f.tts.engine = tts.NewEngine(opts)
-		// NewEngine treats zero as unspecified. Honor Jvideo's mute and
-		// zero-volume settings before the very first paragraph starts.
-		f.tts.engine.SetVolume(a.loudness())
 	} else {
 		f.tts.engine.Reconfigure(opts)
 	}
+	// NewEngine treats zero in its options as full volume.
+	vol, _ := a.sound(modeFanqie)
+	f.tts.engine.SetVolume(vol)
 	return f.tts.engine
 }
 
@@ -162,6 +162,8 @@ func (a *app) fqLoadSettings(s settings) {
 	a.fqLineHeightPct = clampFQLineHeightPct(s.FQLineHeight)
 	a.fqPageWidth = clampFQPageWidth(s.FQPageWidth)
 	a.fqPaperTheme = normalizeFQPaperTheme(s.FQPaperTheme)
+	a.fqReaderFont = fqChoiceValue(fqReaderFonts, s.FQReaderFont)
+	a.fqPageAnimation = fqChoiceValue(fqPageAnimations, s.FQPageAnimation)
 	a.fqPageMode = normalizeFQPageMode(s.FQPageMode)
 	a.fqSpineStyle = normalizeFQSpineStyle(s.FQSpineStyle)
 	a.fqTapTurn = normalizeFQTapTurn(s.FQTapTurn)
@@ -210,6 +212,8 @@ func (a *app) fqPutSettings(s *settings) {
 	s.FQLineHeight = onOff(line == fqDefaultLineHeightPct, 0, line)
 	s.FQPageWidth = onOff(width == fqDefaultPageWidth, 0, width)
 	s.FQPaperTheme = onOff(theme == fqDefaultPaperTheme, "", theme)
+	s.FQReaderFont = a.fqReaderFont
+	s.FQPageAnimation = a.fqPageAnimation
 	s.FQPageMode = onOff(mode == fqDefaultPageMode, "", mode)
 	s.FQSpineStyle = onOff(spine == fqDefaultSpineStyle, "", spine)
 	s.FQTapTurn = onOff(tapTurn == fqDefaultTapTurn, "", tapTurn)
@@ -245,6 +249,7 @@ func fqSettingsEqual(s, other settings) bool {
 		clampFQLineHeightPct(s.FQLineHeight) == clampFQLineHeightPct(other.FQLineHeight) &&
 		clampFQPageWidth(s.FQPageWidth) == clampFQPageWidth(other.FQPageWidth) &&
 		normalizeFQPaperTheme(s.FQPaperTheme) == normalizeFQPaperTheme(other.FQPaperTheme) &&
+		s.FQReaderFont == other.FQReaderFont && s.FQPageAnimation == other.FQPageAnimation &&
 		normalizeFQPageMode(s.FQPageMode) == normalizeFQPageMode(other.FQPageMode) &&
 		normalizeFQSpineStyle(s.FQSpineStyle) == normalizeFQSpineStyle(other.FQSpineStyle) &&
 		normalizeFQTapTurn(s.FQTapTurn) == normalizeFQTapTurn(other.FQTapTurn) &&

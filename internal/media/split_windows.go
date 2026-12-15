@@ -75,15 +75,6 @@ type splitAudio struct {
 // a CI runner has no audio output.
 var splitOutputErr = audio.Err
 
-const (
-	// splitMute is how long the sound may stand while the picture plays
-	// before the stream's own sound takes over (restoreNative). A segment
-	// audio.ts waits on can take 20–45 s, through the upstream's timeouts,
-	// and by then the picture is past what the sound can catch up with: it
-	// opens again, and waits again (#259).
-	splitMute = 8 * time.Second
-)
-
 func (s *splitAudio) state() splitState {
 	if s.mp4 != nil {
 		return splitOn

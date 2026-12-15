@@ -92,18 +92,7 @@ func PreloadStream(ctx context.Context, source string, opts StreamOptions) *Warm
 		cancel: cancel,
 		source: norm,
 	}
-	var hdrCopy map[string]string
-	if len(opts.Headers) > 0 {
-		hdrCopy = make(map[string]string, len(opts.Headers))
-		for k, v := range opts.Headers {
-			hdrCopy[k] = v
-		}
-	}
-	var keyCopy []byte
-	if len(opts.DecryptKey) > 0 {
-		keyCopy = append([]byte(nil), opts.DecryptKey...)
-	}
-	w.opts = StreamOptions{Headers: hdrCopy, DecryptKey: keyCopy, Client: opts.Client, SplitMP4Audio: opts.SplitMP4Audio, Loudness: opts.Loudness, LoudnessNorm: opts.LoudnessNorm}
+	w.opts = opts.forPreload()
 	go func() {
 		defer close(w.done)
 		pu, rel, rerr := localProxy.registerOptions(wctx, norm, w.opts, true)
@@ -1523,6 +1512,7 @@ type VideoDecoder struct {
 	mu      sync.Mutex
 	f       *File
 	reader  uintptr
+	soft    *hevcMP4
 	w, h    int // the size of the pictures the reader puts out now
 	rows    int // the rows of each in its buffer, the decoder's padding with them
 	stride  int32
@@ -1620,6 +1610,10 @@ func (v *VideoDecoder) RewindTo(at time.Duration) error {
 	if v.closed {
 		return io.ErrClosedPipe
 	}
+	if v.soft != nil {
+		_, err := v.soft.Seek(at)
+		return err
+	}
 	v.queued = ui.VideoFrame{}
 	v.at = max(0, at)
 	if v.reader != 0 {
@@ -1641,6 +1635,9 @@ func (v *VideoDecoder) Seek(at time.Duration) (time.Duration, error) {
 	defer v.mu.Unlock()
 	if v.closed {
 		return 0, io.ErrClosedPipe
+	}
+	if v.soft != nil {
+		return v.soft.Seek(at)
 	}
 	leave, err := enterReaderCOM()
 	if err != nil {
@@ -1664,6 +1661,9 @@ func (v *VideoDecoder) Next() (ui.VideoFrame, error) {
 	defer v.mu.Unlock()
 	if v.closed {
 		return ui.VideoFrame{}, io.EOF
+	}
+	if v.soft != nil {
+		return v.soft.Next()
 	}
 	if v.queued.Image != nil {
 		f := v.queued
@@ -1796,6 +1796,10 @@ func (v *VideoDecoder) closeLocked() {
 		return
 	}
 	v.closed = true
+	if v.soft != nil {
+		v.soft.file.Close()
+		v.soft = nil
+	}
 	if leave, err := enterReaderCOM(); err == nil {
 		defer leave()
 	}

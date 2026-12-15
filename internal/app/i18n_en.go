@@ -3866,4 +3866,33 @@ var enText = map[string]string{
 	"全局播放 / 暂停": "Global play / pause",
 	"暂停或继续当前播放，不隐藏窗口；在别的程序里也能按":                   "Pauses or resumes current playback without hiding the window, from other apps too",
 	"全局播放 / 暂停在别的程序里也生效，要带 %s、%s 或 %s，或者用 F1～F12": "Global play / pause works in other apps too, so it needs %s, %s or %s, or use F1–F12",
+
+	// B站关注直播 (2311b09)
+	"关注直播":             "Following live",
+	"登录查看关注直播":         "Sign in to see who’s live",
+	"只显示你关注且正在直播的 UP 主": "Only creators you follow who are live now",
+	"关注的 UP 主暂未开播":      "No one you follow is live right now",
+
+	// 音量快捷键步进 (2e9254f)
+	"音量步进":                  "Volume step",
+	"每次按音量快捷键增减的百分比，不影响滚轮": "Change per volume keypress. Does not affect scrolling.",
+	"音量快捷键步进":               "Volume shortcut step",
+
+	// 抖音私信桌面通知与托盘未读提示 (dccd2e2)
+	"抖音私信桌面通知": "Douyin message notifications",
+	"未在前台查看该会话时，显示新消息预览和托盘未读提示": "Show message previews and a tray badge unless you're reading the conversation",
+	"抖音私信桌面通知开关":                "Toggle Douyin message notifications",
+	"私信免打扰时段":                   "Quiet hours for messages",
+	"仅保留托盘未读提示，不弹出桌面通知":         "Keep the tray badge without showing desktop notifications",
+	"私信免打扰开关":                   "Toggle quiet hours for messages",
+	"免打扰时间":                     "Quiet hours",
+	"按本地时间，可跨午夜。起止时间相同时不静音":     "Local time, including overnight. Matching times disable quiet hours",
+	"免打扰开始时间":                   "Start of quiet hours",
+	"免打扰结束时间":                   "End of quiet hours",
+	"抖音私信":                      "Douyin messages",
+	"[表情]":                      "[Sticker]",
+	"[分享]":                      "[Share]",
+	"%d 个会话 · %d 条新私信":          "%d chats · %d new messages",
+	"%s · %d 条新私信":              "%s · %d new messages",
+	"%d 条未读私信":                  "%d unread messages",
 }

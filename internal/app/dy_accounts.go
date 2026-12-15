@@ -63,6 +63,7 @@ func (a *app) enterSession(session string) {
 func (a *app) resetAccount() {
 	a.acctGen++
 	a.accountGen++
+	a.stopDMWatch()
 	a.signedIn = false
 	if a.dl.batch != nil {
 		a.stopBatch("账号已切换，批量下载已停止")
@@ -156,6 +157,7 @@ func (a *app) switchAccount(session string) {
 				return
 			}
 			a.signedIn = true
+			a.syncDMWatch()
 			a.toast = "已切换账号"
 			a.loadAccount()
 			if a.c != nil {
@@ -178,6 +180,8 @@ func (a *app) restoreLogin(session string) {
 			a.acctBusy = false
 			if err != nil {
 				a.toast = "登录状态没读到：" + err.Error()
+			} else {
+				a.syncDMWatch()
 			}
 		})
 	}()

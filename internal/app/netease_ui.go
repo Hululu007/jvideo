@@ -145,6 +145,7 @@ func (a *app) neteaseTopBar(c *ui.Context, n *neteaseApp) {
 			if a.query != "" {
 				if iconButton(c.Key("netease-search-clear"), iconClose, 12, pal.muted, "清空搜索").Clicked() {
 					a.query = ""
+					a.cancelSuggestions()
 					n.sugs, n.sugFor = nil, ""
 				}
 			}

@@ -111,6 +111,17 @@ func init() {
 		"登录网易云音乐账号":                  "Sign in to NetEase Cloud Music",
 		"红果短信登录":                     "Hongguo SMS sign-in",
 		"红果扫码登录":                     "Hongguo QR sign-in",
+		"正文字体":                       "Text font",
+		"随界面":                        "App",
+		"跟随界面或使用本机中文字体":              "Use the app font or a Chinese font installed on this device",
+		"宋体":                         "Song",
+		"楷体":                         "Kai",
+		"黑体":                         "Hei",
+		"翻页动画":                       "Page effect",
+		"单页翻页和双页阅读时生效":               "Applies in paged and two-page modes",
+		"无动画":                        "None",
+		"淡入淡出":                       "Fade",
+		"滑动":                         "Slide",
 	} {
 		if _, exists := enText[zh]; !exists {
 			enText[zh] = en

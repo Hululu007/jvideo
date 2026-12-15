@@ -707,3 +707,26 @@ func TestScoreLiveStream(t *testing.T) {
 		t.Fatalf("darwin ordering wrong: fmp4/avc=%d ts/avc=%d", macAVCFMP4, macAVCTS)
 	}
 }
+
+func TestLiveFollowingAPI(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/xlive/web-ucenter/v1/xfetter/GetWebList" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if r.URL.Query().Get("page") != "2" || r.URL.Query().Get("page_size") != "20" {
+			t.Errorf("unexpected following page %s", r.URL.Query().Get("page"))
+		}
+		_, _ = w.Write([]byte(`{"code":0,"data":{"count":41,"list":[{"roomid":"123","uid":9,"live_status":1,"keyframe":"//i0.hdslb.com/cover.jpg"},{"roomid":456,"live_status":0},{"roomid":789,"live_status":2}]}}`))
+	}))
+	defer srv.Close()
+
+	c := New(Config{ProfileDir: t.TempDir()})
+	c.liveBaseURL = srv.URL
+
+	following, more, err := c.LiveFollowing(t.Context(), 2)
+	if err != nil || !more || len(following) != 1 || following[0].RoomID != 123 || following[0].Cover != "https://i0.hdslb.com/cover.jpg" {
+		t.Fatalf("LiveFollowing: %+v more=%v err=%v", following, more, err)
+	}
+}

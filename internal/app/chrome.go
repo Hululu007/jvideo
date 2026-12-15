@@ -830,7 +830,7 @@ func dockActionRow(c *ui.Context, key string, icon *ui.SVG, text, accessLabel st
 	if look.stacked {
 		b.Column().Height(rowH).Gap(3).Justify(ui.Center)
 	} else {
-		b.Row().Height(rowH).PaddingX(11).Gap(10).Justify(ui.Start)
+		b.Row().Height(rowH).Padding(0, 6, 0, 11).Gap(10).Justify(ui.Start)
 	}
 	bg, color := ui.Transparent, pal.muted
 	switch {

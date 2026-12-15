@@ -516,6 +516,7 @@ func (a *app) startLogin() {
 				a.post(func() {
 					if a.web.authGen.Load() == authGen {
 						a.startLoginBusy = false
+						dmLoginChanged(a)
 					}
 				})
 				return
@@ -531,6 +532,7 @@ func (a *app) startLogin() {
 				return
 			}
 			a.startLoginBusy = false
+			defer dmLoginChanged(a)
 			if err != nil && !wv2.IsRuntimeError(err) {
 				a.toast = "登录状态没读到：" + err.Error()
 			}
@@ -760,6 +762,7 @@ func (w *web) checkSignedIn(ctx context.Context) loginCheck {
 func (a *app) openLogin() {
 	if !a.signedIn {
 		a.accountGen++
+		dmLoginChanged(a) // an expired login also ends its notification session
 	}
 	if a.loginOpen {
 		return
@@ -1060,6 +1063,7 @@ func (a *app) finishLogin(gen int, confirmed bool) {
 		a.web.authGen.Add(1)
 		a.accountGen++
 		a.signedIn = true
+		dmLoginChanged(a)
 		a.toast = "已登录"
 		a.loadAccount()
 		go a.c.RefreshGuard()

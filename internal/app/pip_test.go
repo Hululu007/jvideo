@@ -247,9 +247,10 @@ func TestPipWheelAndKeys(t *testing.T) {
 		t.Fatalf("Alt+wheel: index %d, volume %g", p.idx, a.volume)
 	}
 	a.setVolume(0.5, false)
+	a.volumeStepPct = 3
 	pt.Key(ui.Shift, ui.KeyEqual)
 	pt.Frame()
-	if a.volume < 0.55 {
+	if a.volume != .53 {
 		t.Fatalf("⇧= in 小窗 left the volume at %v", a.volume)
 	}
 }

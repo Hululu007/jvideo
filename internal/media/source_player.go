@@ -18,6 +18,7 @@ type SourcePlayer struct {
 	*ui.VideoPlayer
 	dec                  *sourceFrames
 	bitmap               *ui.Bitmap
+	stream               func(<-chan struct{}, chan<- sourceFrame)
 	frames               chan sourceFrame
 	stop, done           chan struct{}
 	last                 time.Time
@@ -90,6 +91,10 @@ func (p *SourcePlayer) start() {
 	dec := p.dec.VideoSeeker
 	go func() {
 		defer close(done)
+		if p.stream != nil {
+			p.stream(stop, frames)
+			return
+		}
 		for {
 			select {
 			case <-stop:
@@ -241,7 +246,7 @@ func (p *SourcePlayer) Draw(c *ui.Context) ui.Element {
 }
 
 func sourceReaderCandidate(vod bool, proxyURL string, opts StreamOptions) bool {
-	if !vod || opts.SourceReader || opts.SABR != nil {
+	if !vod || opts.SourceReader || opts.ManualReaderFallback || opts.SABR != nil {
 		return false
 	}
 	if opts.DASH == nil {

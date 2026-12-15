@@ -1,13 +1,20 @@
 package app
 
 import (
+	"bytes"
 	_ "embed"
 	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/draw"
+	"image/png"
 	"log"
 	"net/http"
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -20,6 +27,32 @@ import (
 //
 //go:embed tray.png
 var trayPNG []byte
+
+var unreadTrayPNG = sync.OnceValue(func() []byte {
+	src, err := png.Decode(bytes.NewReader(trayPNG))
+	if err != nil {
+		return trayPNG
+	}
+	icon := image.NewRGBA(src.Bounds())
+	draw.Draw(icon, icon.Bounds(), src, image.Point{}, draw.Src)
+	// White keyline keeps the red dot distinct over both halves of the logo.
+	for y := 0; y < 15; y++ {
+		for x := 17; x < 32; x++ {
+			r2 := (x-24)*(x-24) + (y-7)*(y-7)
+			switch {
+			case r2 <= 30:
+				icon.SetRGBA(x, y, color.RGBA{243, 42, 69, 255})
+			case r2 <= 49:
+				icon.Set(x, y, color.White)
+			}
+		}
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, icon); err != nil {
+		return trayPNG
+	}
+	return buf.Bytes()
+})
 
 // closeAction determines what clicking the main window's close button does.
 type closeAction uint8
@@ -829,6 +862,7 @@ type trayHandle interface {
 	OnClick(fn func()) func()
 	OnRightClick(fn func()) func()
 	SetMenu(m *mygo.Menu)
+	SetIcon([]byte, bool) error
 	SetToolTip(tip string)
 	PopUpMenu()
 	Destroy()
@@ -838,10 +872,21 @@ func defaultNewTray() (trayHandle, error) {
 	return mygo.NewTray(mygo.TrayOptions{Icon: trayPNG, ToolTip: tl("Jvideo（后台运行）")})
 }
 
+func (a *app) dmUnread() int {
+	if a.dmWatch == nil {
+		return 0
+	}
+	return a.dmWatch.total
+}
+
 // trayToolTip is the icon's hover text: Jvideo while the window shows beside
 // a resident icon (#503), Jvideo（后台运行） while it waits in the tray.
 func (a *app) trayToolTip() string {
-	return tl(onOff(a.inTray, "Jvideo（后台运行）", "Jvideo"))
+	tip := tl(onOff(a.inTray, "Jvideo（后台运行）", "Jvideo"))
+	if n := a.dmUnread(); n > 0 {
+		tip += " (" + fmt.Sprintf(tl("%d 条未读私信"), n) + ")"
+	}
+	return tip
 }
 
 func (a *app) ensureTray() error {
@@ -871,34 +916,54 @@ func (a *app) ensureTray() error {
 	return nil
 }
 
-// syncTray makes the tray icon while 托盘图标常驻 is on or the window is in
-// the tray, and removes it once a quit is under way (#503). With the setting
-// off it never removes an icon itself: as before, one made by going to the
-// tray stays until Jvideo quits, unless setAlwaysShowTray turned it off.
+// syncTray makes the tray icon while 托盘图标常驻 is on, the window is in
+// the tray, or unread Douyin DMs wait to be read (#503, #691), and removes it
+// once a quit is under way. A temporary icon made solely for unread DMs is
+// removed again once read; with the setting off, an icon made by going to the
+// tray stays until Jvideo quits unless setAlwaysShowTray turned it off.
 func (a *app) syncTray() {
 	if a.quitting {
 		a.destroyTray()
 		return
 	}
-	if !a.alwaysShowTray && !a.inTray {
+	unread := a.dmUnread()
+	if !a.alwaysShowTray && !a.inTray && unread == 0 {
+		if a.trayDMOnly {
+			a.destroyTray()
+			return
+		}
+		a.refreshTrayMenu()
 		return
 	}
 	if a.win == nil && a.newTray == nil {
 		return // not yet: Run calls it again once the window is there
 	}
+	dmOnly := a.tray == nil && !a.alwaysShowTray && !a.inTray && unread > 0
 	if err := a.ensureTray(); err != nil {
 		log.Printf("jvideo: tray: %v", err)
+		return
 	}
+	if dmOnly {
+		a.trayDMOnly = true
+	} else if a.alwaysShowTray || a.inTray {
+		a.trayDMOnly = false
+	}
+	a.refreshTrayMenu()
 }
 
 // setAlwaysShowTray is 托盘图标常驻's switch (#503). Turning it off removes
-// the icon at once while the window shows, or as it comes back from the tray.
+// the icon at once while the window shows (unless unread DMs hold it), or as
+// it comes back from the tray.
 func (a *app) setAlwaysShowTray(on bool) {
 	a.alwaysShowTray = on
 	a.trayDropOnShow = false
-	if !on {
+	if on {
+		a.trayDMOnly = false
+	} else {
 		if a.inTray {
 			a.trayDropOnShow = true
+		} else if a.dmUnread() > 0 {
+			a.trayDMOnly = true
 		} else {
 			a.destroyTray()
 		}
@@ -912,13 +977,44 @@ func (a *app) destroyTray() {
 	}
 	tray := a.tray
 	a.tray = nil
+	a.trayDMCount = 0
+	a.trayDMEnglish = false
+	a.trayDMOnly = false
 	tray.Destroy()
 }
 
-// trayMenuItems is the icon's right-click menu (#503): 播放/暂停 and 静音
-// for what plays, then 打开 Jvideo, 隐藏到托盘 while the window shows, and 退出.
+func (a *app) refreshTrayMenu() {
+	if a.tray == nil || a.quitting {
+		return
+	}
+	n, english := a.dmUnread(), uiEnglish.Load()
+	if n != a.trayDMCount || n > 0 && english != a.trayDMEnglish {
+		if (n > 0) != (a.trayDMCount > 0) {
+			icon := trayPNG
+			if n > 0 {
+				icon = unreadTrayPNG()
+			}
+			if err := a.tray.SetIcon(icon, false); err != nil {
+				log.Printf("jvideo: tray icon: %v", err)
+			}
+		}
+		a.tray.SetToolTip(a.trayToolTip())
+		a.trayDMCount, a.trayDMEnglish = n, english
+	}
+}
+
+// trayMenuItems is the icon's right-click menu (#503): unread DMs if any,
+// 播放/暂停 and 静音 for what plays, then 打开 Jvideo, 隐藏到托盘 while the
+// window shows, and 退出.
 func (a *app) trayMenuItems() []*mygo.MenuItem {
 	var items []*mygo.MenuItem
+	if n := a.dmUnread(); n > 0 && a.dmWatch != nil {
+		id := dmNoticePrefix + a.dmWatch.account + ":"
+		items = append(items, &mygo.MenuItem{
+			Label: rawStr(fmt.Sprintf(tl("%d 条未读私信"), n)),
+			Click: func(*mygo.MenuItem, *mygo.Window) { a.openDMNotice(id) },
+		}, mygo.Separator())
+	}
 	if !a.trayHibernated {
 		toggle, playing := a.mainPlayControl()
 		side := false
@@ -994,6 +1090,7 @@ func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
 		log.Printf("settings: flush on hide to tray: %v", err)
 	}
 	a.setInTray(true)
+	a.trayDMOnly = false
 	a.trayHibernated = !keepPlaying
 	if a.tray != nil {
 		a.tray.SetToolTip(a.trayToolTip())
@@ -1037,7 +1134,14 @@ func (a *app) showFromTray() {
 	a.syncFollowAway()
 	if a.trayDropOnShow && !a.alwaysShowTray { // 托盘图标常驻 turned off while in the tray (#503)
 		a.trayDropOnShow = false
-		a.destroyTray()
+		if a.dmUnread() > 0 {
+			a.trayDMOnly = true
+			if a.tray != nil {
+				a.tray.SetToolTip(a.trayToolTip())
+			}
+		} else {
+			a.destroyTray()
+		}
 	} else if a.tray != nil {
 		a.tray.SetToolTip(a.trayToolTip())
 	}
