@@ -41,7 +41,8 @@ var (
 
 // mp4Split holds one copy of the compressed bytes for both Media Foundation
 // readers. Either reader can ask for the whole tail or seek to any block.
-// Only touched blocks are fetched; the least recently read go past
+// Touched blocks are fetched, plus the one after a finished block a reader
+// is in; the least recently read go past
 // mp4SplitKeep, and a reader that comes back to one fetches it again.
 type mp4Split struct {
 	route *proxyRoute
@@ -387,21 +388,53 @@ func (s *mp4Split) block(leaf string, index, from, end int64) *mp4Block {
 		s.videoBlock = index
 	}
 	block := s.blocks[index]
-	if block == nil && !s.failed.Load() && s.playCtx.Err() == nil {
-		block = &mp4Block{data: make([]byte, end-from+1), changed: make(chan struct{})}
-		s.blocks[index] = block
-		go s.fetchBlock(block, from, end)
+	if block == nil {
+		block = s.startBlockLocked(index, from, end)
 	}
 	if block != nil {
-		s.recent = append(slices.DeleteFunc(s.recent, func(i int64) bool { return i == index }), index)
-		if len(s.recent) > mp4SplitKeep {
-			evict := s.pickEvictLocked(index)
-			delete(s.blocks, s.recent[evict])
-			s.recent = append(s.recent[:evict], s.recent[evict+1:]...)
-		}
+		s.touchLocked(index)
+		s.readAheadLocked(index, block)
 	}
 	s.mu.Unlock()
 	return block
+}
+
+func (s *mp4Split) startBlockLocked(index, from, end int64) *mp4Block {
+	if s.failed.Load() || s.playCtx.Err() != nil {
+		return nil
+	}
+	block := &mp4Block{data: make([]byte, end-from+1), changed: make(chan struct{})}
+	s.blocks[index] = block
+	go s.fetchBlock(block, index, from, end)
+	return block
+}
+
+func (s *mp4Split) touchLocked(index int64) {
+	s.recent = append(slices.DeleteFunc(s.recent, func(i int64) bool { return i == index }), index)
+	if len(s.recent) > mp4SplitKeep {
+		evict := s.pickEvictLocked(index)
+		delete(s.blocks, s.recent[evict])
+		s.recent = append(s.recent[:evict], s.recent[evict+1:]...)
+	}
+}
+
+// readAheadLocked starts the block after index once index has arrived, so a
+// reader crossing into it does not wait a whole CDN round trip with Media
+// Foundation's small buffer running dry: playback froze for seconds at
+// block boundaries. Only one block ahead, and only after the current one,
+// so a slow link never splits its bandwidth.
+func (s *mp4Split) readAheadLocked(index int64, current *mp4Block) {
+	current.mu.Lock()
+	done := current.changed == nil && current.available == len(current.data)
+	current.mu.Unlock()
+	next := index + 1
+	from := int64(len(s.head)) + next*mp4SplitBlock
+	if !done || from >= s.total || s.blocks[next] != nil {
+		return
+	}
+	if s.startBlockLocked(next, from, min(from+mp4SplitBlock, s.total)-1) != nil {
+		s.touchLocked(next)
+	}
 }
 
 // pickEvictLocked chooses which entry in s.recent to drop when over mp4SplitKeep.
@@ -440,12 +473,18 @@ type mp4RangeError struct {
 func (e *mp4RangeError) Error() string { return e.err.Error() }
 func (e *mp4RangeError) Unwrap() error { return e.err }
 
-func (s *mp4Split) fetchBlock(block *mp4Block, from, end int64) {
+func (s *mp4Split) fetchBlock(block *mp4Block, index, from, end int64) {
 	defer func() {
 		block.mu.Lock()
 		close(block.changed)
 		block.changed = nil
 		block.mu.Unlock()
+		// A reader still inside this block gets the next one started now.
+		s.mu.Lock()
+		if s.blocks[index] == block && (s.audioBlock == index || s.videoBlock == index) {
+			s.readAheadLocked(index, block)
+		}
+		s.mu.Unlock()
 	}()
 	idleTimeout := s.blockTimeout
 	if idleTimeout <= 0 {
