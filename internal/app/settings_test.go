@@ -537,10 +537,14 @@ func tvClickScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
 func tvClickSelectScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
 	t.Helper()
 	const maxBottom = 760 * 0.55
-	for range 60 {
+	for range 160 {
 		r, ok := tt.Find(label)
 		switch {
-		case ok && r.Y >= 0 && r.Y+r.H <= maxBottom:
+		case ok && r.W > 0 && r.H > 0 && r.Y >= 0 && r.Y+r.H <= maxBottom:
+			// Advance past the double-click window so consecutive select clicks
+			// in overlapping rows are never grouped into a double-click.
+			tt.Advance(600 * time.Millisecond)
+			tt.Frame()
 			if err := tt.Click(label); err != nil {
 				t.Fatal(err)
 			}
@@ -646,7 +650,11 @@ func TestNoOrbitInDouyinAndHongguoDocks(t *testing.T) {
 
 func TestPerInterfaceSettingsPagesAndPersistence(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "settings.json")
-	a := withRoots(&app{pages: []*page{stub("推荐", 1)}})
+	a := withRoots(&app{
+		pages:         []*page{stub("推荐", 1)},
+		hasHEVCFn:     func() bool { return true },
+		hasWebView2Fn: func() bool { return true },
+	})
 	a.loadSettings(file)
 	tt := newTester(a)
 

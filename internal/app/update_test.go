@@ -1310,7 +1310,7 @@ func TestReleaseUpdaterSlowProgressSucceedsAndStallFallsBack(t *testing.T) {
 			for i, ch := range chunks {
 				if i > 0 {
 					select {
-					case <-time.After(35 * time.Millisecond):
+					case <-time.After(100 * time.Millisecond):
 					case <-r.Context().Done():
 						return
 					}
@@ -1333,7 +1333,7 @@ func TestReleaseUpdaterSlowProgressSucceedsAndStallFallsBack(t *testing.T) {
 			allowAnyHost:     true,
 			publicKey:        pubB64,
 			tempDir:          t.TempDir(),
-			bodyStallTimeout: 80 * time.Millisecond,
+			bodyStallTimeout: 250 * time.Millisecond,
 			launchSetup:      func(p string) error { launched = p; return nil },
 		}
 		rel, err := u.Check(context.Background())
