@@ -21,4 +21,7 @@ func init() {
 	enText["登录后可查看我的喜欢"] = "Sign in to view your likes"
 	enText["登录后可查看我的收藏"] = "Sign in to view your favorites"
 	enText["正在载入账号数据，请稍候"] = "Loading account data, please wait"
+	enText["B 站侧栏"] = "Bilibili sidebar"
+	enText["恢复 B 站侧栏的默认顺序并显示所有入口"] = "Restore the default Bilibili sidebar order and show all entries"
+	enText["%s 人正在看"] = "%s watching now"
 }

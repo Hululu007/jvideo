@@ -306,6 +306,8 @@ type biliPlayer struct {
 	subGen            int
 	chapters          []bili.Chapter
 
+	online biliOnline // 正在看 (#784)
+
 	// Authenticated video & author relations + fav folder modal
 	rel         bili.VideoRelation
 	relLoaded   bool
@@ -444,6 +446,9 @@ func (bp *biliPlayer) currentCID() int64 {
 	if ep, ok := bp.currentPGCEpisode(); ok && ep.CID > 0 {
 		return ep.CID
 	}
+	if bp.pgcWantEPID > 0 {
+		return 0 // A retry must resolve the episode before using any archive CID.
+	}
 	if pg, ok := bp.currentPart(); ok && pg.CID > 0 {
 		return pg.CID
 	}
@@ -471,6 +476,7 @@ func (bp *biliPlayer) releasePlayer() {
 	bp.pl.close()
 	bp.pl = players{}
 	bp.accel.stop()
+	bp.online.stop()
 	bp.seeking = false
 }
 
@@ -1001,6 +1007,14 @@ func (a *app) biliLoadDetail(bp *biliPlayer) {
 			bp.detailLoading = false
 			if err != nil {
 				bp.detailErr = err.Error()
+				return
+			}
+			if detail.EPID > 0 {
+				// A card with a CID may already have started a regular stream.
+				bp.releasePlayer()
+				bp.errMsg = ""
+				bp.pgcWantEPID = detail.EPID
+				a.biliLoadPGCDetail(bp)
 				return
 			}
 			bp.detailLoaded = true
@@ -2320,6 +2334,7 @@ func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 				if bp.pgc.Areas != "" {
 					ui.Text(c, tl(bp.pgc.Areas)).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
+				biliOnlineText(c, bp, 12)
 				if len(bp.danmaku) > 0 {
 					ui.Text(c, tl(fmt.Sprintf("弹幕 %d", len(bp.danmaku)))).FontSize(12).TextColor(pal.faint).SingleLine()
 				}
@@ -2330,6 +2345,7 @@ func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 						ui.Text(c, tl(biliCount(bp.video.Stat.View))).FontSize(12).TextColor(pal.faint).SingleLine()
 					})
 				}
+				biliOnlineText(c, bp, 12)
 				if bp.video.Stat.Danmaku > 0 || len(bp.danmaku) > 0 {
 					dmN := bp.video.Stat.Danmaku
 					if dmN == 0 {
@@ -2348,6 +2364,24 @@ func (a *app) biliWatchHeader(c *ui.Context, bp *biliPlayer) {
 			}
 		})
 	})
+}
+
+// biliOnlineText is 「N 人正在看」 in a meta row, where B站 shows it (#784).
+func biliOnlineText(c *ui.Context, bp *biliPlayer, size float32) {
+	if o := bp.online; o.total != "" && o.cid == bp.currentCID() {
+		ui.Text(c, tl(biliCountWords(o.total)+" 人正在看")).FontSize(size).TextColor(pal.faint).SingleLine()
+	}
+}
+
+// biliCountWords is a count as B站 words it, "38" or "1.2万+", in the
+// interface's language: English has "12K+".
+func biliCountWords(s string) string {
+	num, plus := strings.CutSuffix(s, "+")
+	n := bili.ParseCount(num)
+	if !uiEnglish.Load() || n == 0 {
+		return s
+	}
+	return countEnglish(n) + onOff(plus, "+", "")
 }
 
 // biliDanmakuSendBar renders bilibili.com's iconic player footer bar glued
@@ -2615,6 +2649,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 		dur := bp.duration()
 		if !pipActive {
 			a.biliTick(bp, at, dur)
+			a.biliPollOnline(bp)
 		}
 		if bp.paused && bp.seeking {
 			at = bp.seekTo
@@ -2920,11 +2955,15 @@ func (a *app) biliControls(c *ui.Context, bp *biliPlayer, at, dur time.Duration,
 			if bp.dragging {
 				shown = time.Duration(float64(dur) * float64(bp.dragAt))
 			}
-			timeLabel := biliClock(shown) + " / " + biliClock(dur)
 			if compactTime {
-				timeLabel = biliClock(shown)
+				atStr := biliClock(shown)
+				if strings.Count(biliClock(dur), ":") > strings.Count(atStr, ":") {
+					atStr = "0:" + atStr
+				}
+				ui.Text(c, tl(atStr)).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
+			} else {
+				playerClock(c, biliClock(shown), biliClock(dur)).Margin(0, 4, 0, 2)
 			}
-			ui.Text(c, tl(timeLabel)).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
 
 			if show[biliBarDanmaku] && chip(c.Key("bili-dm"), "弹", !a.dmHidden(modeBili)).Label(tl(onOff(a.dmHidden(modeBili), "开启弹幕", "关闭弹幕"))).Clicked() {
 				a.toggleDanmaku(modeBili)
@@ -3517,6 +3556,7 @@ func (a *app) biliDetailDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer, ow
 					if bp.pgc.IndexShow != "" {
 						ui.Text(c, tl(bp.pgc.IndexShow)).FontSize(11.5).TextColor(pal.faint).SingleLine()
 					}
+					biliOnlineText(c, bp, 11.5)
 					if len(bp.danmaku) > 0 {
 						ui.Text(c, tl(fmt.Sprintf("弹幕 %d", len(bp.danmaku)))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 					}
@@ -3527,6 +3567,7 @@ func (a *app) biliDetailDrawerBody(c *ui.Context, b *biliApp, bp *biliPlayer, ow
 							ui.Text(c, tl(biliCount(bp.video.Stat.View))).FontSize(11.5).TextColor(pal.faint).SingleLine()
 						})
 					}
+					biliOnlineText(c, bp, 11.5)
 					if bp.video.Stat.Danmaku > 0 || len(bp.danmaku) > 0 {
 						dmN := bp.video.Stat.Danmaku
 						if dmN == 0 {

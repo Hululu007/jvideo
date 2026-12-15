@@ -757,6 +757,7 @@ func (c *Client) VideoDetail(ctx context.Context, bvid string) (VideoDetail, err
 	}
 	var payload struct {
 		rawVideo
+		rawEpisodeLink
 		Pages []struct {
 			CID       int64  `json:"cid"`
 			Page      int    `json:"page"`
@@ -792,6 +793,7 @@ func (c *Client) VideoDetail(ctx context.Context, bvid string) (VideoDetail, err
 		UpowerPreview: bool(payload.UpowerPreview),
 		UpowerPlay:    bool(payload.UpowerPlay),
 	}
+	detail.EPID = payload.episodeID()
 	for i, pg := range payload.Pages {
 		idx := pg.Page
 		if idx <= 0 {

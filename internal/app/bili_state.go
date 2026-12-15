@@ -307,6 +307,7 @@ type biliApp struct {
 	player    *biliPlayer
 	windows   []*biliWindow
 	nextWinID uint64
+	focusSeq  uint64
 
 	// Authentication & QR login state
 	authChecked    bool

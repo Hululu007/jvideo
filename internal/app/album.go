@@ -305,7 +305,8 @@ func (a *app) tickAlbum(s *slot, now time.Time) time.Duration {
 	case i < n-1:
 		s.clock.show(i+1, now)
 	case a.autoNext && a.hasAutoNext(p) && p.list[p.idx] == s:
-		s.clock.stop(now) // once: the step comes after this frame
+		s.clock.stop(now)    // once: the step comes after this frame
+		s.clock.show(0, now) // keep watched time, but start fresh on return
 		a.advanceAfterFrame(p, s)
 		return 0
 	case n > 1:

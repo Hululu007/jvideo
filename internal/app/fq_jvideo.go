@@ -145,15 +145,25 @@ var (
 	iconInfo  = strokeIcon(`<circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><circle cx="12" cy="8.2" r=".6" fill="currentColor"/>`)
 )
 
+func firstNonEmptyStr(xs ...string) string {
+	for _, s := range xs {
+		if s = strings.TrimSpace(s); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 // fqSavedPrefs holds the reader comment preferences that load from
 // settings.json before ensureFQ makes a.fq. Upstream keeps them on its
 // settingsWriter; Jvideo has none, so a.settingsSave is this alone.
 type fqSavedPrefs struct {
-	fqCommentsLayout string
-	fqParaBubblesOff bool
-	hgTrackWaterfall bool   // Hongguo track layout preference persisted across restarts (#509)
-	biliWindowMode   string // Bilibili video window mode persisted across restarts (#541)
-	biliWindowSize   [2]int // last normal video window size in DIPs
+	fqCommentsLayout      string
+	fqParaBubblesOff      bool
+	hgTrackWaterfall      bool   // Hongguo track layout preference persisted across restarts (#509)
+	biliWindowMode        string // Bilibili video window mode persisted across restarts (#541)
+	biliFocusMainOnReturn bool
+	biliWindowSize        [2]int // last normal video window size in DIPs
 }
 
 // fqLoadSettings takes the 番茄小说 reader settings from s.

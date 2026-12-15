@@ -91,18 +91,18 @@ type Live struct {
 	route             *proxyRoute
 	subtitleInput     subtitleLocation
 
-	mu       sync.Mutex // Close against a Next on the player's goroutine
-	closed   bool
-	last     float64 // the host time of the last picture handed out
+	mu        sync.Mutex // Close against a Next on the player's goroutine
+	closed    bool
+	last      float64 // the host time of the last picture handed out
 	vod       bool
 	audioOnly bool
 	tuned     bool // the buffer suits the length and size, known once the item is ready
-	paused   bool
-	speed    float32
-	capped   bool // playing at maxRateUnready until the item is ready and shown
-	layered  bool // an AVPlayerLayer shows the video
-	seekDone *atomic.Bool
-	frame    *image.RGBA
+	paused    bool
+	speed     float32
+	capped    bool // playing at maxRateUnready until the item is ready and shown
+	layered   bool // an AVPlayerLayer shows the video
+	seekDone  *atomic.Bool
+	frame     *image.RGBA
 
 	// Loudness levelling (loudness_darwin.go): the tap on a progressive
 	// stream's audio, or the leveler on the player's volume until it runs.

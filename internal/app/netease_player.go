@@ -216,6 +216,7 @@ func (a *app) neteaseLoadCurrent(seekTo time.Duration, play bool) {
 	p.loading = true
 	p.paused = !play
 	p.err = ""
+	a.syncNowPlaying()
 
 	if p.lyricsSongID != song.ID {
 		p.lyrics = nil
@@ -302,6 +303,7 @@ func (a *app) neteaseLoadCurrent(seekTo time.Duration, play bool) {
 			if !p.paused {
 				ap.Play()
 			}
+			a.syncNowPlaying()
 			if su.FreeTrial {
 				a.toast = "当前为 VIP 歌曲试听片段"
 			}
@@ -341,6 +343,7 @@ func (a *app) neteaseHandleLoadError(song netease.Song, play bool, errMsg string
 		tried := p.skipStreak + 1
 		p.skipStreak = 0
 		a.toast = fmt.Sprintf("连续 %d 首歌曲无法播放，已停止：%s", tried, errMsg)
+		a.syncNowPlaying()
 		return
 	}
 	if openFailed {
@@ -348,6 +351,7 @@ func (a *app) neteaseHandleLoadError(song netease.Song, play bool, errMsg string
 	} else {
 		a.toast = "播放失败：" + errMsg
 	}
+	a.syncNowPlaying()
 }
 
 func (a *app) neteaseFetchLyrics(songID int64) {
@@ -383,6 +387,7 @@ func (a *app) neteaseOnTrackEnded() {
 	p := n.player
 	if len(p.queue) == 0 {
 		p.paused = true
+		a.syncNowPlaying()
 		return
 	}
 	if p.playMode == neteaseModeSingleLoop {
@@ -390,6 +395,7 @@ func (a *app) neteaseOnTrackEnded() {
 			p.audio.Seek(0)
 			p.audio.Play()
 		}
+		a.syncNowPlaying()
 		return
 	}
 	a.neteaseStepTrack(1)
@@ -404,6 +410,7 @@ func (a *app) neteaseTogglePlay() {
 	if p.audio == nil {
 		if p.loading {
 			p.paused = !p.paused
+			a.syncNowPlaying()
 		} else {
 			p.skipStreak = 0
 			a.neteaseLoadCurrent(p.resume, true)
@@ -420,6 +427,7 @@ func (a *app) neteaseTogglePlay() {
 		p.paused = true
 		p.audio.Pause()
 	}
+	a.syncNowPlaying()
 }
 
 func (a *app) neteaseStepTrack(delta int) {
@@ -435,6 +443,7 @@ func (a *app) neteaseStepTrack(delta int) {
 			p.audio.Seek(0)
 			p.paused = false
 			p.audio.Play()
+			a.syncNowPlaying()
 		} else {
 			a.neteaseLoadCurrent(0, true)
 		}
@@ -465,6 +474,7 @@ func (a *app) neteaseSeek(at time.Duration) {
 		at = dur
 	}
 	n.player.audio.Seek(at)
+	a.syncNowPlaying()
 }
 
 func (a *app) neteaseSeekRelative(d time.Duration) {
@@ -532,6 +542,7 @@ func (a *app) neteaseRemoveFromQueue(idx int) {
 		a.neteaseClearQueue()
 	case idx < p.queueIdx:
 		p.queueIdx--
+		a.syncNowPlaying()
 	case idx == p.queueIdx:
 		if p.queueIdx >= len(p.queue) {
 			p.queueIdx = 0
@@ -558,6 +569,7 @@ func (a *app) neteaseClearQueue() {
 	n.player.stream = netease.SongURL{}
 	n.player.err = ""
 	n.lyricsOpen = false
+	a.syncNowPlaying()
 }
 
 func (a *app) neteaseApplyVolume(v float64, muted bool) {
@@ -587,6 +599,7 @@ func (a *app) neteasePauseForSuspend() {
 	if p.audio != nil && p.audio.Playing() {
 		p.audio.Pause()
 	}
+	a.syncNowPlaying()
 }
 
 // neteaseHibernate releases the audio decoder for the tray, keeping the queue
@@ -628,6 +641,7 @@ func (a *app) neteaseReleaseAudio() {
 	a.netease.player.loading = false
 	a.netease.player.paused = true
 	a.netease.player.resume = 0
+	a.syncNowPlaying()
 }
 
 func fmtSongID(id int64) string {

@@ -375,7 +375,7 @@ func parseAppStatCount(raw string) int64 {
 			break
 		}
 	}
-	return parseCNCount(s)
+	return ParseCount(s)
 }
 
 // NormalizeTopicKey normalizes a Bilibili partition, channel, or tag label from

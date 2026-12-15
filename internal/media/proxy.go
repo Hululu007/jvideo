@@ -491,8 +491,8 @@ func (r *proxyRoute) logMFPlaybackFailure(message string) {
 		// locator callback count, and an active loopback self-probe result.
 		// Once a run.
 		if serverNotFoundLogged.CompareAndSwap(false, true) {
-			log.Printf("MF server not found: url=%s listen=%s requests=%d system_proxy=(%s) locator_calls=%d self_probe=(%s)",
-				r.loggedPlayerURL(), localProxy.listenAddr(), r.requests.Load(), systemProxyShape(), mfDirectProxyCalls(), localProxy.probeStatus())
+			log.Printf("MF server not found: url=%s listen=%s requests=%d media_requests=%d system_proxy=(%s) locator_calls=%d self_probe=(%s)",
+				r.loggedPlayerURL(), localProxy.listenAddr(), r.requests.Load(), r.mediaRequests.Load(), systemProxyShape(), mfDirectProxyCalls(), localProxy.probeStatus())
 		}
 	}
 }
@@ -1535,6 +1535,9 @@ func (p *streamProxy) register(ctx context.Context, source string, headers map[s
 }
 
 func (p *streamProxy) registerOptions(ctx context.Context, source string, opts StreamOptions, vod bool) (string, func(), error) {
+	if p == localProxy {
+		SyncLoopbackProxy()
+	}
 	return p.registerAt(ctx, "", source, opts, vod)
 }
 

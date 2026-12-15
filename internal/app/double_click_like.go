@@ -375,8 +375,8 @@ func (a *app) drawLikeHearts(c *ui.Context, p *page, s *slot) {
 			continue
 		}
 		scale, opacity, dx, dy := likeHeartPose(t, h.angle)
-		hb.Left(h.x - likeHeartSize/2 + dx).
-			Top(h.y - likeHeartSize/2 + dy).
+		hb.Left(h.x-likeHeartSize/2+dx).
+			Top(h.y-likeHeartSize/2+dy).
 			Scale(scale, scale).
 			Rotate(h.angle).
 			Opacity(opacity)

@@ -191,7 +191,7 @@ func renderScaledVideoWithPan(c *ui.Context, surface *nativeSurface, vp videoPla
 				*panY = max(-limitY, min(*panY, limitY))
 				ox, oy = *panX, *panY
 			}
-			el.Absolute().Left((last.W-zw)/2 + ox).Top((last.H-zh)/2 + oy).Size(zw, zh)
+			el.Absolute().Left((last.W-zw)/2+ox).Top((last.H-zh)/2+oy).Size(zw, zh)
 		} else {
 			el.Fill()
 		}
@@ -229,7 +229,7 @@ func (a *app) scaleMenu(c *ui.Context, w float32, live bool) {
 	if active && !compact {
 		shown = "画面 · " + activeLabel
 	}
-	b := ui.ButtonBase(c.Key("scale")).Height(28).PaddingX(10).Radius(8).Center().FocusRing(false).Label(tl("画面：" + activeLabel))
+	b := ui.ButtonBase(c.Key("scale")).Height(28).PaddingX(10).Radius(8).Center().FocusRing(false).Label(tl("画面：" + activeLabel)).Tooltip(tl("画面：" + activeLabel))
 	if b.Hovered() || a.scaleOpen {
 		b.Background(ui.RGBA(255, 255, 255, 0.12))
 	}
