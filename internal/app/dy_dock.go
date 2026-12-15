@@ -316,6 +316,21 @@ func (a *app) dyDockAvailablePages() []string {
 	return pages
 }
 
+// leaveHiddenDockPage takes 抖音 to the sidebar's first page still shown
+// when id, the page it is at, was just hidden (#753).
+func (a *app) leaveHiddenDockPage(id string) {
+	avail := a.dyDockAvailablePages()
+	if p := a.dyDockPage(id); p == nil || len(a.pages) == 0 || a.pages[0] != p || !a.dyDock.isHidden(id, avail) {
+		return
+	}
+	for _, next := range avail {
+		if p := a.dyDockPage(next); p != nil && !a.dyDock.isHidden(next, avail) {
+			a.root(p)
+			return
+		}
+	}
+}
+
 func (a *app) openDyMineFromDock(tab, signedOutToast string) {
 	if a.mine != nil && a.mine[tab] != nil {
 		a.showMine(tab)
@@ -373,6 +388,7 @@ func (a *app) dyDockRenderItems() (items []dyDockRenderItem, divs int) {
 		case dyDockDM:
 			it.active = a.dms != nil
 			it.accessLabel = onOff(a.dms != nil, "收起私信", "私信")
+			it.badge = a.dmUnread()
 			it.onClick = func() {
 				if a.dms != nil {
 					a.dms = nil
@@ -455,6 +471,9 @@ func (a *app) dyDockSettings(c *ui.Context, group func(string, func()), row func
 					sw := ui.Switch(c.Key("dy-dock-shown:"+id), &shown).Label(tl("显示 " + sp.label)).Disabled(disabled)
 					if sw.Changed() {
 						a.dyDock.hide(id, !shown, availPages)
+						if !shown {
+							a.leaveHiddenDockPage(id)
+						}
 					}
 				})
 			})

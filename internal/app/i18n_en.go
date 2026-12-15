@@ -3895,4 +3895,35 @@ var enText = map[string]string{
 	"%d 个会话 · %d 条新私信":          "%d chats · %d new messages",
 	"%s · %d 条新私信":              "%s · %d new messages",
 	"%d 条未读私信":                  "%d unread messages",
+
+	// 抖音验证页重载与并发保护 (#754)
+	"重新载入": "Reload",
+	"验证页没有响应，已重新载入；仍然没有验证码可以点「重新载入」": "The verification page didn't respond, so it was reloaded. If no captcha shows, click Reload",
+	"抖音页面正在登录或验证，请完成后再试":             "Douyin's page is busy signing in or verifying. Finish that, then try again",
+
+	// Windows 全屏最大化窗口形态 (#757)
+	"全屏时使用最大化窗口形态": "Full screen as a maximized window",
+	"全屏画面不变，但窗口按系统最大化处理，灵动岛、顶部状态栏等工具仍可从屏幕顶边呼出；下次进入全屏时生效": "Full screen looks the same, but Windows treats the window as maximized, so islands, top status bars and similar tools still open from the top edge; applies the next time you enter full screen",
+
+	// 自动隐藏界面切视频时显示文案 (#765)
+	"切换视频时显示文案":   "Show caption on video switch",
+	"切换视频时显示文案开关": "Show caption on video switch toggle",
+	"自动隐藏界面时切到新视频，先显示文案与控制栏，鼠标不动 2.5 秒后再隐藏": "When auto-hide is on, a new video first shows its caption and controls, then hides them after 2.5 s without mouse movement",
+
+	// 隐藏抖音热搜 (#753)
+	"隐藏抖音热搜":                  "Hide Douyin trending",
+	"搜索框下不再展示热搜榜，输入时的联想词照常": "No trending list under the search box; suggestions while typing stay",
+	"隐藏抖音热搜开关":                "Hide Douyin trending toggle",
+
+	// 抖音通知分类与点赞免红点 (#766)
+	"通知分类：%s":          "Notifications: %s",
+	"等 %d 人":           "and %d people",
+	"点赞不计入通知红点":        "Leave likes out of the notification badge",
+	"点赞不计入通知红点开关":      "Leave likes out of the notification badge toggle",
+	"通知铃铛的未读数只算评论、回复与关注，下次启动生效": "The bell counts only comments, replies and follows; takes effect on next launch",
+
+	// 抖音视频共创作者 (#760)
+	"共创 %d":  "%d co-creators",
+	"查看共创作者": "Show co-creators",
+	"收起共创作者": "Hide co-creators",
 }

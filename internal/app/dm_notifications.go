@@ -76,15 +76,18 @@ var dmLoginChanged func(*app)
 
 func init() { dmLoginChanged = (*app).syncDMWatch }
 
+// syncDMWatch keeps a watch on the inbox while Douyin is signed in, whether
+// or not desktop notifications are on: its count is 私信's unread badge,
+// which tells of new messages without Messages opened first (#764).
 func (a *app) syncDMWatch() {
-	if a.quitting || !a.dmPrefs.Enabled || !a.isModeEnabled(modeDouyin) {
+	if a.quitting || !a.isModeEnabled(modeDouyin) {
 		a.stopDMWatch()
 		return
 	}
 	if a.acctBusy || a.startLoginBusy {
 		return
 	}
-	if a.c == nil && a.fetchDMs == nil && a.newDouyinClient != nil {
+	if a.dmPrefs.Enabled && a.c == nil && a.fetchDMs == nil && a.newDouyinClient != nil {
 		if err := a.ensureDouyin(); err != nil {
 			log.Printf("douyin: ensure client for DM watch: %v", err)
 		}
@@ -104,10 +107,11 @@ func (a *app) syncDMWatch() {
 	if a.dmWatch.timer == nil && !a.dmFetching {
 		a.refreshDMs(nil)
 	}
+	a.syncTray()
 }
 
 func (a *app) finishDMPoll(w *dmWatch, account string, chats []dy.Chat, err error, started time.Time) {
-	if !a.dmPrefs.Enabled || !a.isModeEnabled(modeDouyin) || !a.dmSignedIn() {
+	if !a.isModeEnabled(modeDouyin) || !a.dmSignedIn() {
 		a.stopDMWatch()
 		return
 	}
@@ -201,7 +205,7 @@ func (a *app) receiveDMs(w *dmWatch, chats []dy.Chat, started time.Time) {
 	}
 	w.total += count
 	a.syncTray()
-	if a.dmPrefs.quietAt(a.clockNow()) {
+	if !a.dmPrefs.Enabled || a.dmPrefs.quietAt(a.clockNow()) {
 		return
 	}
 	preview := cmp.Or(latest.Text, latest.Share.Title)

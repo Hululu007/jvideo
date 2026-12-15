@@ -17,10 +17,14 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	SearchVideos       bool                `json:"searchVideos,omitempty"` // 抖音 searches 视频 only, not 综合 (#358)
 	IsolatedSearch     map[hub.Source]bool `json:"isolatedSearch,omitempty"`
 	SkipLive           bool                `json:"skipLive,omitempty"`
-	SkipAds            bool     `json:"skipAds,omitempty"`      // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
-	AutoHideHUD        bool     `json:"autoHideHUD,omitempty"`  // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
-	LoudnessNorm       bool     `json:"loudnessNorm,omitempty"` // 音量均衡
-	Danmaku            bool     `json:"danmaku"`
+	SkipAds            bool                `json:"skipAds,omitempty"`       // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
+	HideDouyinHot      bool                `json:"hideDouyinHot,omitempty"` // 隐藏抖音热搜: no 热搜 under the search box (#753)
+	QuietLikes         bool                `json:"quietLikes,omitempty"`    // 点赞不计入通知红点 (#766)
+	AutoHideHUD        bool                `json:"autoHideHUD,omitempty"`   // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
+	RevealOnSwitch     bool                `json:"revealOnSwitch,omitempty"` // 切换视频时显示文案 in 自动隐藏界面 (#765)
+	LoudnessNorm       bool                `json:"loudnessNorm,omitempty"`   // 音量均衡
+	Danmaku            bool                `json:"danmaku"`
+	DanmakuByMode      map[string]bool     `json:"danmakuByMode,omitempty"` // each mode's own 弹 by appMode.String (#771)
 	DanmakuSpeed       float64  `json:"danmakuSpeed,omitempty"`
 	DanmakuSize        float32  `json:"danmakuSize,omitempty"`
 	DanmakuWeight      int      `json:"danmakuWeight,omitempty"`
@@ -139,7 +143,8 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	DockLabels           bool      `json:"dockLabels,omitempty"`       // 侧栏显示文字: each dock entry's name under its icon (#151)
 	DockAway             bool      `json:"dockAway,omitempty"`         // compatibility with the playback-only toggle (#331)
 	DockAwayMode         string    `json:"dockAwayMode,omitempty"`     // "" (off), "playing", or "always"
-	SoftwareRender       bool      `json:"softwareRender,omitempty"`   // Windows 兼容渲染模式 (MYGO_GPU=0, #457)
+	SoftwareRender       bool      `json:"softwareRender,omitempty"`      // Windows 兼容渲染模式 (MYGO_GPU=0, #457)
+	FullScreenMaximized  bool      `json:"fullScreenMaximized,omitempty"` // Windows 全屏时使用最大化窗口形态, for top-edge tools (#757)
 	UIScale              float32   `json:"uiScale,omitempty"`          // 界面大小, one of uiScales; 0 for 100%
 	UIFont               string    `json:"uiFont,omitempty"`           // 界面字体, "" for default, preset value, or custom family list (#498)
 
