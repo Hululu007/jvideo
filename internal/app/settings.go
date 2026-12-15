@@ -72,9 +72,13 @@ func (s settings) equal(other settings) bool {
 		maps.Equal(s.IsolatedSearch, other.IsolatedSearch) &&
 		s.SkipLive == other.SkipLive &&
 		s.SkipAds == other.SkipAds &&
+		s.HideDouyinHot == other.HideDouyinHot &&
+		s.QuietLikes == other.QuietLikes &&
 		s.AutoHideHUD == other.AutoHideHUD &&
+		s.RevealOnSwitch == other.RevealOnSwitch &&
 		s.LoudnessNorm == other.LoudnessNorm &&
 		s.Danmaku == other.Danmaku &&
+		maps.Equal(s.DanmakuByMode, other.DanmakuByMode) &&
 		s.DanmakuSpeed == other.DanmakuSpeed &&
 		s.DanmakuSize == other.DanmakuSize &&
 		s.DanmakuWeight == other.DanmakuWeight &&
@@ -171,6 +175,7 @@ func (s settings) equal(other settings) bool {
 		s.DockAway == other.DockAway &&
 		s.DockAwayMode == other.DockAwayMode &&
 		s.SoftwareRender == other.SoftwareRender &&
+		s.FullScreenMaximized == other.FullScreenMaximized &&
 		s.UIScale == other.UIScale &&
 		strings.TrimSpace(s.UIFont) == strings.TrimSpace(other.UIFont) &&
 		maps.Equal(s.KeyBindings, other.KeyBindings) &&
@@ -182,6 +187,19 @@ func (s settings) equal(other settings) bool {
 // defaultSettings are a first launch's. HGDirect stays nil so unmarshaling
 // cannot mutate a shared pointer and absent values default to true.
 var defaultSettings = settings{Danmaku: true, Volume: 1, PlaybackSpeed: 1}
+
+// negated flips each value: the app keeps each mode's 弹 as hidden, the file
+// as shown, as danmaku is.
+func negated(m map[string]bool) map[string]bool {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]bool, len(m))
+	for k, v := range m {
+		out[k] = !v
+	}
+	return out
+}
 
 // settingsFile is where they are kept; "" without a configuration
 // directory, as in a test.
@@ -368,15 +386,18 @@ func (a *app) loadSettings(file string) {
 	if s.AutoCheckUpdate != nil {
 		autoCheckUpdate = *s.AutoCheckUpdate
 	}
-	a.autoNext, a.autoHideHUD, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
+	a.autoNext, a.autoHideHUD, a.revealOnSwitch, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, s.RevealOnSwitch, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
 	a.reverseNext, a.followLatest, a.searchVideos = s.ReverseNext, s.FollowLatest, s.SearchVideos
 	a.isolatedSearch = maps.Clone(s.IsolatedSearch)
+	a.dmOffBy = negated(s.DanmakuByMode)
 	if a.follow != nil && a.follow.restart != nil && len(a.follow.list) == 0 && !a.follow.fetching {
 		a.follow.next = a.follow.restart()
 	}
 	a.upd.lastSeenVersion = strings.TrimSpace(s.LastSeenVersion)
 	a.setSkipLive(s.SkipLive)
 	a.setSkipAds(s.SkipAds)
+	a.hideDouyinHot = s.HideDouyinHot
+	a.quietLikes = s.QuietLikes
 	a.setDanmakuStyle(danmakuStyle{
 		Speed:   s.DanmakuSpeed,
 		Size:    s.DanmakuSize,
@@ -518,6 +539,7 @@ func (a *app) loadSettings(file string) {
 	a.dockLabels = s.DockLabels
 	a.dockAwayMode = dockAwayMode(normalizeDockAwayMode(s.DockAwayMode, s.DockAway))
 	a.softwareRender = s.SoftwareRender
+	a.fullScreenMaximized = s.FullScreenMaximized
 	if slices.Contains(uiScales, s.UIScale) {
 		a.uiScale = s.UIScale
 	}
@@ -567,9 +589,13 @@ func (a *app) current() settings {
 		IsolatedSearch:     maps.Clone(a.isolatedSearch),
 		SkipLive:           a.skipLive,
 		SkipAds:            a.skipAds,
+		HideDouyinHot:      a.hideDouyinHot,
+		QuietLikes:         a.quietLikes,
 		AutoHideHUD:        a.autoHideHUD,
+		RevealOnSwitch:     a.revealOnSwitch,
 		LoudnessNorm:       a.loudnessNorm,
 		Danmaku:            !a.dmOff,
+		DanmakuByMode:      negated(a.dmOffBy),
 		DanmakuSpeed:       dm.Speed,
 		DanmakuSize:        dm.Size,
 		DanmakuWeight:      dm.Weight,
@@ -663,8 +689,9 @@ func (a *app) current() settings {
 		DockLabels:         a.dockLabels,
 		DockAway:           a.dockAwayMode != dockAwayOff,
 		DockAwayMode:       string(a.dockAwayMode),
-		SoftwareRender:     a.softwareRender,
-		UIScale:            onOff(a.uiScale == 1, 0, a.uiScale),
+		SoftwareRender:      a.softwareRender,
+		FullScreenMaximized: a.fullScreenMaximized,
+		UIScale:             onOff(a.uiScale == 1, 0, a.uiScale),
 		UIFont:             strings.TrimSpace(a.uiFont),
 		KeyBindings:        a.keyOverrides,
 		HiddenDMs:          a.hiddenDMs,
@@ -696,6 +723,7 @@ func (s settings) clone() settings {
 	s.BiliSponsorPolicy = maps.Clone(s.BiliSponsorPolicy)
 	s.ModeSpeeds = maps.Clone(s.ModeSpeeds)
 	s.IsolatedSearch = maps.Clone(s.IsolatedSearch)
+	s.DanmakuByMode = maps.Clone(s.DanmakuByMode)
 	if s.AISub != nil {
 		cp := *s.AISub
 		s.AISub = &cp
@@ -1746,6 +1774,11 @@ func (a *app) settingsBody(c *ui.Context) {
 			row("自动隐藏界面", "鼠标静止时自动隐藏底栏、标题与互动栏；关闭则常驻显示（清屏时仍隐藏）", func() {
 				ui.Switch(c.Key("autoHideHUD"), &a.autoHideHUD).Label(tl("自动隐藏界面开关"))
 			})
+			if a.autoHideHUD {
+				row("切换视频时显示文案", "自动隐藏界面时切到新视频，先显示文案与控制栏，鼠标不动 2.5 秒后再隐藏", func() {
+					ui.Switch(c.Key("revealOnSwitch"), &a.revealOnSwitch).Label(tl("切换视频时显示文案开关"))
+				})
+			}
 			row("互动面板位置", "评论区、直播聊天和红果选集在视频右侧还是下方展开；下方展开时拖动分隔条调高度，适合竖屏", func() {
 				cur := onOff(a.commentsBelow, "下方", "右侧")
 				seg("commentsBelow", "互动面板位置选择", cur, []string{"右侧", "下方"}, func(v string) {
@@ -2020,6 +2053,9 @@ func (a *app) settingsBody(c *ui.Context) {
 					if ui.Switch(c.Key("softwareRender"), &a.softwareRender).Label(tl("兼容渲染模式开关")).Changed() {
 						a.toast = tl(onOff(a.softwareRender, "已开启兼容渲染模式，重启 Jvideo 后生效", "已恢复 GPU 加速渲染，重启 Jvideo 后生效"))
 					}
+				})
+				row("全屏时使用最大化窗口形态", "全屏画面不变，但窗口按系统最大化处理，灵动岛、顶部状态栏等工具仍可从屏幕顶边呼出；下次进入全屏时生效", func() {
+					ui.Switch(c.Key("fullScreenMaximized"), &a.fullScreenMaximized).Label(tl("全屏时使用最大化窗口形态"))
 				})
 			}
 		})
@@ -2323,6 +2359,15 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 				dyCol.Children(func() {
 					a.dmNotificationRows(c, row)
+					row("点赞不计入通知红点", "通知铃铛的未读数只算评论、回复与关注，下次启动生效", func() {
+						ui.Switch(c.Key("quietLikes"), &a.quietLikes).Label(tl("点赞不计入通知红点开关"))
+					})
+					row("隐藏抖音热搜", "搜索框下不再展示热搜榜，输入时的联想词照常", func() {
+						on := a.hideDouyinHot
+						if ui.Switch(c.Key("hideDouyinHot"), &on).Label(tl("隐藏抖音热搜开关")).Changed() {
+							a.setHideDouyinHot(on)
+						}
+					})
 					startPageRow("startPage", "抖音启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", "启动默认页选择", douyinStartPages, &a.startPage)
 					q := a.quality
 					if q == "" {
@@ -2907,7 +2952,10 @@ func (a *app) dmNotificationRows(c *ui.Context, row func(title, note string, con
 	p := &a.dmPrefs
 	row("抖音私信桌面通知", "未在前台查看该会话时，显示新消息预览和托盘未读提示", func() {
 		if ui.Switch(c.Key("dmNotifications"), &p.Enabled).Label(tl("抖音私信桌面通知开关")).Changed() {
-			a.syncDMWatch()
+			if p.Enabled {
+				a.syncDMWatch()
+			}
+			a.syncTray()
 		}
 	})
 	if !p.Enabled {

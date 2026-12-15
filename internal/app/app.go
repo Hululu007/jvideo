@@ -69,14 +69,16 @@ type slot struct {
 	dmTo      time.Duration // how far into the video they are loaded
 	dmLoading bool
 	lastAt    time.Duration // where the view last saw it, which a loop goes back from
+	ranOut    bool          // a seek ran into the end and looped it: watch takes it for the loop (#739)
 	reported  bool          // queued to tell Douyin it was watched (watched.go)
 	comments  *sheet        // its comments, fetched ahead once it played a moment
 
-	clock        albumClock // a 图文 post's slideshow (album.go)
-	photosFresh  bool       // its pictures were read again once one failed to load
-	descOpen     bool
-	descScroll   ui.ScrollState
-	descMeasured string
+	clock          albumClock // a 图文 post's slideshow (album.go)
+	photosFresh    bool       // its pictures were read again once one failed to load
+	descOpen       bool
+	coCreatorsOpen bool // its 共创 listed over the author's line (#760)
+	descScroll     ui.ScrollState
+	descMeasured   string
 }
 
 // players are what plays a video once it is opened: vp shows it, ap plays
@@ -255,7 +257,9 @@ func (h *stageHUD) want(now time.Time, px, py float32, over, pinned, clear bool)
 	}
 	if h.wake {
 		h.wake = false
-		h.activeAt = now
+		if !clear {
+			h.activeAt = now
+		}
 	}
 	switch {
 	case over && (!h.wasOver || px != h.pointerX || py != h.pointerY):
@@ -467,9 +471,13 @@ type app struct {
 	blurPip             bool               // 小窗 opened as the app was left, closed as it comes back
 	skipLive            bool               // 跳过直播: skip live rooms in mixed feeds (not 直播 tab)
 	skipAds             bool               // 跳过广告带货: skip Douyin's ads in 推荐 (#183)
+	hideDouyinHot       bool               // 隐藏抖音热搜: no 热搜 under the search box (#753)
+	quietLikes          bool               // 点赞不计入通知红点: the bell counts no likes (#766)
 	autoHideHUD         bool               // 自动隐藏界面: auto-hide Douyin stage controls/caption/rail when pointer is idle
+	revealOnSwitch      bool               // 切换视频时显示文案: in 自动隐藏界面 a switch shows the caption and bar until they idle out again (#765)
 	loudnessNorm        bool               // 音量均衡: level every stream's loudness
-	dmOff               bool               // bullet comments hidden
+	dmOff               bool               // bullet comments hidden in a mode whose 弹 was never toggled: the one 弹 of before #771
+	dmOffBy             map[string]bool    // each mode's own 弹, by appMode.String (#771)
 	dmStyle             danmakuStyle       // bullet-comment speed, font size, stroke, opacity
 	dmMergeOff          bool               // repeats each shown, rather than folded into one as 来了×12
 	dmMergeText         bool               // a folded one's count as 来了(12) in its own white, not a pill (#349)
@@ -600,6 +608,9 @@ type app struct {
 	// softwareRender opts Windows into MYGO_GPU=0 (CPU + GDI) on launch when
 	// D3D11 flip-model swapchains clash with HDR/OSD hooks (#457).
 	softwareRender bool
+	// fullScreenMaximized has Windows full screen keep the window maximized,
+	// so that tools at the screen's top edge still show over it (#757).
+	fullScreenMaximized bool
 
 	stageHUD stageHUD // Stage HUD (controls, caption, rail, cursor) auto-hide state (ui.go).
 
@@ -826,6 +837,7 @@ type app struct {
 // notes is the notifications, loaded a page at a time.
 type notes struct {
 	items     []dy.Notice
+	kind      dy.NoticeKind // the tab shown, 0 for 全部 (#766)
 	next      dy.Pager[dy.Notice]
 	firstPage bool
 	fetching  bool
@@ -1592,7 +1604,6 @@ func (a *app) verifyPassport(err error, landed func([]byte)) bool {
 	if a.loginOpen { // the panel holds the page for something else: this write stays refused
 		return true
 	}
-	wasFull := a.web.v != nil && !a.web.signOnly
 	if err := a.web.open(douyinHome); err != nil {
 		a.toast = "验证页打不开：" + err.Error()
 		return true
@@ -1604,12 +1615,6 @@ func (a *app) verifyPassport(err error, landed func([]byte)) bool {
 	gen := a.loginGen
 	go func() {
 		defer cancel()
-		if wasFull { // past the old document, as verify waits
-			select {
-			case <-ctx.Done():
-			case <-time.After(500 * time.Millisecond):
-			}
-		}
 		b, err := a.passPassport(ctx, pe)
 		if err == nil && a.c != nil {
 			_ = a.c.RefreshGuard()
@@ -1817,11 +1822,26 @@ func (a *app) shareTo(v dy.Video, u dy.Sharee) {
 	}()
 }
 
+// seekRunsOut reports whether a seek from at to target, while a video dur long
+// plays, runs into its last second. It ends the video, as playing on to the
+// end does, rather than landing there: Media Foundation may never confirm a
+// seek that close to the end and keeps reporting its target, short of every
+// end check, while the picture loops the last frames (#739).
+func seekRunsOut(paused bool, at, target, dur time.Duration) bool {
+	return !paused && dur > 2*time.Second && target > at && target >= dur-time.Second
+}
+
 // seek has s's video go on from t: its picture a few frames on, its sound
-// at once, its bullet comments loaded again from there.
+// at once, its bullet comments loaded again from there. A seek that runs into
+// the end loops it to the start, as the looping player does, and watch takes
+// that for the end: 连播 goes on to the next video.
 func (a *app) seek(s *slot, t time.Duration) {
 	if s.dec == nil && (s.live == nil || s.v.Live != nil) {
 		return
+	}
+	s.ranOut = seekRunsOut(a.paused, s.at(), t, s.v.Duration)
+	if s.ranOut {
+		t = 0
 	}
 	t = max(0, min(t, s.v.Duration-time.Second))
 	if s.live != nil {
@@ -2021,7 +2041,8 @@ func (a *app) sendBullet(s *slot) {
 	i := sort.Search(len(s.danmaku), func(i int) bool { return s.danmaku[i].At > d.At })
 	s.danmaku = slices.Insert(s.danmaku, i, d)
 	s.dm.own = d
-	a.dmText, a.dmOff = "", false
+	a.dmText = ""
+	a.setDanmakuHidden(a.shortMode(), false)
 	id := s.v.ID
 	go func() {
 		err := a.sendDanmaku(id, at, text)
@@ -2438,7 +2459,7 @@ func (a *app) loadDanmaku(s *slot, at time.Duration) {
 			s.dmFrom, s.dmTo = next, next
 		}
 	}
-	if a.dmOff || a.c == nil || s.dmLoading || isLocalVideo(s.v) || s.dmTo >= s.v.Duration || at+5*time.Second < s.dmTo {
+	if a.dmHidden(a.shortMode()) || a.c == nil || s.dmLoading || isLocalVideo(s.v) || s.dmTo >= s.v.Duration || at+5*time.Second < s.dmTo {
 		return
 	}
 	s.dmLoading = true
@@ -2730,6 +2751,13 @@ func (a *app) showSheetTab(sh *sheet, t sheetTab) {
 		}
 	} else if f := sh.feed(t); f != nil && len(f.items) == 0 && f.page == nil {
 		a.moreFeed(sh, t)
+	}
+	// TA的作品 shown beside the video finds it there at once, as 正在播放
+	// would, so the player's up and down go through the author's videos
+	// rather than the feed, as on Douyin's own apps (#738). A list the user
+	// sorted by 最热 keeps its order.
+	if f := sh.author; t == sheetTabAuthor && f != nil && !f.located && !f.seeking && !f.order.hot() {
+		f.seeking, f.seekPages = true, 0
 	}
 }
 
@@ -3581,6 +3609,32 @@ func (a *app) setSkipLive(on bool) {
 	}
 }
 
+// setHideDouyinHot hides or brings back the 热搜 list under the search box (#753).
+func (a *app) setHideDouyinHot(on bool) {
+	a.hideDouyinHot = on
+	a.loadDouyinHot()
+}
+
+// loadDouyinHot reads the 热搜 list, or drops it while hidden.
+func (a *app) loadDouyinHot() {
+	if a.hideDouyinHot {
+		a.hot = nil
+		return
+	}
+	if len(a.hot) > 0 || a.c == nil {
+		return
+	}
+	go func() {
+		if hot, err := a.c.HotSearch(); err == nil {
+			a.post(func() {
+				if !a.hideDouyinHot {
+					a.hot = hot
+				}
+			})
+		}
+	}()
+}
+
 // setSkipAds enables or disables skipping the ads in 推荐.
 func (a *app) setSkipAds(on bool) {
 	a.skipAds = on
@@ -4080,6 +4134,7 @@ func (a *app) loadAccount() {
 	gen := a.accountGen
 	acctGen := a.acctGen
 	seenSnap := maps.Clone(a.ensureNoticeSeen())
+	quietLikes := a.quietLikes
 	go func() {
 		me, err := a.c.Self()
 		if err != nil {
@@ -4090,7 +4145,8 @@ func (a *app) loadAccount() {
 		rawUnread, unreadErr := a.c.Unread()
 		var topNotices []dy.Notice
 		if unreadErr == nil && me.ID != "" && rawUnread > 0 {
-			if entry, ok := seenSnap[me.ID]; ok && entry.Seen && rawUnread <= entry.UnreadBaseline && (entry.LatestTime > 0 || entry.LatestID != "") {
+			entry, ok := seenSnap[me.ID]
+			if quietLikes || ok && entry.Seen && rawUnread <= entry.UnreadBaseline && (entry.LatestTime > 0 || entry.LatestID != "") {
 				topNotices, _ = a.c.Notices()()
 			}
 		}
@@ -4101,7 +4157,7 @@ func (a *app) loadAccount() {
 			if a.acctGen != acctGen { // another account's now
 				return
 			}
-			a.applyAccountLoad(gen, me, us, later, accountUnread{raw: rawUnread, err: unreadErr, top: topNotices}, err)
+			a.applyAccountLoad(gen, me, us, later, accountUnread{raw: rawUnread, err: unreadErr, top: topNotices, quietLikes: quietLikes}, err)
 		})
 	}()
 }
@@ -4110,9 +4166,10 @@ func (a *app) loadAccount() {
 // /notice/count/ total, its error, and the newest notices when the saved
 // watermark may cover them (#461).
 type accountUnread struct {
-	raw int
-	err error
-	top []dy.Notice
+	raw        int
+	err        error
+	top        []dy.Notice
+	quietLikes bool
 }
 
 // applyUnread folds a loaded notice count into the badge, minus what this
@@ -4136,6 +4193,9 @@ func (a *app) applyUnread(me dy.User, u accountUnread) {
 		}
 	} else if u.err == nil {
 		a.unread = a.applyLoadedUnread(me.ID, u.raw, u.top)
+		if u.quietLikes {
+			a.unread = unreadBesidesLikes(u.top, a.unread)
+		}
 	}
 }
 
@@ -5013,6 +5073,9 @@ func (a *app) stepLocatedWorks(p *page, d int, now time.Time) bool {
 	}
 	a.lastNav = now
 	a.open(wp)
+	if a.revealOnSwitch {
+		a.stageHUD.wake = true
+	}
 	f.page = wp
 	a.slides++
 	a.slide = &slide{n: a.slides, from: fromPoster, to: wp.list[target], dir: d}
@@ -5054,6 +5117,9 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 		a.slide = &slide{n: a.slides, from: p.list[p.idx].v.Poster, to: p.list[i], dir: d}
 	}
 	p.idx, p.emptyBatches, a.paused = i, 0, false
+	if a.revealOnSwitch && i < len(p.list) {
+		a.stageHUD.wake = true
+	}
 	if a.mode == modeDouyin {
 		a.resetModeSpeedToDefault(modeDouyin)
 	}
@@ -5290,7 +5356,9 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 			a.preloadNextVideo(a.cur())
 		}
 	}
-	if s.seeking {
+	looped := s.ranOut
+	s.ranOut = false
+	if s.seeking && !looped {
 		// AVPlayer seeks asynchronously; the old position is not a loop.
 		if s.live != nil {
 			if s.live.Seeking() {
@@ -5311,7 +5379,7 @@ func (a *app) watch(s *slot, at time.Duration) bool {
 		s.reported = true
 		a.markWatched(s.v)
 	}
-	looped := at+time.Second < s.lastAt
+	looped = looped || at+time.Second < s.lastAt
 	if looped {
 		s.clearDanmaku()
 		s.dmFrom, s.dmTo, s.dmLoading = 0, 0, false
@@ -5691,11 +5759,7 @@ func (a *app) startDouyinServices() {
 			})
 		}()
 	}
-	go func() {
-		if hot, err := a.c.HotSearch(); err == nil {
-			a.post(func() { a.hot = hot })
-		}
-	}()
+	a.loadDouyinHot()
 }
 
 func (a *app) onMainClose(e *mygo.CloseEvent) {

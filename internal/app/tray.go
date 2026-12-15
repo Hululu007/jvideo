@@ -288,11 +288,18 @@ func (a *app) pausePlayback() func() {
 	}
 }
 
+// shortPlays reports whether the Douyin surface shows a video to play or
+// pause: the stage, or a search result playing in the single-column list
+// (#744), both of which a.toggle pauses.
+func (a *app) shortPlays() bool {
+	return len(a.pages) > 0 && a.cur().plays() || a.searchInline != nil
+}
+
 // playToggle is what pauses the player showing, nil while none plays.
 func (a *app) playToggle() func() {
 	switch {
 	case a.isShortVideo():
-		if !a.paused && len(a.pages) > 0 && a.cur().plays() {
+		if !a.paused && a.shortPlays() {
 			return a.toggle
 		}
 	case a.hgPlaying():
@@ -883,7 +890,7 @@ func (a *app) dmUnread() int {
 // a resident icon (#503), Jvideo（后台运行） while it waits in the tray.
 func (a *app) trayToolTip() string {
 	tip := tl(onOff(a.inTray, "Jvideo（后台运行）", "Jvideo"))
-	if n := a.dmUnread(); n > 0 {
+	if n := a.trayDMUnread(); n > 0 {
 		tip += " (" + fmt.Sprintf(tl("%d 条未读私信"), n) + ")"
 	}
 	return tip
@@ -926,7 +933,7 @@ func (a *app) syncTray() {
 		a.destroyTray()
 		return
 	}
-	unread := a.dmUnread()
+	unread := a.trayDMUnread()
 	if !a.alwaysShowTray && !a.inTray && unread == 0 {
 		if a.trayDMOnly {
 			a.destroyTray()
@@ -962,7 +969,7 @@ func (a *app) setAlwaysShowTray(on bool) {
 	} else {
 		if a.inTray {
 			a.trayDropOnShow = true
-		} else if a.dmUnread() > 0 {
+		} else if a.trayDMUnread() > 0 {
 			a.trayDMOnly = true
 		} else {
 			a.destroyTray()
@@ -983,11 +990,20 @@ func (a *app) destroyTray() {
 	tray.Destroy()
 }
 
+// trayDMUnread is the tray's mark of unread DMs, which only desktop
+// notifications promise (their settings row, #764).
+func (a *app) trayDMUnread() int {
+	if !a.dmPrefs.Enabled {
+		return 0
+	}
+	return a.dmUnread()
+}
+
 func (a *app) refreshTrayMenu() {
 	if a.tray == nil || a.quitting {
 		return
 	}
-	n, english := a.dmUnread(), uiEnglish.Load()
+	n, english := a.trayDMUnread(), uiEnglish.Load()
 	if n != a.trayDMCount || n > 0 && english != a.trayDMEnglish {
 		if (n > 0) != (a.trayDMCount > 0) {
 			icon := trayPNG
@@ -1008,7 +1024,7 @@ func (a *app) refreshTrayMenu() {
 // window shows, and 退出.
 func (a *app) trayMenuItems() []*mygo.MenuItem {
 	var items []*mygo.MenuItem
-	if n := a.dmUnread(); n > 0 && a.dmWatch != nil {
+	if n := a.trayDMUnread(); n > 0 && a.dmWatch != nil {
 		id := dmNoticePrefix + a.dmWatch.account + ":"
 		items = append(items, &mygo.MenuItem{
 			Label: rawStr(fmt.Sprintf(tl("%d 条未读私信"), n)),
@@ -1137,7 +1153,7 @@ func (a *app) showFromTray() {
 	a.syncFollowAway()
 	if a.trayDropOnShow && !a.alwaysShowTray { // 托盘图标常驻 turned off while in the tray (#503)
 		a.trayDropOnShow = false
-		if a.dmUnread() > 0 {
+		if a.trayDMUnread() > 0 {
 			a.trayDMOnly = true
 			if a.tray != nil {
 				a.tray.SetToolTip(a.trayToolTip())

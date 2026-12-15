@@ -1039,7 +1039,7 @@ func (a *app) hgOpenEpisode(idx int, at time.Duration) {
 	if hp.drawerOpen && hp.drawerTab == hgDrawerTabComments && hp.commentTab == hgCommentTabSeries {
 		a.hgEnsureActiveComments(hp)
 	}
-	if !a.dmOff || (hp.drawerOpen && hp.drawerTab == hgDrawerTabDanmaku) {
+	if !a.dmHidden(modeHongguo) || (hp.drawerOpen && hp.drawerTab == hgDrawerTabDanmaku) {
 		a.hgLoadDanmaku(hp, ep, 0, "")
 	}
 }
@@ -1609,7 +1609,7 @@ func (a *app) hgEnsurePlayerResumed() {
 		resume = h.savedPosition(hp.series.ID, ep)
 	}
 	a.hgLoadEpisodeStream(hp, ep, nil, nil, "", resume, hgPlaybackStart{})
-	if !a.dmOff && !hp.dmLoaded && !hp.dmLoading {
+	if !a.dmHidden(modeHongguo) && !hp.dmLoaded && !hp.dmLoading {
 		a.hgLoadDanmaku(hp, ep, 0, "")
 	}
 }
@@ -1862,6 +1862,12 @@ func (a *app) hgSeek(hp *hgPlayer, target time.Duration) {
 		return
 	}
 	dur := hp.duration()
+	if at := hp.currentPos(); a.hg != nil && seekRunsOut(hp.paused, at, target, dur) {
+		if !hp.finished {
+			a.hgFinish(hp, at, dur)
+		}
+		return
+	}
 	if dur > time.Second {
 		target = max(0, min(target, dur-time.Second))
 	} else {
@@ -1982,59 +1988,7 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 
 	// EOF / episode completion detection.
 	if hp.endedAt(at, dur, now) {
-		hp.finished = true
-		hp.endStallSince = time.Time{}
-		if ep, ok := hp.currentEpisode(); ok && h.hist != nil && hp.series.ID != "" {
-			if hp.epIdx+1 < len(hp.episodes) {
-				h.hist.ClearEpisodePositionAsync(hp.series.ID, ep.ID)
-			} else {
-				h.hist.FinishSeriesAsync(hp.series.ID, ep.ID)
-			}
-			h.trackRev++
-		}
-		if !a.hgAutoNextOff && hp.epIdx+1 < len(hp.episodes) {
-			nextIdx := hp.epIdx + 1
-			a.post(func() {
-				if a.hg == h && h.player == hp && hp.epIdx+1 == nextIdx {
-					a.hgPlayEpisodeSeamless(nextIdx)
-				}
-			})
-		} else {
-			if ep, ok := hp.currentEpisode(); ok && hp.series.ID != "" {
-				donePos := dur
-				if donePos <= 0 {
-					donePos = at
-				}
-				if donePos > 0 {
-					a.hgRecordWatch(hp.series, ep, donePos, dur)
-					// The account's record of the series ends where the last
-					// episode does, so other devices read it as 已看完 (#343).
-					a.hgSyncProgress(hp.series, ep, donePos, dur, true)
-				}
-			}
-			done := "全剧播放完毕"
-			if hp.epIdx+1 >= len(hp.episodes) {
-				if next, n, ok := hgNextSeason(hp.seasons, hp.series.ID); ok && !a.hgAutoNextOff && !a.hgNextSeasonOff {
-					label := hgSeasonBaseLabel(next, n)
-					if !next.IsUpcoming() {
-						id := hp.series.ID
-						a.post(func() {
-							if a.hg == h && h.player == hp && hp.series.ID == id {
-								a.hgPlayerSwitchSeason(next, true, nil, 0)
-								a.toast = "已自动连播下一季：" + label
-							}
-						})
-						return
-					}
-					done = "本季播放完毕，" + label + "暂未上线"
-				}
-			}
-			hp.paused = true
-			hp.pauseMedia()
-			if hp.epIdx+1 >= len(hp.episodes) {
-				a.toast = done
-			}
-		}
+		a.hgFinish(hp, at, dur)
 		return
 	}
 
@@ -2053,7 +2007,7 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 	}
 
 	// Load more danmaku if paginated and playhead nears the end of loaded bullets.
-	if !a.dmOff && !hp.dmLoading {
+	if !a.dmHidden(modeHongguo) && !hp.dmLoading {
 		if ep, ok := hp.currentEpisode(); ok {
 			if !hp.dmLoaded {
 				a.hgLoadDanmaku(hp, ep, at.Milliseconds(), "")
@@ -2066,6 +2020,66 @@ func (a *app) hgTickAt(hp *hgPlayer, at, dur time.Duration, now time.Time) {
 					a.hgLoadDanmaku(hp, ep, at.Milliseconds(), hp.dmCursor)
 				}
 			}
+		}
+	}
+}
+
+// hgFinish ends the episode playing, at at of dur: the next one plays, or the
+// series ends. Playback reaching the end calls it, and so does a seek that
+// runs into the end (#739).
+func (a *app) hgFinish(hp *hgPlayer, at, dur time.Duration) {
+	h := a.hg
+	hp.finished = true
+	hp.endStallSince = time.Time{}
+	if ep, ok := hp.currentEpisode(); ok && h.hist != nil && hp.series.ID != "" {
+		if hp.epIdx+1 < len(hp.episodes) {
+			h.hist.FinishEpisodeAsync(hp.series.ID, ep)
+		} else {
+			h.hist.FinishSeriesAsync(hp.series.ID, ep)
+		}
+		h.trackRev++
+	}
+	if !a.hgAutoNextOff && hp.epIdx+1 < len(hp.episodes) {
+		nextIdx := hp.epIdx + 1
+		a.post(func() {
+			if a.hg == h && h.player == hp && hp.epIdx+1 == nextIdx {
+				a.hgPlayEpisodeSeamless(nextIdx)
+			}
+		})
+	} else {
+		if ep, ok := hp.currentEpisode(); ok && hp.series.ID != "" {
+			donePos := dur
+			if donePos <= 0 {
+				donePos = at
+			}
+			if donePos > 0 {
+				a.hgRecordWatch(hp.series, ep, donePos, dur)
+				// The account's record of the series ends where the last
+				// episode does, so other devices read it as 已看完 (#343).
+				a.hgSyncProgress(hp.series, ep, donePos, dur, true)
+			}
+		}
+		done := "全剧播放完毕"
+		if hp.epIdx+1 >= len(hp.episodes) {
+			if next, n, ok := hgNextSeason(hp.seasons, hp.series.ID); ok && !a.hgAutoNextOff && !a.hgNextSeasonOff {
+				label := hgSeasonBaseLabel(next, n)
+				if !next.IsUpcoming() {
+					id := hp.series.ID
+					a.post(func() {
+						if a.hg == h && h.player == hp && hp.series.ID == id {
+							a.hgPlayerSwitchSeason(next, true, nil, 0)
+							a.toast = "已自动连播下一季：" + label
+						}
+					})
+					return
+				}
+				done = "本季播放完毕，" + label + "暂未上线"
+			}
+		}
+		hp.paused = true
+		hp.pauseMedia()
+		if hp.epIdx+1 >= len(hp.episodes) {
+			a.toast = done
 		}
 	}
 }
@@ -2151,7 +2165,8 @@ func (a *app) hgSendDanmaku(hp *hgPlayer) {
 	d := hg.Danmaku{At: at + 300*time.Millisecond, Text: text}
 	hp.danmaku = slices.Insert(hp.danmaku, sort.Search(len(hp.danmaku), func(i int) bool { return hp.danmaku[i].At > d.At }), d)
 	hp.dm.own = dy.Danmaku{At: d.At, Text: d.Text}
-	hp.dmDraft, hp.dmSending, a.dmOff = "", true, false
+	hp.dmDraft, hp.dmSending = "", true
+	a.setDanmakuHidden(modeHongguo, false)
 	api, gen, seriesID := h.auth.api, hp.dmGen, hp.series.ID
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), hgRequestTimeout)
@@ -2327,7 +2342,7 @@ func (a *app) hgStage(c *ui.Context, h *hgApp, hp *hgPlayer) {
 		dur := hp.duration()
 		a.hgTickAt(hp, at, dur, now)
 
-		if !a.pipOn { // 小窗 flies them meanwhile; 清屏 leaves danmaku to 弹 (#405)
+		if !a.pipOn && !a.dmHidden(modeHongguo) { // 小窗 flies them meanwhile; 清屏 leaves danmaku to 弹 (#405)
 			a.danmakuLayer(c, "hg-danmaku-layer", !hp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
 				if overBar || hp.hud.overlayHovered { // the bar and the controls over the comments take the pointer
 					pt = dmPointer{}
@@ -2700,8 +2715,8 @@ func (a *app) hgControls(c *ui.Context, hp *hgPlayer, at, dur time.Duration, w, 
 			}
 			ui.Text(c, tl(timeLabel)).FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(ui.RGBA(255, 255, 255, 0.85)).Margin(0, 4, 0, 2).SingleLine()
 
-			if show[hgBarDanmaku] && chip(c.Key("hg-danmaku"), "弹", !a.dmOff).Label(tl(onOff(a.dmOff, "开启弹幕", "关闭弹幕"))).Clicked() {
-				a.dmOff = !a.dmOff
+			if show[hgBarDanmaku] && chip(c.Key("hg-danmaku"), "弹", !a.dmHidden(modeHongguo)).Label(tl(onOff(a.dmHidden(modeHongguo), "开启弹幕", "关闭弹幕"))).Clicked() {
+				a.toggleDanmaku(modeHongguo)
 				a.hgEnsureDanmaku(hp)
 			}
 			if show[hgBarDanmakuSet] {
@@ -2981,7 +2996,7 @@ func (a *app) hgFly(hp *hgPlayer, w, h float32, late time.Duration, pt dmPointer
 // hgEnsureDanmaku loads hp's bullet comments from where it plays, once they
 // are on and not loaded yet.
 func (a *app) hgEnsureDanmaku(hp *hgPlayer) {
-	if a.dmOff || hp.dmLoaded || hp.dmLoading {
+	if a.dmHidden(modeHongguo) || hp.dmLoaded || hp.dmLoading {
 		return
 	}
 	if ep, ok := hp.currentEpisode(); ok {
@@ -3344,7 +3359,7 @@ func (a *app) hgDanmakuDrawerBody(c *ui.Context, hp *hgPlayer) {
 			info = fmt.Sprintf("已加载 %d / %s 条", len(hp.danmaku), count(hp.dmTotal))
 		}
 		ui.Text(c, tl(info)).FontSize(11.5).TextColor(pal.faint).SingleLine().Grow(1)
-		screenOn := !a.dmOff
+		screenOn := !a.dmHidden(modeHongguo)
 		sb := ui.ButtonBase(c.Key("hg-dm-screen-toggle")).Height(24).PaddingX(8).Radius(12).
 			Center().FocusRing(false).Label(tl(onOff(screenOn, "关闭屏幕弹幕", "开启屏幕弹幕")))
 		if screenOn {
@@ -3357,7 +3372,7 @@ func (a *app) hgDanmakuDrawerBody(c *ui.Context, hp *hgPlayer) {
 				TextColor(onOff(screenOn, pal.accent, pal.muted)).SingleLine()
 		})
 		if sb.Clicked() {
-			a.dmOff = !a.dmOff
+			a.toggleDanmaku(modeHongguo)
 		}
 	})
 

@@ -681,6 +681,9 @@ func (bw *biliWindow) fullScreen() bool {
 
 func (bw *biliWindow) setFullScreen(on bool) {
 	if bw.win != nil {
+		if bw.app != nil {
+			bw.win.SetFullScreenMaximized(bw.app.fullScreenMaximized)
+		}
 		bw.win.SetFullScreen(on)
 	} else {
 		bw.winFS = on
@@ -695,6 +698,9 @@ func (bw *biliWindow) toggleFullScreen() {
 		bw.theaterPrev = bw.theater
 	}
 	if bw.win != nil {
+		if bw.app != nil {
+			bw.win.SetFullScreenMaximized(bw.app.fullScreenMaximized)
+		}
 		bw.win.SetFullScreen(on)
 	} else {
 		bw.winFS = on
@@ -1134,9 +1140,9 @@ func (bw *biliWindow) registerShortcuts(c *ui.Context, root ui.Element, blocked 
 	bindOnce(actClear, func() { bw.setClear(!bw.clear) })
 	bindOnce(actBiliDrawer, func() { bp.drawerOpen = !bp.drawerOpen })
 	bindOnce(actBiliDanmaku, func() {
-		a.dmOff = !a.dmOff
+		a.toggleDanmaku(modeBili)
 		a.biliEnsureDanmaku(bp)
-		bw.indicate(onOff(a.dmOff, "已关闭弹幕", "已开启弹幕"), "")
+		bw.indicate(onOff(a.dmHidden(modeBili), "已关闭弹幕", "已开启弹幕"), "")
 	})
 	bindOnce(actBiliMute, bw.toggleMute)
 	c.OnShortcut(0, ui.KeyM, func() {
