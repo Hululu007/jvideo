@@ -9,7 +9,9 @@ import (
 	_ "image/gif"
 	"image/jpeg"
 	"image/png"
+	"net/url"
 	"slices"
+	"strings"
 
 	"github.com/egoist/mygo/ui"
 	"golang.org/x/image/draw"
@@ -35,15 +37,16 @@ type images struct {
 }
 
 type picture struct {
-	bmp      *ui.Bitmap
-	loading  bool
-	failed   bool   // kept, so a broken address is not asked for every frame
-	used     int    // the frame that last showed it
-	order    uint64 // monotonic touchSeq when last accessed
-	drawn    int    // first frame (1-based) that returned bmp to the view
-	released bool   // ReleasePixels called after GPU upload
-	bytes    int
-	player   *ui.VideoPlayer // its frames, for a moving one asked for by getMotion; closed as it goes
+	bmp       *ui.Bitmap
+	loading   bool
+	failed    bool   // kept, so a broken address is not asked for every frame
+	failedURL string // a renewed signature may work even when the old one failed
+	used      int    // the frame that last showed it
+	order     uint64 // monotonic touchSeq when last accessed
+	drawn     int    // first frame (1-based) that returned bmp to the view
+	released  bool   // ReleasePixels called after GPU upload
+	bytes     int
+	player    *ui.VideoPlayer // its frames, for a moving one asked for by getMotion; closed as it goes
 }
 
 // drop closes p's player, as p leaves the cache.
@@ -71,6 +74,14 @@ func newImages(fetch func(string) ([]byte, error), post func(func())) *images {
 	return &images{fetch: fetch, post: post, m: map[string]*picture{}, slots: make(chan struct{}, 12), decoding: make(chan struct{}, 4)}
 }
 
+func (a *app) initFeedImages() {
+	a.img = newImages(a.fetchImage, a.post)
+	a.img.cacheDir = a.coverCacheDir()
+	a.img.releasePixels = true
+	// Two 20-card grids at 640×480 need 47 MiB, plus avatars and posters.
+	a.img.keep, a.img.budget = 96, 56<<20
+}
+
 // get returns the picture at url decoded up to pictureEdge, nil while it loads
 // or if it failed; asking starts the loading. A nil images has none, as in a
 // test without a client.
@@ -80,8 +91,33 @@ func (im *images) get(url string) *ui.Bitmap {
 
 // getSized returns the picture at url scaled to fit within maxEdge pixels on
 // its longest side, keeping memory proportional to the display size.
-func (im *images) getSized(url string, maxEdge int) *ui.Bitmap {
-	return im.getKeyed(url, url, maxEdge)
+func (im *images) getSized(raw string, maxEdge int) *ui.Bitmap {
+	key := raw
+	if maxEdge == coverEdge || maxEdge == pictureEdge {
+		key = douyinCoverKey(raw)
+	}
+	return im.getKeyed(key, raw, maxEdge)
+}
+
+// Douyin rotates signatures, request IDs and CDN shards for the same cover.
+// Keep the image path (including its crop) and any rendering parameters.
+func douyinCoverKey(raw string) string {
+	if !strings.Contains(raw, ".douyinpic.com/") || !strings.Contains(raw, "x-signature=") {
+		return raw
+	}
+	u, err := url.Parse(raw)
+	if err != nil || !strings.HasSuffix(u.Host, ".douyinpic.com") || u.Path == "" {
+		return raw
+	}
+	q := u.Query()
+	q.Del("x-signature")
+	q.Del("x-expires")
+	q.Del("l")
+	u.RawQuery = q.Encode()
+	if strings.HasSuffix(u.Host, "-pc-sign.douyinpic.com") {
+		u.Host = "pc-sign.douyinpic.com"
+	}
+	return u.String()
 }
 
 // getFull returns the picture at url decoded up to commentFullEdge under a
@@ -133,6 +169,9 @@ func (im *images) picture(key, url string, maxEdge int, motion bool) *picture {
 	im.touchSeq++
 	p.used = im.frame
 	p.order = im.touchSeq
+	if p.failed && p.failedURL != url {
+		p.failed = false
+	}
 	if p.bmp == nil && !p.loading && !p.failed {
 		select {
 		case im.slots <- struct{}{}:
@@ -165,7 +204,7 @@ func (im *images) load(key, url string, p *picture, maxEdge, gen int, motion boo
 	var err error
 	playing := 0 // the bytes the player holds
 	cacheDir := im.cacheDir
-	if cached := readCoverCache(cacheDir, url, maxEdge); len(cached) > 0 && !motion {
+	if cached := readCoverCache(cacheDir, key, maxEdge); len(cached) > 0 && !motion {
 		if b, derr := ui.DecodeBitmap(cached); derr == nil {
 			bmp = b
 		}
@@ -199,8 +238,11 @@ func (im *images) load(key, url string, p *picture, maxEdge, gen int, motion boo
 			return
 		}
 		p.loading, p.bmp, p.player, p.failed = false, bmp, player, err != nil
-		if err != nil && im.failed != nil {
-			im.failed(err)
+		if err != nil {
+			p.failedURL = url
+			if im.failed != nil {
+				im.failed(err)
+			}
 		}
 		if bmp != nil {
 			w, h := bmp.Size()
@@ -209,7 +251,7 @@ func (im *images) load(key, url string, p *picture, maxEdge, gen int, motion boo
 		}
 	})
 	if err == nil {
-		queueCoverWrite(cacheDir, url, maxEdge, encoded)
+		queueCoverWrite(cacheDir, key, maxEdge, encoded)
 	}
 }
 

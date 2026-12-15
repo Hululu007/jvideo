@@ -36,30 +36,61 @@ const musicReadyWait = 15 * time.Second
 // it, as long as ctx lets it wait. It loops over [start, end), end 0 or
 // before start meaning to its end. Play starts it.
 func OpenMusic(ctx context.Context, url string, opts StreamOptions, start, end time.Duration) (*Music, error) {
-	l, err := openStreamOptions(ctx, url, opts, true, false)
+	return openMusic(ctx, url, opts, start, end, true, true)
+}
+
+func OpenAudio(ctx context.Context, url string, opts StreamOptions) (*Music, error) {
+	return openMusic(ctx, url, opts, 0, 0, false, true)
+}
+
+// OpenLiveAudio opens a live audio stream paused once ready, using vod=false so
+// the proxy skips VOD head preflight and AVPlayer treats playlists as live broadcasts.
+func OpenLiveAudio(ctx context.Context, url string, opts StreamOptions) (*Music, error) {
+	return openMusic(ctx, url, opts, 0, 0, false, false)
+}
+
+func openMusic(ctx context.Context, url string, opts StreamOptions, start, end time.Duration, loop, vod bool) (*Music, error) {
+	l, err := openStreamOptions(ctx, url, opts, vod, false)
 	if err != nil {
 		return nil, err
 	}
-	l.Pause()
-	if end <= start {
+	l.mu.Lock()
+	l.audioOnly = true
+	if !vod && l.player != 0 && l.item != 0 {
+		l.player.Send(sel("setAutomaticallyWaitsToMinimizeStalling:"), false)
+		l.item.Send(sel("setPreferredForwardBufferDuration:"), float64(1.0))
+	}
+	l.mu.Unlock()
+	if vod {
+		l.Pause()
+	}
+	if !loop {
+		start, end = 0, 0
+	} else if end <= start {
 		end = 0
 	}
-	m := &Music{l: l, start: max(0, start), end: end, loop: true, stop: make(chan struct{}), wake: make(chan struct{}, 1), done: make(chan struct{})}
+	m := &Music{l: l, start: max(0, start), end: end, loop: loop, stop: make(chan struct{}), wake: make(chan struct{}, 1), done: make(chan struct{})}
 	wait, cancel := context.WithTimeout(ctx, musicReadyWait)
 	defer cancel()
 	if err := l.waitAudio(wait); err != nil {
 		l.Close()
 		return nil, err
 	}
-	if dur := l.Duration(); dur > 0 {
-		if m.start >= dur {
-			m.start, m.end = 0, 0
-		} else if m.end >= dur {
-			m.end = 0
-		}
+	if !vod {
+		// Pause after AVPlayerItem reaches ReadyToPlay (it stayed muted during load).
+		l.Pause()
 	}
-	if m.start > 0 {
-		l.Seek(m.start)
+	if loop {
+		if dur := l.Duration(); dur > 0 {
+			if m.start >= dur {
+				m.start, m.end = 0, 0
+			} else if m.end >= dur {
+				m.end = 0
+			}
+		}
+		if m.start > 0 {
+			l.Seek(m.start)
+		}
 	}
 	go m.run()
 	return m, nil

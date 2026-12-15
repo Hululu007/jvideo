@@ -21,6 +21,20 @@ import (
 )
 
 var installWebView2Fn = wv2.InstallRuntime
+var setWebCookie = mygo.CookiesModule.Set
+
+func writeWebCookies(s *mygo.Session, cs []mygo.Cookie) error {
+	if s == nil {
+		s = mygo.DefaultSession()
+	}
+	var first error
+	for _, ck := range cs {
+		if err := setWebCookie(s.Cookies, ck); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
 
 // web is the app's Douyin page (dy.Web), in WebKit: the user logs in there
 // by scanning its code, and writes go from it, signed and bound to this

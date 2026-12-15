@@ -924,3 +924,65 @@ func TestSingleVisibleModeShowsBrandActionsDirectly(t *testing.T) {
 		t.Fatalf("退出 Jvideo shown outside the multi-mode menu: %q", tt.Texts())
 	}
 }
+
+// #728: both root/home pages and search sub-pages across modes offer the left-edge mode dock.
+func TestEdgeDockAcrossModes(t *testing.T) {
+	a := withRoots(&app{
+		pages:             []*page{stub("推荐", 1)},
+		posted:            make(chan func(), 16),
+		newHGService:      func(hg.Config) (hg.Service, error) { return &fakeHGService{}, nil },
+		newBiliService:    func(bili.Config) bili.Service { return &stubBiliService{} },
+		newNeteaseService: func(netease.Config) netease.Service { return &stubNeteaseService{} },
+	})
+	a.picks.grid = true
+	tt := newTester(a)
+
+	dwell := func(x, y float32, d time.Duration) {
+		tt.Move(x, y)
+		tt.Frame()
+		tt.Advance(d)
+		tt.Frame()
+	}
+	resetPointer := func() {
+		a.edge = modeDock{}
+		tt.Move(500, 380)
+		tt.Frame()
+	}
+
+	for _, tc := range []struct {
+		name string
+		open func()
+	}{
+		{"douyin-picks", func() { a.switchMode(modeDouyin); a.root(a.picks) }},
+		{"hongguo", func() { a.switchMode(modeHongguo) }},
+		{"bili", func() { a.switchMode(modeBili) }},
+		{"netease", func() { a.switchMode(modeNetease) }},
+		{"fanqie", func() { a.switchMode(modeFanqie) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.open()
+			resetPointer()
+			if _, ok := tt.Find("切换模式"); !ok {
+				t.Fatalf("%s root missing brandSwitcher: %q", tc.name, tt.Texts())
+			}
+			dwell(32, 380, 200*time.Millisecond)
+			if a.edge.open {
+				t.Fatal("hovering the sidebar opened the mode dock")
+			}
+			dwell(2, 380, 200*time.Millisecond)
+			if _, ok := tt.Find("切换到 红果短剧"); !ok {
+				t.Fatalf("%s root page did not show the mode dock on left-edge dwell", tc.name)
+			}
+			resetPointer()
+			if err := tt.Click("切换模式"); err != nil {
+				t.Fatal(err)
+			}
+			dwell(2, 380, 200*time.Millisecond)
+			if !a.brandMenuOpen || a.edge.open {
+				t.Fatal("the brand menu should keep exclusive control of the edge")
+			}
+			a.brandMenuOpen = false
+			resetPointer()
+		})
+	}
+}

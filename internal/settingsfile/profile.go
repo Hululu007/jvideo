@@ -2,16 +2,21 @@
 // must validate backups without linking the UI, media or speech engines.
 package settingsfile
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"douyin/internal/hub"
+)
 
 // Profile uses the app's behavior-bearing types at runtime and their plain
 // data representations for installer validation.
 type Profile[Enhance, TTS, Subtitle any] struct {
 	AutoNext           bool     `json:"autoNext"`
 	ReverseNext        bool     `json:"reverseNext,omitempty"`  // 倒序连播 in an author's works or a 合集 (#229)
-	FollowLatest       bool     `json:"followLatest,omitempty"` // 关注 sorted 最新, the newest videos first (#227)
-	SearchVideos       bool     `json:"searchVideos,omitempty"` // 抖音 searches 视频 only, not 综合 (#358)
-	SkipLive           bool     `json:"skipLive,omitempty"`
+	FollowLatest       bool                `json:"followLatest,omitempty"` // 关注 sorted 最新, the newest videos first (#227)
+	SearchVideos       bool                `json:"searchVideos,omitempty"` // 抖音 searches 视频 only, not 综合 (#358)
+	IsolatedSearch     map[hub.Source]bool `json:"isolatedSearch,omitempty"`
+	SkipLive           bool                `json:"skipLive,omitempty"`
 	SkipAds            bool     `json:"skipAds,omitempty"`      // 推荐 skips what Douyin marks an ad, 带货 among them (#183)
 	AutoHideHUD        bool     `json:"autoHideHUD,omitempty"`  // 抖音播放时自动隐藏底栏、标题与互动栏；默认关闭（常驻显示）
 	LoudnessNorm       bool     `json:"loudnessNorm,omitempty"` // 音量均衡

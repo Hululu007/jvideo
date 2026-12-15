@@ -40,6 +40,7 @@ type replyTarget struct {
 }
 
 type draftImage struct {
+	sticker  *dy.DMSticker
 	data     []byte
 	fileName string
 	width    int
@@ -80,6 +81,7 @@ type commentDraft struct {
 	reply        *replyTarget
 	image        *draftImage
 	emojiOpen    bool
+	favorites    bool
 	mention      mentionPickerState
 	picking      bool
 	sending      bool
@@ -476,11 +478,20 @@ func (a *app) commentComposer(c *ui.Context, sh *sheet) {
 		if img := d.image; img != nil {
 			ui.Row(c.Key("image-preview")).Gap(8).Padding(6, 8).Radius(8).Background(pal.hover).AlignItems(ui.Center).Children(func() {
 				ui.Box(c).Size(48, 48).Radius(6).Clip().Background(pal.bg).Center().Children(func() {
-					if img.preview != nil {
+					if img.sticker != nil {
+						if bmp := a.img.getSized(img.sticker.Preview(), commentPicEdge); bmp != nil {
+							ui.Image(c, bmp).Size(48, 48).Fit(ui.Contain)
+						}
+					} else if img.preview != nil {
 						ui.Image(c, img.preview).Size(48, 48).Fit(ui.Cover)
 					}
 				})
 				ui.Column(c).Gap(2).Grow(1).Shrink(1).MinWidth(0).Children(func() {
+					if img.sticker != nil {
+						ui.Text(c, tl("表情包")).FontSize(12).TextColor(pal.text)
+						ui.Text(c, rawStr(img.sticker.Name)).FontSize(11).TextColor(pal.faint).SingleLine()
+						return
+					}
 					ui.Text(c, tl(img.fileName)).FontSize(12).TextColor(pal.text).SingleLine()
 					ui.Text(c, fmt.Sprintf("%d × %d · %.1f KB", img.width, img.height, float64(len(img.data))/1024)).FontSize(11).TextColor(pal.faint).SingleLine()
 				})
@@ -687,9 +698,35 @@ func (a *app) commentComposer(c *ui.Context, sh *sheet) {
 		if d.emojiOpen {
 			ui.PopoverBase(c.Key("comment-emoji-popover"), emojiBtn, &d.emojiOpen, func(panel ui.Element) {
 				panel.AttachTo(wrap, ui.AnchorTop, ui.AnchorBottom).Margin(8, 0, 8, 0).
-					Width(336).Height(224).Padding(10).Radius(12).
+					Width(336).Height(248).Padding(10).Radius(12).Gap(6).
 					Background(pal.raised).Border(1, pal.hover).Shadow(0, 8, 24, 0, ui.RGBA(0, 0, 0, 0.16)).Label(tl("抖音表情"))
-				a.douyinEmojiGrid(c, func(name string) { a.insertCommentEmoji(sh, name) })
+				ui.Row(c).Gap(4).Children(func() {
+					for i, label := range []string{"表情", "收藏"} {
+						selected := d.favorites == (i == 1)
+						b := ui.ButtonBase(c.Key(i)).Grow(1).Height(28).Radius(7).Center().Label(tl(onOff(i == 1, "收藏表情包", label)))
+						if selected || b.Hovered() {
+							b.Background(pal.hover)
+						}
+						b.Children(func() {
+							ui.Text(c, tl(label)).FontSize(12.5).FontWeight(600).TextColor(onOff(selected, pal.accent, pal.muted))
+						})
+						if b.Clicked() {
+							d.favorites = i == 1
+						}
+					}
+				})
+				ui.Column(c).Grow(1).MinHeight(0).Children(func() {
+					if !d.favorites {
+						a.douyinEmojiGrid(c, func(name string) { a.insertCommentEmoji(sh, name) })
+						return
+					}
+					a.stickerGrid(c, a.savedStickers(), dy.Favorites, func(item dy.DMSticker) {
+						if !d.sending && !d.picking {
+							d.image = &draftImage{sticker: &item}
+							d.emojiOpen, d.wantFocus, d.err = false, true, ""
+						}
+					})
+				})
 			})
 		}
 
@@ -889,6 +926,20 @@ func prepareCommentImage(raw []byte, fileName string, pasted bool) (*draftImage,
 	return nil, errors.New("图片超过 10MB，压缩后仍超出抖音限制")
 }
 
+// A page can already contain the posted reply outside the visible batch.
+// Move it to the front without displacing a visible reply or counting it twice.
+func (th *thread) showPublishedReply(id string) {
+	th.open = true
+	shown := th.visibleReplies()
+	i := slices.IndexFunc(th.items, func(r dy.Comment) bool { return r.ID == id })
+	if i >= shown {
+		posted := th.items[i]
+		copy(th.items[1:i+1], th.items[:i])
+		th.items[0] = posted
+		th.limit = shown + 1
+	}
+}
+
 func (a *app) sendComment(sh *sheet) {
 	if sh == nil || sh.draft.sending {
 		return
@@ -936,7 +987,10 @@ func (a *app) sendComment(sh *sheet) {
 
 	go func() {
 		var uploaded *dy.CommentImage
-		if img != nil {
+		var sticker *dy.DMSticker
+		if img != nil && img.sticker != nil {
+			sticker = img.sticker
+		} else if img != nil {
 			if upload == nil {
 				a.post(func() {
 					sh.draft.sending = false
@@ -973,6 +1027,7 @@ func (a *app) sendComment(sh *sheet) {
 			Text:     text,
 			Mentions: mentions,
 			Image:    uploaded,
+			Sticker:  sticker,
 			Pasted:   img != nil && img.pasted,
 		}
 		if reply != nil {
@@ -1010,6 +1065,11 @@ func (a *app) sendComment(sh *sheet) {
 			sh.draft.resetMention()
 			a.toast = "评论已发送"
 			if cm.ID != "" && sh.find(cm.ID) != nil { // A page arrived before the publish callback.
+				if reply != nil {
+					if th := sh.threads[reply.rootID]; th != nil {
+						th.showPublishedReply(cm.ID)
+					}
+				}
 				return
 			}
 			sh.total++
@@ -1031,6 +1091,7 @@ func (a *app) sendComment(sh *sheet) {
 				} else {
 					th.open = true
 				}
+				th.limit = max(th.limit, th.visibleReplies()) + 1
 				th.items = append([]dy.Comment{cm}, th.items...)
 				for i := range sh.items {
 					if sh.items[i].ID == reply.rootID {

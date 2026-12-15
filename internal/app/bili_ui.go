@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/bili"
+	"douyin/internal/hub"
 )
 
 const (
@@ -225,7 +226,11 @@ func (a *app) biliView(c *ui.Context) {
 			case biliRootLive, biliRootLiveFollowing:
 				a.biliLiveLobbyView(c, b)
 			case biliRootMine:
-				a.biliMineView(c, b)
+				if b.signedIn && b.mine != nil && b.mine.tab == biliMineTabHistory {
+					a.biliHistoryView(c, b)
+				} else {
+					a.biliMineView(c, b)
+				}
 			default:
 				a.biliHomeView(c, b)
 			}
@@ -550,13 +555,14 @@ func (a *app) biliSearchList(c *ui.Context) {
 		return
 	}
 
-	hasRecent := a.hub != nil && len(a.hub.Searches(1)) > 0
+	history := a.searchHistory(hub.Bili)
+	hasRecent := len(history.Searches(1)) > 0
 	if len(b.hot) == 0 && !hasRecent {
 		return
 	}
 	ui.Column(c.Key("bili-hot-list")).Absolute().Top(top).Left(left).Width(width).Padding(10, 8).Gap(4).Radius(10).
 		Background(pal.popover).Border(1, pal.popoverBd).Shadow(0, 10, 30, -6, pal.cardShadow).ZIndex(60).Children(func() {
-		a.hubRecentRows(c, func(w string) {
+		a.hubRecentRows(c, history, func(w string) {
 			a.query = w
 			a.biliSearch(w)
 		})
@@ -1025,6 +1031,58 @@ func (a *app) biliRankCard(c *ui.Context, b *biliApp, idx int, v bili.Video, spe
 	}
 }
 
+func (a *app) biliHistoryView(c *ui.Context, b *biliApp) {
+	winW, _ := a.roomSize(c)
+	inset := biliFeedMargin(winW - a.pageLeft())
+	s := &b.historySearch
+	ui.Row(c.Key("bili-history-search")).Padding(8, inset+barGutter, 0, inset).Gap(12).AlignItems(ui.Center).Children(func() {
+		// The short-video input is absent in MyBili. Its shared focus handle
+		// blocks plain keys without opening the Bilibili suggestions dropdown.
+		historySearchField(c, &s.query, &a.searchBox)
+	})
+	if strings.TrimSpace(s.query) == "" {
+		*s = biliHistorySearch{query: s.query}
+		a.biliMineView(c, b)
+		return
+	}
+	h := b.mine.history
+	s.filter(h, c.Now())
+	v := &s.view
+	ui.Row(c.Key("history-results")).Height(50).Padding(8, inset+barGutter, 0, inset).Gap(10).AlignItems(ui.Center).Children(func() {
+		if iconButton(c.Key("history-back"), iconBack, 16, pal.muted, "返回").Clicked() {
+			s.query = ""
+			c.Invalidate()
+		}
+		ui.Text(c, tl("历史记录")).FontSize(14).FontWeight(600).TextColor(pal.text)
+		ui.Text(c, tl(fmt.Sprintf("已匹配 %d 条，共搜索 %d 条", len(v.items), s.scanned))).FontSize(12.5).TextColor(pal.muted).SingleLine()
+		ui.Spacer(c)
+		a.biliGridDensityBar(c, "mine")
+		if refreshIconButton(c.Key("history-refresh"), 15, pal.muted, "刷新历史").Clicked() {
+			a.biliLoadHistory(true)
+			c.Invalidate()
+		}
+	})
+	ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
+	// Pace requests for older pages while typing or scanning sparse results.
+	if wait := s.nextPage.Sub(c.Now()); wait > 0 && v.hasMore && !v.loading && v.err == "" {
+		v.loading = true
+		c.After(wait)
+	}
+	if len(v.items) > 0 {
+		a.biliMineHistoryBody(c, b, v)
+		return
+	}
+	if v.err != "" {
+		a.biliErrorBanner(c, "history", v.err, func() { a.biliLoadHistory(false) })
+		return
+	}
+	if v.hasMore && !v.loading {
+		a.biliLoadHistory(false)
+	}
+	msg := onOff(v.loading || v.hasMore, "载入历史记录中…", "没有匹配的观看记录")
+	ui.Text(c, tl(msg)).FontSize(13).TextColor(pal.muted).Padding(20, inset)
+}
+
 func (a *app) biliSearchView(c *ui.Context, b *biliApp, p *biliPage) {
 	winW, _ := a.roomSize(c)
 	inset := biliFeedMargin(winW - a.pageLeft())
@@ -1052,6 +1110,26 @@ func (a *app) biliSearchView(c *ui.Context, b *biliApp, p *biliPage) {
 				a.biliGridDensityBar(c, "search")
 			}
 		})
+		if p.searchTab == biliSearchTabVideo {
+			ui.Row(c.Key("bsrch-order")).Padding(2, inset, 8, inset).Gap(8).Children(func() {
+				for _, opt := range []struct {
+					order bili.SearchOrder
+					label string
+				}{
+					{bili.SearchDefault, "综合排序"},
+					{bili.SearchViews, "最多播放"},
+					{bili.SearchNewest, "最新发布"},
+					{bili.SearchDanmaku, "最多弹幕"},
+					{bili.SearchFavorites, "最多收藏"},
+				} {
+					active := opt.order == p.searchOrder
+					if a.biliPill(c, "bsrch-order:"+string(opt.order), opt.label, active) && !active {
+						p.searchOrder = opt.order
+						a.biliLoadSearch(p, true)
+					}
+				}
+			})
+		}
 		ui.Box(c).FillWidth().Height(1).Background(pal.hairline)
 	})
 

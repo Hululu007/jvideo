@@ -37,6 +37,20 @@ type Music struct {
 // has read its head. It loops over [start, end), end 0 or before start
 // meaning to its end. Play starts it.
 func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, end time.Duration) (*Music, error) {
+	return openAudio(ctx, source, opts, true, true, start, end)
+}
+
+func OpenAudio(ctx context.Context, source string, opts StreamOptions) (*Music, error) {
+	return openAudio(ctx, source, opts, true, false, 0, 0)
+}
+
+// OpenLiveAudio opens a live audio stream using vod=false so the loopback proxy
+// skips VOD head preflight buffering.
+func OpenLiveAudio(ctx context.Context, source string, opts StreamOptions) (*Music, error) {
+	return openAudio(ctx, source, opts, false, false, 0, 0)
+}
+
+func openAudio(ctx context.Context, source string, opts StreamOptions, vod, loop bool, start, end time.Duration) (*Music, error) {
 	ctx, finish := playback.opening(ctx)
 	if finish == nil {
 		return nil, context.Canceled
@@ -46,7 +60,7 @@ func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, en
 		return nil, errors.New("media: empty music address")
 	}
 	ensureMTAAnchor() // the player's goroutines read the decoder from threads with no COM of their own
-	proxyURL, release, err := localProxy.registerOptions(ctx, source, opts, true)
+	proxyURL, release, err := localProxy.registerOptions(ctx, source, opts, vod)
 	if err != nil {
 		return nil, err
 	}
@@ -67,22 +81,27 @@ func OpenMusic(ctx context.Context, source string, opts StreamOptions, start, en
 	proc := NewLoudnessProcessor()
 	proc.Reset(sampleRate, 2, opts.Loudness)
 	p := newAudioPlayer(&levelledAudio{AudioDecoder: dec, proc: proc, on: norm})
-	start = max(0, start)
-	if end <= start {
-		end = 0
-	}
-	if dur := dec.f.Duration; dur > 0 {
-		if start >= dur {
-			start, end = 0, 0
-		} else if end >= dur {
+	m := &Music{p: p, norm: norm, release: release, group: playback, vol: 1, loop: loop}
+	if loop {
+		start = max(0, start)
+		if end <= start {
 			end = 0
 		}
+		if dur := dec.f.Duration; dur > 0 {
+			if start >= dur {
+				start, end = 0, 0
+			} else if end >= dur {
+				end = 0
+			}
+		}
+		p.SetLoopRange(start, end)
+		if start > 0 {
+			p.Seek(start)
+		}
+	} else {
+		p.SetLoop(false)
+		p.SetPreservesPitch(true)
 	}
-	p.SetLoopRange(start, end)
-	if start > 0 {
-		p.Seek(start)
-	}
-	m := &Music{p: p, norm: norm, release: release, group: playback, vol: 1, loop: true}
 	p.OnEnd(func() {
 		m.mu.Lock()
 		if m.closed || m.loop {

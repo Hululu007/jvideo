@@ -1095,6 +1095,9 @@ func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
 	if a.tray != nil {
 		a.tray.SetToolTip(a.trayToolTip())
 	}
+	if a.searchInline != nil {
+		a.release(a.searchInline)
+	}
 	if keepPlaying {
 		a.blurResume, a.blurPip = nil, false
 		a.closePromptOpen = false

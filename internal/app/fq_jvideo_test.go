@@ -111,12 +111,12 @@ func TestFQLifecyclePlayToggleBossBlurLockStealth(t *testing.T) {
 	win := &fakeStealthWin{bounds: mygo.Rectangle{X: 100, Y: 100, Width: 800, Height: 600}, opacity: 1, shadow: true}
 	a.stealth.on = true
 	now := time.Now()
-	a.stealthApply(win, mygo.Point{X: 10, Y: 10}, false, now)
-	a.stealthApply(win, mygo.Point{X: 10, Y: 10}, false, now.Add(stealthDelay+10*time.Millisecond))
+	a.stealthApply(win, nil, mygo.Point{X: 10, Y: 10}, false, now)
+	a.stealthApply(win, nil, mygo.Point{X: 10, Y: 10}, false, now.Add(stealthDelay+10*time.Millisecond))
 	if !eng.State().Paused {
 		t.Fatalf("stealth hide did not pause Fanqie TTS: %+v", eng.State())
 	}
-	a.stealthApply(win, mygo.Point{X: 200, Y: 200}, false, now.Add(stealthDelay+50*time.Millisecond))
+	a.stealthApply(win, nil, mygo.Point{X: 200, Y: 200}, false, now.Add(stealthDelay+50*time.Millisecond))
 	if eng.State().Paused {
 		t.Fatalf("stealth reveal did not resume Fanqie TTS: %+v", eng.State())
 	}
