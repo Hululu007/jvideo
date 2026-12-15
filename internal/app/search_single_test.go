@@ -208,16 +208,33 @@ func TestSearchSingleLocalVideo(t *testing.T) {
 	}
 	// silent.mp4 fades from black to white. Sample away from the pause icon
 	// at two fixed playback positions so rendering speed cannot affect the test.
-	brightness := func(fraction float32) int {
+	sample := func() int {
+		return int(tt.Image().RGBAAt(int(stage.X+stage.W/4), int(stage.Y+stage.H/2)).R)
+	}
+	seek := func(fraction float32) {
 		t.Helper()
 		tt.ClickAt(r.X+r.W*fraction, r.Y+r.H/2)
 		target := time.Duration(float64(s.v.Duration) * float64(fraction))
 		waitFor(t, a, tt, func() bool {
 			return (s.at()-target).Abs() < 80*time.Millisecond && !s.live.Seeking()
 		})
-		return int(tt.Image().RGBAAt(int(stage.X+stage.W/4), int(stage.Y+stage.H/2)).R)
 	}
-	if first, second := brightness(0.05), brightness(0.5); second < first+40 {
+	seek(0.05)
+	first := sample()
+	seek(0.5)
+	// While paused, Media Foundation reports the new position before it
+	// presents the frame there, so wait for the picture rather than the clock.
+	second := sample()
+	for deadline := time.Now().Add(5 * time.Second); second < first+40 && time.Now().Before(deadline); second = sample() {
+		select {
+		case fn := <-a.posted:
+			fn()
+		default:
+		}
+		time.Sleep(20 * time.Millisecond)
+		tt.Frame()
+	}
+	if second < first+40 {
 		t.Fatalf("inline picture did not advance after seeking: %d to %d", first, second)
 	}
 	shot(t, tt, "search-single.png")
