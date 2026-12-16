@@ -59,7 +59,8 @@ func (a *app) enterSession(session string) {
 
 // resetAccount drops what the account in use showed and kept: its profile,
 // lists and follows, the state of its videos, and the lists loaded for it,
-// which load anew for the next.
+// which load anew for the next. The next account opens as a launch does, on
+// the settings' 抖音启动默认页 (#836).
 func (a *app) resetAccount() {
 	a.acctGen++
 	a.accountGen++
@@ -69,9 +70,9 @@ func (a *app) resetAccount() {
 		a.stopBatch("账号已切换，批量下载已停止")
 	}
 	if len(a.pages) > 0 {
-		r := a.pages[0]
-		if a.isMine(r) {
-			r = a.picks
+		r := a.initialPage()
+		if r == nil {
+			r = a.pages[0]
 		}
 		if a.held != nil {
 			a.release(a.held)
@@ -87,8 +88,26 @@ func (a *app) resetAccount() {
 				a.empty(p)
 			}
 		}
+		emptiedPicks := false
 		for _, p := range a.tabPages {
-			a.empty(p)
+			if p == a.picks {
+				emptiedPicks = true
+			}
+			if p != nil {
+				a.empty(p)
+			}
+		}
+		if a.picks != nil && !emptiedPicks {
+			a.empty(a.picks)
+		}
+		if a.inTray && a.trayHibernated {
+			r.paused = a.paused
+		} else {
+			a.paused = false
+			r.paused = false
+		}
+		if r.plays() && a.mode == modeDouyin {
+			a.resetModeSpeedToDefault(modeDouyin)
 		}
 	}
 	a.me, a.follows, a.followMsg, a.shareFriends, a.mine, a.mineTab, a.later, a.stacks = dy.User{}, nil, "", nil, nil, "", nil, nil
@@ -102,6 +121,7 @@ func (a *app) resetAccount() {
 		a.watchTimer.Stop()
 		a.watchTimer = nil
 	}
+	a.closeLiveRoom()
 	a.web.destroy()
 	if len(a.pages) > 0 {
 		a.fill()
