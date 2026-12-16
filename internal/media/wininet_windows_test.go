@@ -58,9 +58,12 @@ func TestWinINetIndependentSession(t *testing.T) {
 	}
 	type proxyInfo struct {
 		access         uint32
-		server, bypass *uint16
+		server, bypass *byte
 	}
-	query := wininet.NewProc("InternetQueryOptionW")
+	// INTERNET_OPTION_PROXY returns ANSI strings in INTERNET_PROXY_INFO on
+	// Windows even when queried through InternetQueryOptionW; query via A and
+	// decode as ANSI bytes.
+	query := wininet.NewProc("InternetQueryOptionA")
 	read := func() loopbackProxyConfig {
 		t.Helper()
 		agent, _ := windows.UTF16PtrFromString("MyDouyinTest")
@@ -80,7 +83,7 @@ func TestWinINetIndependentSession(t *testing.T) {
 			t.Fatal(err)
 		}
 		info := (*proxyInfo)(unsafe.Pointer(&buf[0]))
-		return loopbackProxyConfig{windows.UTF16PtrToString(info.server), windows.UTF16PtrToString(info.bypass)}
+		return loopbackProxyConfig{windows.BytePtrToString(info.server), windows.BytePtrToString(info.bypass)}
 	}
 	system, err := readInternetProxySettings()
 	if err != nil {
@@ -97,12 +100,12 @@ func TestWinINetIndependentSession(t *testing.T) {
 		t.Fatal("WinHTTP no longer sees the original system configuration")
 	}
 	if got := read(); !strings.Contains(got.server, c.server) || !strings.Contains(got.bypass, "127.*") || !strings.Contains(got.bypass, "*.example.invalid") {
-		t.Fatal("new WinINet session did not inherit the process proxy and bypass")
+		t.Fatalf("new WinINet session did not inherit the process proxy and bypass: got %+v, want server %q", got, c.server)
 	}
 	if err := session.apply(loopbackProxyConfig{}); err != nil {
 		t.Fatal(err)
 	}
-	if read() != before {
-		t.Fatal("new WinINet session retained the override after refresh")
+	if got := read(); got != before {
+		t.Fatalf("new WinINet session retained the override after refresh: got %+v, want %+v", got, before)
 	}
 }
