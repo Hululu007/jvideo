@@ -3950,4 +3950,49 @@ var enText = map[string]string{
 	"更多播放选项":                          "More playback options",
 	"未找到这条评论":                         "Couldn’t find this comment",
 	"部分播放线路返回空响应，其他线路连接失败或服务异常，请稍后重试": "Some playback routes returned an empty response and fallback routes failed to connect; please try again later",
+
+	// B 站悬停预览 (#848)
+	"视频卡片悬停预览":         "Video previews on hover",
+	"视频卡片悬停预览开关":       "Toggle video previews on hover",
+	"鼠标停在封面上时静音播放视频片段": "Play a muted clip when you hover over a cover",
+
+	// 抖音双击动作、清晰度联动、搜索筛选、本地字幕、直播历史与合集缓存 (#835, #838, #858, #860, #880, #883)
+	"双击视频画面": "Double-click video",
+	"仅影响鼠标左键，双击空格仍为点赞": "Left mouse button only. Double-tapping Space still likes the video.",
+	"视频清晰度选择":          "Select video quality",
+	"直播清晰度选择":          "Select live quality",
+	"视频清晰度":            "Video quality",
+	"直播清晰度":            "Live quality",
+	"最高画质":             "Highest",
+	"所选档位不可用时优先选择较低档位，播放栏显示实际档位": "If unavailable, prefer the next lower quality. The player shows the quality in use.",
+	"缺少有效的直播间编号":    "Missing or invalid live room ID",
+	"抖音尚未连接，请稍后重试":  "Douyin isn't connected yet. Try again later.",
+	"无法解析直播间，请稍后重试": "Couldn't load the live room. Try again later.",
+	"GitHub 主页":     "GitHub repository",
+	"排序依据":          "Sort by",
+	"发布时间":          "Published",
+	"不限":            "Any",
+	"视频时长":          "Duration",
+	"搜索范围":          "Scope",
+	"内容形式":          "Content type",
+	"最多点赞":          "Most liked",
+	"一天内":           "Past day",
+	"一周内":           "Past week",
+	"半年内":           "Past 6 months",
+	"1分钟以下":         "Under 1 min",
+	"1-5分钟":         "1–5 min",
+	"5分钟以上":         "Over 5 min",
+	"关注的人":          "Following",
+	"最近看过":          "Recently watched",
+	"还未看过":          "Unwatched",
+
+	// 红果追剧有更新筛选 (#841)
+	"有更新":      "Updated",
+	"有更新 (%d)": "Updated (%d)",
+	"暂无追剧更新":   "No updates to followed series",
+
+	// 全屏左侧边缘模式入口与聚焦搜索快捷键 (#890, #891)
+	"其他模式":    "Other modes",
+	"切换到其他模式": "Switch to another mode",
+	"聚焦搜索栏":   "Focus search bar",
 }

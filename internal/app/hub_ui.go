@@ -16,6 +16,7 @@ import (
 	"douyin/internal/dy"
 	"douyin/internal/hg"
 	"douyin/internal/hub"
+	"douyin/internal/media"
 	"douyin/internal/netease"
 
 	"github.com/egoist/mygo/ui"
@@ -554,7 +555,7 @@ func (a *app) hubCover(src hub.Source, url string, edge int) *ui.Bitmap {
 // it stopped. A Douyin or TikTok video is read again by id first: the timeline
 // keeps no play address, and one would have expired.
 func (a *app) hubOpenItem(it hub.Item) {
-	if it.ID == "" || !a.isHubSourceEnabled(it.Source) {
+	if (it.ID == "" && !(it.Source == hub.Douyin && it.Live)) || !a.isHubSourceEnabled(it.Source) {
 		return
 	}
 	a.hubUI.open = false
@@ -589,11 +590,90 @@ func (a *app) hubOpenItem(it hub.Item) {
 		a.fqHubOpen(it)
 	default:
 		a.switchMode(modeDouyin)
-		if it.Live || a.c == nil {
+		if it.Live {
+			a.hubOpenDouyinLive(it)
+			return
+		}
+		if a.c == nil {
 			return
 		}
 		a.hubOpenShort(it, a.c.Video)
 	}
+}
+
+func dyLiveIDOf(v dy.Video) string {
+	if v.Live == nil {
+		return ""
+	}
+	rid := strings.TrimSpace(v.Live.WebRID)
+	if rid == "" {
+		rid = strings.TrimSpace(v.Live.RoomID)
+	}
+	if rid == "" {
+		rid = strings.TrimPrefix(strings.TrimSpace(v.ID), "live:")
+	}
+	if rid == "" {
+		return ""
+	}
+	return "live:" + rid
+}
+
+func normalizeLiveCardVideo(v dy.Video) dy.Video {
+	if v.Live == nil {
+		return v
+	}
+	if id := dyLiveIDOf(v); id != "" {
+		v.ID = id
+	}
+	if strings.TrimSpace(v.Desc) == "" && v.Author != "" {
+		v.Desc = v.Author + "的直播"
+	}
+	if v.Cover == "" {
+		v.Cover = v.Poster
+	}
+	if v.Cover == "" {
+		v.Cover = v.Avatar
+	}
+	if v.Poster == "" {
+		v.Poster = v.Cover
+	}
+	return v
+}
+
+func (a *app) hubOpenDouyinLive(it hub.Item) {
+	rid := strings.TrimPrefix(strings.TrimSpace(it.ID), "live:")
+	if !liveRoomCode.MatchString(rid) {
+		a.toast = "缺少有效的直播间编号"
+		return
+	}
+	fetch := a.fetchLiveRoom
+	if fetch == nil && a.c != nil {
+		fetch = a.c.LiveRoom
+	}
+	if fetch == nil {
+		a.toast = "抖音尚未连接，请稍后重试"
+		return
+	}
+	from := a.cur()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+		defer cancel()
+		v, err := fetch(ctx, rid)
+		a.post(func() {
+			if a.mode != modeDouyin || a.cur() != from || a.hubUI.open {
+				return
+			}
+			switch {
+			case errors.Is(err, dy.ErrLiveEnded) || v.Live != nil && v.Live.Ended:
+				a.toast = "主播已下播"
+			case err != nil || len(liveCandidates(v, a.liveQuality, media.PreferH264)) == 0:
+				a.toast = "无法解析直播间，请稍后重试"
+			default:
+				s := &slot{v: normalizeLiveCardVideo(v), liveFreshAt: time.Now()}
+				a.open(&page{title: it.Title, done: true, list: []*slot{s}})
+			}
+		})
+	}()
 }
 
 // hubOpenShort opens a Douyin video of the history panel with the others of it

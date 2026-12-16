@@ -41,6 +41,7 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	LiveQuality            string              `json:"liveQuality,omitempty"`      // "" or 智能 for live default
 	Volume                 float64             `json:"volume"`
 	PlaybackSpeed          float64             `json:"playbackSpeed"`
+	DouyinDoubleClick      int                 `json:"douyinDoubleClick,omitempty"`
 	DouyinDefaultSpeed     float64             `json:"douyinDefaultSpeed,omitempty"` // 抖音全局默认倍速 (#576); 0 = 记住上次
 	BiliDefaultSpeed       float64             `json:"biliDefaultSpeed,omitempty"`   // B 站全局默认倍速 (#576); 0 = 记住上次
 	VolumeStepPercent      int                 `json:"volumeStepPercent,omitempty"`  // 音量快捷键步进 (1..25); 0 = 默认 10% (#688)
@@ -85,6 +86,7 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	BiliWatchLayout        string              `json:"biliWatchLayout,omitempty"`        // Bilibili watch page layout: "" (classic wide) or "immersive"
 	BiliWindowMode         string              `json:"biliWindowMode,omitempty"`         // Bilibili window mode: "" (single window) or "multi" (independent video windows, #541)
 	BiliFocusMainOnReturn  bool                `json:"biliFocusMainOnReturn,omitempty"`
+	BiliNoHoverPreview     bool                `json:"biliNoHoverPreview,omitempty"`
 	BiliWindowSize         [2]int              `json:"biliWindowSize,omitzero"`   // last normal video window size in DIPs
 	BiliRightClick         string              `json:"biliRightClick,omitempty"`  // a right click on the picture: a biliRightAction, "" for none (#361)
 	BiliRightDouble        string              `json:"biliRightDouble,omitempty"` // a right double click on it
@@ -126,6 +128,8 @@ type Profile[Enhance, TTS, Subtitle any] struct {
 	HGDirect             *bool     `json:"hgDirect,omitempty"`
 	HGSignerURL          string    `json:"hgSignerURL,omitempty"`
 	HGSignerToken        string    `json:"hgSignerToken,omitempty"`
+	HGNewKind            int       `json:"hgNewKind,omitempty"`
+	HGRankContent        string    `json:"hgRankContent,omitempty"`
 	HGSourceReader       bool      `json:"hgSourceReader,omitempty"`      // Media Engine here rejected 红果's HEVC (#52)
 	HGDenseGrid          bool      `json:"hgDenseGrid,omitempty"`         // 红果's series grids show smaller cards, more to a screen (#199)
 	HGTrackWaterfall     bool      `json:"hgTrackWaterfall,omitempty"`    // 红果追剧/最近观看/预约瀑布流视图 (#509)
@@ -180,16 +184,18 @@ type Enhancement struct {
 }
 
 type Speech struct {
-	Provider       string  `json:"provider,omitempty"`
-	SystemVoice    string  `json:"systemVoice,omitempty"`
-	OpenAIBaseURL  string  `json:"openAIBaseURL,omitempty"`
-	OpenAIModel    string  `json:"openAIModel,omitempty"`
-	OpenAIVoice    string  `json:"openAIVoice,omitempty"`
-	OpenAIFormat   string  `json:"openAIFormat,omitempty"`
-	Speed          float64 `json:"speed,omitempty"`
-	FallbackSystem *bool   `json:"fallbackSystem,omitempty"`
-	CacheDir       string  `json:"cacheDir,omitempty"`
-	CacheLimitMB   *int    `json:"cacheLimitMB,omitempty"`
+	Provider        string  `json:"provider,omitempty"`
+	FanqieToneID    int64   `json:"fanqieToneID,omitempty"`
+	FanqieStreamTTS bool    `json:"fanqieStreamTTS,omitempty"`
+	SystemVoice     string  `json:"systemVoice,omitempty"`
+	OpenAIBaseURL   string  `json:"openAIBaseURL,omitempty"`
+	OpenAIModel     string  `json:"openAIModel,omitempty"`
+	OpenAIVoice     string  `json:"openAIVoice,omitempty"`
+	OpenAIFormat    string  `json:"openAIFormat,omitempty"`
+	Speed           float64 `json:"speed,omitempty"`
+	FallbackSystem  *bool   `json:"fallbackSystem,omitempty"`
+	CacheDir        string  `json:"cacheDir,omitempty"`
+	CacheLimitMB    *int    `json:"cacheLimitMB,omitempty"`
 }
 
 type TranslateMode string

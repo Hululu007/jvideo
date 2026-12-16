@@ -35,13 +35,14 @@ const (
 	scopeBili                       // Bilibili's videos and live rooms
 	scopeGlobal                     // system-wide hotkey: 隐身模式 (#370)
 	scopeFanqie                     // 番茄小说阅读: the reader takes these itself, no player beside them
+	scopeSearch                     // the window outside the Fanqie reader
 )
 
 func (s keyScope) overlaps(o keyScope) bool {
 	if s == scopeFanqie || o == scopeFanqie {
 		return s == o || s == scopeWindow || o == scopeWindow || s == scopeGlobal || o == scopeGlobal
 	}
-	return s == o || s == scopePlayer || o == scopePlayer || s == scopeWindow || o == scopeWindow ||
+	return s == o || s == scopeSearch || o == scopeSearch || s == scopePlayer || o == scopePlayer || s == scopeWindow || o == scopeWindow ||
 		s == scopeGlobal || o == scopeGlobal ||
 		s == scopeDouyin && o == scopeDouyinOnly || s == scopeDouyinOnly && o == scopeDouyin
 }
@@ -111,6 +112,7 @@ const (
 	actFQFind
 	actFQComments
 	actFQParaBubbles
+	actFocusSearch
 	actCount
 	actNone keyActionID = -1
 )
@@ -244,6 +246,7 @@ func initKeyActions() [actCount]keyAction {
 		actBiliBack:       {"biliBack", scopeBili, "返回上一页", biliDefaultBackKeys(), nil},
 		actSplit:          {"split", scopeWindow, "分屏：打开；主栏在播长视频时固定到分屏，否则退出分屏", key1(ui.KeyT), nil},
 		actCycleMode:      {"cycleMode", scopeWindow, "循环切换模式", key1(ui.KeyM), nil},
+		actFocusSearch:    {"focusSearch", scopeSearch, "聚焦搜索栏", []keyCombo{{ui.Cmd, ui.KeyF}}, nil},
 		actStealth:        {"stealth", scopeGlobal, "隐身模式", nil, nil},         // #370
 		actGlobalPlay:     {"globalPlay", scopeGlobal, "全局播放 / 暂停", nil, nil}, // #531
 		actFQPrevChapter:  {"fq_prev_chapter", scopeFanqie, "上一章", key1(ui.KeyBracketLeft), nil},
@@ -325,7 +328,7 @@ var keyGroups = []struct {
 		{pinKeyName, "窗口置顶"},
 		{seeThroughKeyName, "置顶窗口和小窗更不透明 / 更透明（会先置顶）"},
 		{zoomKeyName, "放大 / 缩小 / 还原界面"},
-	}, []keyActionID{actSplit, actCycleMode, actStealth, actGlobalPlay}},
+	}, []keyActionID{actSplit, actCycleMode, actFocusSearch, actStealth, actGlobalPlay}},
 }
 
 // globalKeyOK reports whether k can be taken system wide: with Ctrl, Alt
@@ -508,7 +511,7 @@ func resolveKeys(overrides map[string]string) (b keyBindings) {
 		actBiliFullscreen, actBiliTheater, actBiliLike, actBiliTriple,
 		actBiliCoin, actBiliFav, actBiliDanmaku, actBiliMute,
 		actBiliLater, actBiliFollow, actBiliPrev, actBiliNext, actBiliBack,
-		actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actCycleMode,
+		actHGNextDrama, actHGFavorite, actHGEpisodes, actHGSeason, actFocusSearch, actCycleMode,
 		actFQPrevChapter, actFQNextChapter, actFQPrevPage, actFQNextPage,
 		actFQTOC, actFQBookmark, actFQTTSToggle, actFQFind, actFQComments, actFQParaBubbles,
 	} {
@@ -673,6 +676,74 @@ func (a *app) resetKeys() {
 	a.bossKey = defaultBossKey
 	_ = a.syncBossKey()
 	a.toast = "已恢复默认快捷键"
+}
+
+func (a *app) searchKeys(c *ui.Context, textFocused bool) {
+	zoomed := a.split.on && a.split.zoomed
+	mode := a.mode
+	if zoomed {
+		mode = a.split.side
+	}
+	if mode == modeFanqie && a.fq != nil {
+		if top := a.fq.top(); top != nil && top.kind == fqPageReader {
+			return // The reader owns actFQFind.
+		}
+	}
+	for _, k := range a.bound(actFocusSearch).combos {
+		if textFocused && k.mods&(ui.Ctrl|ui.Alt|ui.Super) == 0 {
+			continue
+		}
+		c.OnShortcut(k.mods, k.key, func() {
+			if c.ShortcutRepeated() {
+				return
+			}
+			if zoomed && mode != modeFanqie {
+				p := &a.split.picker
+				p.open = true
+				p.searchBox.SelectAll(c)
+				return
+			}
+			a.focusSearch(c, mode)
+		})
+	}
+}
+
+func (a *app) focusSearch(c *ui.Context, mode appMode) {
+	var box *ui.Handle
+	switch mode {
+	case modeDouyin:
+		box = &a.searchBox
+	case modeHongguo:
+		if a.hg == nil {
+			return
+		}
+		box = &a.hg.searchBox
+	case modeBili:
+		if a.bili == nil {
+			return
+		}
+		box = &a.bili.searchBox
+	case modeNetease:
+		if a.netease == nil {
+			return
+		}
+		a.netease.lyricsOpen = false
+		box = &a.netease.searchBox
+	case modeFanqie:
+		if a.fq == nil {
+			return
+		}
+		box = &a.fq.searchBox
+	default:
+		return
+	}
+	if a.theater || a.fullScreen() {
+		a.setFullScreen(false)
+	}
+	if mode == modeBili && a.biliImmersiveStage(nil) {
+		a.bili.revealSearch = true
+	}
+	box.SelectAll(c)
 }
 
 // defaultBossKey is unset by default so Jvideo never claims a system-wide

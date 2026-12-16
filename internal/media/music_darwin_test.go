@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/ebitengine/purego/objc"
 )
 
 // writeToneWAV writes secs of a 440 Hz stereo tone, 16-bit 44.1 kHz.
@@ -233,5 +235,23 @@ func TestMusicSetSpeed(t *testing.T) {
 	}
 	if took := time.Since(start); took > 1350*time.Millisecond {
 		t.Fatalf("2x playback of 1.5s clip took %v, expected accelerated completion", took)
+	}
+}
+
+// OpenAudio hands back music that sounds once played, as it does on Linux and
+// Windows: callers such as Fanqie's chapter reader only set the volume.
+func TestOpenAudioComesBackUnmuted(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	writeToneWAV(t, filepath.Join(dir, "clip.wav"), 0.6)
+	srv := musicServer(t, dir)
+
+	m, err := OpenAudio(t.Context(), srv.URL+"/clip.wav", musicOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	if objc.Send[bool](m.l.player, sel("isMuted")) {
+		t.Fatal("OpenAudio returned a muted player; Play would advance silently")
 	}
 }

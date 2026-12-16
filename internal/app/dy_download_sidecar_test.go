@@ -797,3 +797,43 @@ func TestSidecarConcurrentWriteAndBatchConvert(t *testing.T) {
 		}
 	}
 }
+
+// A local video plays in Douyin's player with what was saved beside it: the
+// .srt over the picture and the .xml's bullet comments, 32 seconds at a time
+// as Douyin's own; 弹幕 toggles them, with no field to send one.
+func TestLocalVideoSidecarsInDouyinPlayer(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	dir := t.TempDir()
+	video := filepath.Join(dir, "clip.mp4")
+	if err := os.WriteFile(video, []byte("fake-mp4"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeDanmakuSidecars(video, 0, []danmakuXMLEntry{
+		{At: time.Second, Mode: 1, Color: 0xFFFFFF, Text: "开头的弹幕"},
+		{At: 40 * time.Second, Mode: 1, Color: 0xFFFFFF, Text: "后面的弹幕"},
+	}, danmakuFormatXML, true)
+	writeSRTSidecar(video, "zh", []subtitleSRTCue{{From: 0, To: 5 * time.Second, Text: "本地字幕第一句"}})
+
+	p := stub("clip", 1)
+	s := p.list[0]
+	s.v = dy.Video{ID: localIDPrefix + video, Duration: time.Minute}
+	ready(t, s)
+	a := withRoots(&app{pages: []*page{p}, posted: make(chan func(), 64)})
+	tt := newTester(a)
+	tt.Frame()
+	waitUntil(t, a, tt, "the subtitle over the picture", func() bool { return tt.HasText("本地字幕第一句") })
+	if _, ok := tt.Find("弹幕"); !ok {
+		t.Fatalf("no 弹幕 toggle: %q", tt.Texts())
+	}
+	if _, ok := tt.Find("弹幕内容"); ok {
+		t.Fatal("a local video offers to send bullet comments")
+	}
+	a.loadDanmaku(s, 0)
+	if len(s.danmaku) != 1 || s.danmaku[0].Text != "开头的弹幕" {
+		t.Fatalf("first 32s: %+v", s.danmaku)
+	}
+	a.loadDanmaku(s, 30*time.Second)
+	if n := len(s.danmaku); n == 0 || s.danmaku[n-1].Text != "后面的弹幕" {
+		t.Fatalf("next 32s: %+v", s.danmaku)
+	}
+}

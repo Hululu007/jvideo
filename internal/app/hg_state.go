@@ -203,10 +203,11 @@ type hgApp struct {
 	err  string
 	img  *images
 
-	root       hgRootKind
-	stack      []*hgPage
-	share      *hgShare
-	shareChats func() ([]dy.Chat, error)
+	root               hgRootKind
+	stack              []*hgPage
+	categoriesRestored bool
+	share              *hgShare
+	shareChats         func() ([]dy.Chat, error)
 
 	// Discover
 	discChannel string
@@ -457,6 +458,12 @@ func (a *app) hgPop() {
 	a.hg.stack = a.hg.stack[:len(a.hg.stack)-1]
 }
 
+func (a *app) hgSaveCategories() {
+	if err := a.flushSettings(); err != nil {
+		a.toast = "设置没存上：" + err.Error()
+	}
+}
+
 func (a *app) hgSelectRoot(r hgRootKind) {
 	h := a.ensureHG()
 	h.trackWaterfall = a.hgTrackWaterfallValue()
@@ -467,6 +474,12 @@ func (a *app) hgSelectRoot(r hgRootKind) {
 	if h.root != r {
 		h.discardStack()
 		h.root = r
+		if r == hgRootNew && h.newDate != "" {
+			// An empty date asks the service for today's releases.
+			h.newDate = ""
+			a.hgLoadNewReleases(true)
+			return
+		}
 		a.hgEnsureRootLoaded()
 		if r == hgRootTrack {
 			a.hgRefreshCloud()
@@ -501,6 +514,11 @@ func (a *app) hgEnsureRootLoaded() {
 	h := a.hg
 	if h == nil || h.svc == nil {
 		return
+	}
+	if !h.categoriesRestored {
+		h.newFilter.kind = a.settingsSave.hgNewKind
+		h.rankContent = a.settingsSave.hgRankContent
+		h.categoriesRestored = true
 	}
 	switch h.root {
 	case hgRootDiscover:
@@ -964,6 +982,8 @@ func (a *app) hgSelectRankContent(rc hg.RankContent) {
 		return
 	}
 	h.rankContent = rc.ID
+	a.settingsSave.hgRankContent = rc.ID
+	a.hgSaveCategories()
 	board := ""
 	for _, rb := range rc.Boards {
 		if rb.Selected {

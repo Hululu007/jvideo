@@ -1,9 +1,14 @@
 package app
 
 import (
+	"strings"
+	"time"
+
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/aisub"
+	"douyin/internal/bili"
+	"douyin/internal/dy"
 	"douyin/internal/media"
 )
 
@@ -83,18 +88,90 @@ func (a *app) slotAISubSource(s *slot) aisub.StreamSource {
 		Headers:  opts.Headers,
 		Client:   opts.Client,
 		Live:     s.v.Live != nil,
-		Duration: s.v.Duration,
+		Duration: slotDuration(s),
 		Media:    s.live,
 	}
 }
 
-// subtitleMenu renders the Douyin player-bar AI real-time subtitle controls.
+// nativeSubs reports whether s has subtitle tracks of its own (the .srt files
+// beside a local video).
+func (a *app) nativeSubs(s *slot) bool {
+	return s != nil && s.v.Live == nil && len(s.v.Subtitles) > 0 && isLocalVideo(s.v)
+}
+
+// pickDefaultSubtitleTrack prefers a Chinese local track when available.
+func pickDefaultSubtitleTrack(tracks []dy.SubtitleTrack) int {
+	for i, tr := range tracks {
+		lang := strings.ToLower(strings.TrimSpace(tr.Lang))
+		if strings.HasPrefix(lang, "zh") {
+			return i
+		}
+	}
+	return 0
+}
+
+// ensureSubtitle loads the selected local .srt sidecar track for s.
+func (a *app) ensureSubtitle(s *slot) {
+	if s == nil {
+		return
+	}
+	if sc := a.localSidecars(s); sc != nil && s.v.Subtitles == nil {
+		s.v.Subtitles = sc.tracks
+	}
+	if a.subtitlesOff || !a.nativeSubs(s) {
+		return
+	}
+	if s.subTrack < 0 || s.subTrack >= len(s.v.Subtitles) || (s.subLoadedURL == "" && !s.subPicked) {
+		s.subTrack = pickDefaultSubtitleTrack(s.v.Subtitles)
+	}
+	track := s.v.Subtitles[s.subTrack]
+	if track.URL == "" || s.subLoadedURL == track.URL {
+		return
+	}
+	if sc := s.sidecars; sc != nil && strings.HasPrefix(track.URL, localSubtitleScheme) {
+		s.subLoadedURL = track.URL
+		s.subCues = sc.cuesOf(track.URL)
+	}
+}
+
+// subtitleOverlay renders the active local subtitle cue above the bottom
+// caption/controls safe zone.
+func (a *app) subtitleOverlay(c *ui.Context, s *slot, at time.Duration, bottomInset, stageH float32) {
+	a.ensureSubtitle(s)
+	if !a.nativeSubs(s) || a.subtitlesOff || a.clear || a.listen || len(s.subCues) == 0 {
+		return
+	}
+	text := bili.ActiveSubtitle(s.subCues, at)
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	fontSize := a.subtitleFont(stageH)
+	ui.Row(c.Key("dy-subtitle-overlay")).Absolute().Left(24).Right(24).Bottom(bottomInset).
+		Justify(ui.Center).PassThrough().ZIndex(18).Children(func() {
+		ui.Box(c).Padding(5, 14).Radius(8).Background(ui.RGBA(0, 0, 0, 0.72)).PassThrough().Children(func() {
+			rawText(c, text).FontSize(fontSize).FontWeight(600).LineHeight(1.38).
+				TextColor(white).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.65)).MaxLines(3)
+		})
+	})
+}
+
+// subtitleMenu renders the Douyin player-bar local subtitle and AI subtitle controls.
 func (a *app) subtitleMenu(c *ui.Context, s *slot) {
 	if s == nil || s.v.IsAlbum() {
 		return
 	}
-	label := onOff(a.aiSub.on, "AI 字幕", "字幕")
-	b := chip(c.Key("subtitle"), label, a.aiSub.on)
+	hasSubs := a.nativeSubs(s)
+	label := "字幕"
+	active := false
+	switch {
+	case a.aiSub.on:
+		label, active = "AI 字幕", true
+	case hasSubs && a.subtitlesOff:
+		label = "字幕关"
+	case hasSubs:
+		active = true
+	}
+	b := chip(c.Key("subtitle"), label, active)
 	b.Label(tl("字幕：" + label)).Tooltip(tl("字幕：" + label))
 	if b.Clicked() {
 		a.subtitleOpen = !a.subtitleOpen
@@ -102,10 +179,34 @@ func (a *app) subtitleMenu(c *ui.Context, s *slot) {
 			a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen = false, false, false, false
 		}
 	}
+	key := a.slotAISubKey(s)
 	barMenu(c, "subtitle-menu", b, &a.subtitleOpen, 184, func() {
-		if choice(c, "关闭字幕", !a.aiSub.on).Clicked() {
+		offActive := !a.aiSub.on && (!hasSubs || a.subtitlesOff)
+		if choice(c, "关闭字幕", offActive).Clicked() {
 			a.subtitleOpen = false
 			a.setAISubEnabled(false)
+			if hasSubs {
+				a.subtitlesOff = true
+			}
+		}
+		if hasSubs {
+			for i, tr := range s.v.Subtitles {
+				trLabel := tr.Label
+				if trLabel == "" {
+					trLabel = tr.Lang
+				}
+				if trLabel == "" {
+					trLabel = "字幕"
+				}
+				if choice(c, trLabel, !a.aiSub.on && !a.subtitlesOff && s.subTrack == i).Clicked() {
+					a.subtitleOpen = false
+					a.preferNativeSubtitles(key)
+					a.subtitlesOff = false
+					s.subTrack = i
+					s.subPicked = true
+					s.subLoadedURL = ""
+				}
+			}
 		}
 		a.aiSubMenuItems(c, "dy-sub", func() { a.subtitleOpen = false }, nil)
 		a.subtitleSizeRow(c, "subtitle-size")

@@ -35,6 +35,27 @@ const (
 // likeHeartAngles cycles subtle tilt angles across successive double-click hearts.
 var likeHeartAngles = [...]float32{-16, 15, -9, 19, -13, 8, -18, 12}
 
+type dyDoubleClick int
+
+const (
+	doubleLike dyDoubleClick = iota
+	doubleFullscreen
+	doublePlayPause
+	doubleNone
+)
+
+// lastPictureToggle records a single-click play/pause that just settled, so a
+// slower OS double-click (past pictureDoubleClickDelay, still reported with
+// ev.Clicks >= 2) can undo or absorb the toggle cleanly (#838).
+type lastPictureToggle struct {
+	page    *page
+	slot    *slot
+	nav     time.Time
+	x, y    float32
+	at      time.Time
+	toggled bool
+}
+
 type pendingPictureClick struct {
 	page *page
 	slot *slot
@@ -152,6 +173,7 @@ func (a *app) clearPendingSpaceTap() {
 
 func (a *app) clearPictureClicks() {
 	a.pendingPictureClick = pendingPictureClick{}
+	a.lastPictureToggle = lastPictureToggle{}
 	a.clearPendingSpaceTap()
 	a.likeBurst = likeHeartBurst{}
 	a.likeHearts = nil
@@ -164,18 +186,31 @@ func (a *app) pictureEventNow(ev ui.InputEvent) time.Time {
 	return a.clockNow()
 }
 
-// handlePictureClick disambiguates single-click play/pause from double-click
-// like (and rapid follow-up heart bursts) on Douyin's video stage. Live rooms
-// wake the stage HUD on click without pausing playback.
+// handlePictureClick disambiguates single-click play/pause from the configured
+// mouse double-click action (like, fullscreen, play/pause, or none) on Douyin's
+// video stage (#838). Live rooms wake the stage HUD on click without pausing.
 func (a *app) handlePictureClick(p *page, s *slot, downAt time.Time, ev ui.InputEvent) {
 	a.clearPendingSpaceTap()
 	if s != nil && s.v.Live != nil {
 		a.clearPendingPictureClick()
+		a.lastPictureToggle = lastPictureToggle{}
 		a.stageHUD.wake = true
 		return
 	}
 	if !a.canDoubleClickLike(s) {
 		a.clearPendingPictureClick()
+		a.lastPictureToggle = lastPictureToggle{}
+		return
+	}
+	action := a.douyinDoubleClick
+	if ev.Pointer != ui.PointerMouse {
+		action = doubleLike
+	}
+	if action == doubleNone {
+		a.clearPendingPictureClick()
+		a.lastPictureToggle = lastPictureToggle{}
+		a.likeBurst = likeHeartBurst{}
+		a.toggle()
 		return
 	}
 	now := a.pictureEventNow(ev)
@@ -184,25 +219,58 @@ func (a *app) handlePictureClick(p *page, s *slot, downAt time.Time, ev ui.Input
 	}
 	nav := a.lastNav
 
-	// Rapid follow-up clicks after a double-click keep spawning hearts without pausing.
-	if b := a.likeBurst; !b.until.IsZero() && b.page == p && b.slot == s && b.nav == nav && downAt.Before(b.until) {
-		a.clearPendingPictureClick()
-		a.triggerDoubleClickLike(p, s, ev.X, ev.Y, now)
-		return
+	// Rapid follow-up clicks after a double-click like keep spawning hearts without pausing.
+	if action == doubleLike {
+		if b := a.likeBurst; !b.until.IsZero() && b.page == p && b.slot == s && b.nav == nav && downAt.Before(b.until) {
+			a.clearPendingPictureClick()
+			a.lastPictureToggle = lastPictureToggle{}
+			a.triggerDoubleClickLike(p, s, ev.X, ev.Y, now)
+			return
+		}
 	}
 
-	// Second click matching a pending single click: cancel pause and like.
+	// Second click matching a pending single click: cancel the deferred pause and run action.
 	if pc := a.pendingPictureClick; !pc.due.IsZero() && pc.page == p && pc.slot == s && pc.nav == nav && !downAt.After(pc.due) {
 		ddx, ddy := float64(ev.X-pc.x), float64(ev.Y-pc.y)
 		if ev.Clicks >= 2 || math.Hypot(ddx, ddy) <= pictureDoubleClickSlop {
 			a.clearPendingPictureClick()
-			a.triggerDoubleClickLike(p, s, ev.X, ev.Y, now)
+			a.lastPictureToggle = lastPictureToggle{}
+			switch action {
+			case doubleFullscreen:
+				a.toggleFullScreen()
+			case doublePlayPause:
+				a.toggle()
+			default:
+				a.triggerDoubleClickLike(p, s, ev.X, ev.Y, now)
+			}
+			return
+		}
+	}
+
+	// Late second click: the single click already settled, but the OS still pairs it as a double-click.
+	// Keep doubleLike strictly inside pictureDoubleClickDelay so a slow click after pausing resumes playback.
+	if lt := a.lastPictureToggle; action != doubleLike && ev.Clicks >= 2 && !lt.at.IsZero() && lt.page == p && lt.slot == s && lt.nav == nav && downAt.Sub(lt.at) <= 600*time.Millisecond {
+		ddx, ddy := float64(ev.X-lt.x), float64(ev.Y-lt.y)
+		if math.Hypot(ddx, ddy) <= pictureDoubleClickSlop {
+			a.lastPictureToggle = lastPictureToggle{}
+			switch action {
+			case doublePlayPause:
+				if !lt.toggled {
+					a.toggle()
+				}
+			case doubleFullscreen:
+				if lt.toggled {
+					a.toggle()
+				}
+				a.toggleFullScreen()
+			}
 			return
 		}
 	}
 
 	// First click: wait pictureDoubleClickDelay to confirm no second click arrives.
 	a.likeBurst = likeHeartBurst{}
+	a.lastPictureToggle = lastPictureToggle{}
 	a.pendingPictureClick = pendingPictureClick{
 		page: p,
 		slot: s,
@@ -215,16 +283,17 @@ func (a *app) handlePictureClick(p *page, s *slot, downAt time.Time, ev ui.Input
 
 // absorbPictureClick takes the click that activated the window right after
 // cameBack resumed playback (#510): it does not pause, but on a video a
-// double click can like it still waits for a second click, as Douyin's does.
+// double click can still run the configured action, unless disabled.
 func (a *app) absorbPictureClick(p *page, s *slot, ev ui.InputEvent) {
 	a.clearPendingSpaceTap()
 	a.likeBurst = likeHeartBurst{}
+	a.lastPictureToggle = lastPictureToggle{}
 	if s != nil && s.v.Live != nil {
 		a.clearPendingPictureClick()
 		a.stageHUD.wake = true
 		return
 	}
-	if !a.canDoubleClickLike(s) {
+	if !a.canDoubleClickLike(s) || (ev.Pointer == ui.PointerMouse && a.douyinDoubleClick == doubleNone) {
 		a.clearPendingPictureClick()
 		return
 	}
@@ -299,8 +368,19 @@ func (a *app) settlePictureClick(c *ui.Context, p *page) {
 		return
 	}
 	a.clearPendingPictureClick()
+	toggled := false
 	if !pc.absorbed {
 		a.toggle()
+		toggled = true
+	}
+	a.lastPictureToggle = lastPictureToggle{
+		page:    pc.page,
+		slot:    pc.slot,
+		nav:     pc.nav,
+		x:       pc.x,
+		y:       pc.y,
+		at:      c.Now(),
+		toggled: toggled,
 	}
 }
 
