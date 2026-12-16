@@ -563,7 +563,7 @@ func (a *app) hubOpenItem(it hub.Item) {
 		a.switchMode(modeHongguo)
 		a.hgOpenPlayer(hg.Series{ID: it.ID, Title: it.Title, CoverURL: it.Cover}, nil, 0)
 	case hub.Bili:
-		a.switchMode(modeBili)
+		a.switchMainMode(modeBili)
 		if season := biliSeasonOf(it.ID); season > 0 {
 			a.biliOpenPGCAt(season, it.Ref, it.Title, it.Cover, it.Progress)
 			return
@@ -609,7 +609,7 @@ func (a *app) hubOpenShort(it hub.Item, fetch func(string) (dy.Video, error)) {
 				p.idx = len(p.list)
 			}
 			v := dy.Video{ID: row.ID, Desc: row.Title, Author: row.Author, Cover: row.Cover, Duration: row.Duration}
-			p.list = append(p.list, &slot{v: v, resolve: fetch})
+			p.list = append(p.list, &slot{v: v, resolve: fetch, resume: row.ResumeAt()})
 		}
 		if p.idx >= 0 {
 			a.open(p)
@@ -631,7 +631,7 @@ func (a *app) hubOpenNative(src hub.Source, q string) {
 		a.switchMode(modeHongguo)
 		a.hgSearch(q)
 	case hub.Bili:
-		a.switchMode(modeBili)
+		a.switchMainMode(modeBili)
 		a.biliSearch(q)
 	case hub.Netease:
 		a.switchMode(modeNetease)

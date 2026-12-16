@@ -49,7 +49,7 @@ func (f *flexInt64) UnmarshalJSON(data []byte) error {
 			*f = flexInt64(v)
 			return nil
 		}
-		*f = flexInt64(parseCNCount(s))
+		*f = flexInt64(ParseCount(s))
 		return nil
 	}
 	if n, err := strconv.ParseInt(string(b), 10, 64); err == nil {
@@ -276,7 +276,7 @@ type DislikeReason struct {
 // Video represents one Bilibili video card or archive metadata.
 type Video struct {
 	AID            int64
-	EPID           int64 // followed episode in the dynamic feed
+	EPID           int64 // PGC episode from a dynamic card or video detail redirect
 	BVID           string
 	CID            int64
 	Title          string
@@ -872,9 +872,10 @@ type Service interface {
 	CheckAndRefreshCookie(ctx context.Context) (bool, error)
 	Logout(ctx context.Context) error
 
-	// Subtitles & chapters
+	// Subtitles, chapters & 正在看
 	PlayerInfo(ctx context.Context, bvid string, cid int64) (PlayerInfo, error)
 	FetchSubtitle(ctx context.Context, rawURL string) ([]SubtitleCue, error)
+	OnlineTotal(ctx context.Context, bvid string, cid int64) (string, error)
 
 	// Interactions & watch history
 	VideoRelation(ctx context.Context, bvid string) (VideoRelation, error)

@@ -412,7 +412,7 @@ func openDASHSplit(original, base string, release func(), opts StreamOptions, p 
 		}
 		dec.Close()
 		if vp != nil {
-			vp.Close()
+			closeWindowsPlayer(vp)
 		}
 		return nil
 	}
@@ -591,7 +591,7 @@ func (l *Live) restoreNative(old *ui.VideoPlayer, oldErr error) bool {
 					split.close()
 				}
 				if oldVP != nil {
-					oldVP.Close()
+					closeWindowsPlayer(oldVP)
 				}
 			})
 			loop, muted, paused, speed := l.loop, l.muted, l.paused, l.speed
@@ -669,7 +669,7 @@ func (l *Live) restoreNative(old *ui.VideoPlayer, oldErr error) bool {
 		if l.closed || l.restore != r {
 			l.mu.Unlock()
 			if vp != nil {
-				vp.Close()
+				closeWindowsPlayer(vp)
 			}
 			return
 		}

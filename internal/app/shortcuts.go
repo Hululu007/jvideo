@@ -999,28 +999,31 @@ func (a *app) shownVideo() *slot {
 	return p.list[p.idx]
 }
 
-// seekBy moves the video showing d on; nil without one that seeks.
-func (a *app) seekBy() func(d time.Duration) {
+// Capture playback state before seeking: a seek can finish a playing video
+// or clear its finished flag. Finished videos still accept ← and Home.
+func (a *app) seekBy() (seek func(time.Duration), canResume, finished bool) {
 	switch a.mode {
 	case modeDouyin:
 		if s := a.shownVideo(); s != nil && s.v.Live == nil && !s.v.IsAlbum() {
-			return func(d time.Duration) { a.seek(s, s.at()+d) }
+			return func(d time.Duration) { a.seek(s, s.at()+d) }, a.paused && (s.dec != nil || s.live != nil), false
 		}
 	case modeHongguo:
 		if a.hgPlaying() && a.hg.player != nil {
 			hp := a.hg.player
-			return func(d time.Duration) { a.hgSeek(hp, hp.at()+d) }
+			return func(d time.Duration) { a.hgSeek(hp, hp.at()+d) }, hp.paused && hp.pl.vp != nil, hp.finished
 		}
 	case modeBili:
-		if a.biliPlaying() || (a.pipOn && a.biliHasVideoInPip()) {
-			return a.biliSeekRelative
+		if (a.biliPlaying() || (a.pipOn && a.biliHasVideoInPip())) && a.bili != nil && a.bili.player != nil {
+			bp := a.bili.player
+			return a.biliSeekRelative, bp.paused && bp.pl.vp != nil, bp.finished
 		}
 	case modeNetease:
 		if a.neteaseHasTrack() {
-			return a.neteaseSeekRelative
+			p := a.netease.player
+			return a.neteaseSeekRelative, p.paused && p.audio != nil, false
 		}
 	}
-	return nil
+	return nil, false, false
 }
 
 // seekStart runs only where seekBy enables the seek keys. Hold-to-boost can
@@ -1077,9 +1080,13 @@ var neteasePlayerActs = map[keyActionID]bool{
 // a dialog or a text field, and ends a held → once it is let go of. In 小窗
 // (pip) it registers pipActs alone.
 func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
-	seek := a.seekBy()
+	seek, canResume, finished := a.seekBy()
 	canBoost := a.mode != modeNetease
 	if a.fwd.held && (a.fwd.fromPip == pip || !a.pipOn) {
+		var resume func()
+		if canResume && !finished {
+			resume = a.playPause(false, false)
+		}
 		if !canBoost {
 			if a.fwd.boosted {
 				a.fwd.boosted = false
@@ -1094,15 +1101,23 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 				a.fwd.boosted = false
 				a.applyRate()
 				a.redraw()
-			case seek != nil:
+			case seek != nil && !finished:
+				// Seek while paused so a tap near the end won't trigger auto-next.
 				seek(5 * time.Second)
+				if resume != nil {
+					resume()
+				}
+				a.indicate("快进", "+5秒")
 			}
 			a.fwd.held = false
 			a.fwd.downAt = time.Time{}
-		} else if !a.fwd.boosted && !blocked && seek != nil {
+		} else if !a.fwd.boosted && !blocked && seek != nil && !finished {
 			if left := a.fwd.downAt.Add(boostHoldDelay).Sub(c.Now()); left <= 0 {
 				a.fwd.boosted = true
 				a.applyRate()
+				if resume != nil {
+					resume()
+				}
 				a.redraw()
 			} else {
 				c.After(left)
@@ -1190,6 +1205,9 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 		if now := time.Now(); !c.ShortcutRepeated() || now.Sub(a.fwd.backAt) >= backEvery {
 			a.fwd.backAt = now
 			seek(-5 * time.Second)
+			if canBoost {
+				a.indicate("快退", "-5秒")
+			}
 		}
 	}
 	for _, k := range a.bound(actSeekBack).combos {
@@ -1204,11 +1222,6 @@ func (a *app) playerKeys(c *ui.Context, blocked, pip bool) {
 			return
 		}
 		if !c.ShortcutRepeated() && !a.fwd.held {
-			if a.mode == modeBili && a.bili.player != nil && a.bili.player.paused {
-				seek(5 * time.Second)
-				a.indicate("快进", "+5秒")
-				return
-			}
 			a.fwd.held = true
 			a.fwd.fromPip = pip
 			a.fwd.downAt = c.Now()

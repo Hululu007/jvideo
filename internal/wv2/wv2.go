@@ -26,11 +26,11 @@ const (
 
 // Test hooks.
 var (
-	HTTPClient       *http.Client
-	AllowAnyHost     bool
-	DownloadAddr     = DownloadURL
-	ExecInstaller    = runInstaller
-	ExecSilentSetup  = runSilentInstaller
+	HTTPClient      *http.Client
+	AllowAnyHost    bool
+	DownloadAddr    = DownloadURL
+	ExecInstaller   = runInstaller
+	ExecSilentSetup = runSilentInstaller
 )
 
 // IsRuntimeError reports whether err came from a missing, incomplete, or

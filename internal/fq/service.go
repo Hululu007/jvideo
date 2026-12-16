@@ -50,21 +50,21 @@ func cacheLimitMBToBytes(mb int) (int64, error) {
 // capabilities (discovery, search, SSR reading, PUA font fallback, shelf/bookmarks,
 // bounded disk cache, web session auth, external sidecar, and custom book sources).
 type Service struct {
-	httpClient    *http.Client
-	limiter       *HostLimiter
-	web           *webClient
-	ohg           *OHGCatalog
-	app           *appClient
-	commentApp    *appClient
-	commentOrigin string
+	httpClient     *http.Client
+	limiter        *HostLimiter
+	web            *webClient
+	ohg            *OHGCatalog
+	app            *appClient
+	commentApp     *appClient
+	commentOrigin  string
 	store          *Store
 	cache          *DiskCache
 	scoreCache     *bookScoreCache
 	appScoreEnrich bool
 	auth           *AuthManager
-	sourceStore   *SourceStore
-	sourceClient  *SourceClient
-	now           func() time.Time
+	sourceStore    *SourceStore
+	sourceClient   *SourceClient
+	now            func() time.Time
 
 	commentMu              sync.Mutex
 	commentFallbackProfile *appProfile

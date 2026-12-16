@@ -20,12 +20,12 @@ import (
 )
 
 const (
-	DefaultUA          = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-	defaultBaseURL     = "https://music.163.com"
-	defaultEAPIBaseURL = "https://interface3.music.163.com"
-	defaultReferer     = "https://music.163.com/"
-	defaultAppVer      = "3.0.18.203152"
-	sessionFileName    = "netease-session.json"
+	DefaultUA             = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+	defaultBaseURL        = "https://music.163.com"
+	defaultEAPIBaseURL    = "https://interface3.music.163.com"
+	defaultReferer        = "https://music.163.com/"
+	defaultAppVer         = "3.0.18.203152"
+	sessionFileName       = "netease-session.json"
 	maxJSONBytes          = 12 << 20
 	maxImageBytes         = 16 << 20
 	playlistInitialTracks = 200

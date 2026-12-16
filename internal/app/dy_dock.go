@@ -35,16 +35,17 @@ const (
 	dyDockGroupMessage
 )
 
-type dyDockSpec struct {
+type dockSpec struct {
 	id     string
 	label  string
 	note   string
 	icon   *ui.SVG
 	group  dyDockGroup
 	isPage bool
+	root   biliRootKind
 }
 
-var dyDockSpecs = []dyDockSpec{
+var dyDockCatalog = newDockCatalog([]dockSpec{
 	{id: dyDockHist, label: "历史", note: "观看历史记录浮窗", icon: iconHistory, group: dyDockGroupUtil},
 	{id: dyDockDownloads, label: "下载列表", note: "离线缓存与下载队列", icon: iconDownload, group: dyDockGroupUtil},
 	{id: dyDockFeed, label: "推荐", note: "个性化推荐视频流", icon: iconSpark, group: dyDockGroupExplore, isPage: true},
@@ -58,44 +59,48 @@ var dyDockSpecs = []dyDockSpec{
 	{id: dyDockLocal, label: "本地", note: "本地视频文件夹中的内容", icon: iconFolder, group: dyDockGroupLocal, isPage: true},
 	{id: dyDockDM, label: "私信", note: "查看与回复抖音私信会话", icon: iconChat, group: dyDockGroupMessage},
 	{id: dyDockBell, label: "通知", note: "查看赞、评论与关注互动通知", icon: iconBell, group: dyDockGroupMessage},
+})
+
+type dockCatalog struct {
+	order []string
+	byID  map[string]dockSpec
 }
 
-var dyDockDefaultOrder = func() []string {
-	out := make([]string, len(dyDockSpecs))
-	for i, sp := range dyDockSpecs {
-		out[i] = sp.id
+func newDockCatalog(specs []dockSpec) *dockCatalog {
+	c := &dockCatalog{byID: make(map[string]dockSpec, len(specs))}
+	for _, sp := range specs {
+		c.order = append(c.order, sp.id)
+		c.byID[sp.id] = sp
 	}
-	return out
-}()
-
-var dyDockByID = func() map[string]dyDockSpec {
-	m := make(map[string]dyDockSpec, len(dyDockSpecs))
-	for _, sp := range dyDockSpecs {
-		m[sp.id] = sp
-	}
-	return m
-}()
-
-// dyDockLayout stores Douyin's left sidebar order and hidden entries (#449).
-// A zero layout uses dyDockDefaultOrder with every entry visible.
-type dyDockLayout struct {
-	order  []string
-	hidden map[string]bool
+	return c
 }
 
-func (l dyDockLayout) ordered() []string {
+type dockLayout struct {
+	catalog *dockCatalog
+	order   []string
+	hidden  map[string]bool
+}
+
+func (l dockLayout) defaults() *dockCatalog {
+	if l.catalog == nil {
+		return dyDockCatalog
+	}
+	return l.catalog
+}
+
+func (l dockLayout) ordered() []string {
 	if len(l.order) == 0 {
-		return slices.Clone(dyDockDefaultOrder)
+		return slices.Clone(l.defaults().order)
 	}
-	out := make([]string, 0, len(dyDockDefaultOrder))
-	seen := make(map[string]bool, len(dyDockDefaultOrder))
+	out := make([]string, 0, len(l.defaults().order))
+	seen := make(map[string]bool, len(l.defaults().order))
 	for _, id := range l.order {
-		if _, ok := dyDockByID[id]; ok && !seen[id] {
+		if _, ok := l.defaults().byID[id]; ok && !seen[id] {
 			seen[id] = true
 			out = append(out, id)
 		}
 	}
-	for _, id := range dyDockDefaultOrder {
+	for _, id := range l.defaults().order {
 		if !seen[id] {
 			out = append(out, id)
 		}
@@ -103,7 +108,7 @@ func (l dyDockLayout) ordered() []string {
 	return out
 }
 
-func (l dyDockLayout) effectivePages(availPages []string) []string {
+func (l dockLayout) effectivePages(availPages []string) []string {
 	ord := l.ordered()
 	var allow map[string]bool
 	if availPages != nil {
@@ -114,7 +119,7 @@ func (l dyDockLayout) effectivePages(availPages []string) []string {
 	}
 	out := make([]string, 0, len(ord))
 	for _, id := range ord {
-		sp, ok := dyDockByID[id]
+		sp, ok := l.defaults().byID[id]
 		if !ok || !sp.isPage {
 			continue
 		}
@@ -126,11 +131,11 @@ func (l dyDockLayout) effectivePages(availPages []string) []string {
 	return out
 }
 
-func (l dyDockLayout) isHidden(id string, availPages []string) bool {
+func (l dockLayout) isHidden(id string, availPages []string) bool {
 	if len(l.hidden) == 0 || !l.hidden[id] {
 		return false
 	}
-	sp, ok := dyDockByID[id]
+	sp, ok := l.defaults().byID[id]
 	if !ok || !sp.isPage {
 		return true
 	}
@@ -147,7 +152,7 @@ func (l dyDockLayout) isHidden(id string, availPages []string) bool {
 	return id != pages[0]
 }
 
-func (l dyDockLayout) visiblePageCount(availPages []string) int {
+func (l dockLayout) visiblePageCount(availPages []string) int {
 	n := 0
 	for _, id := range l.effectivePages(availPages) {
 		if !l.isHidden(id, availPages) {
@@ -157,21 +162,21 @@ func (l dyDockLayout) visiblePageCount(availPages []string) int {
 	return n
 }
 
-func (l *dyDockLayout) move(id string, delta int) {
+func (l *dockLayout) move(id string, delta int) {
 	ord := l.ordered()
 	i := slices.Index(ord, id)
 	if j := i + delta; i >= 0 && j >= 0 && j < len(ord) {
 		ord[i], ord[j] = ord[j], ord[i]
 	}
-	if slices.Equal(ord, dyDockDefaultOrder) {
+	if slices.Equal(ord, l.defaults().order) {
 		l.order = nil
 		return
 	}
 	l.order = ord
 }
 
-func (l *dyDockLayout) hide(id string, hidden bool, availPages []string) {
-	sp, ok := dyDockByID[id]
+func (l *dockLayout) hide(id string, hidden bool, availPages []string) {
+	sp, ok := l.defaults().byID[id]
 	if !ok {
 		return
 	}
@@ -206,14 +211,14 @@ func (l *dyDockLayout) hide(id string, hidden bool, availPages []string) {
 	l.hidden[id] = true
 }
 
-func (l *dyDockLayout) reset() {
+func (l *dockLayout) reset() {
 	l.order = nil
 	l.hidden = nil
 }
 
-func (l dyDockLayout) names() (order, hidden []string) {
+func (l dockLayout) names() (order, hidden []string) {
 	ord := l.ordered()
-	if !slices.Equal(ord, dyDockDefaultOrder) {
+	if !slices.Equal(ord, l.defaults().order) {
 		order = ord
 	}
 	for _, id := range ord {
@@ -224,28 +229,37 @@ func (l dyDockLayout) names() (order, hidden []string) {
 	return order, hidden
 }
 
-func (l dyDockLayout) equal(other dyDockLayout) bool {
+func (l dockLayout) equal(other dockLayout) bool {
 	o1, h1 := l.names()
 	o2, h2 := other.names()
 	return slices.Equal(o1, o2) && slices.Equal(h1, h2)
 }
 
-func parseDyDockLayout(order, hidden []string) dyDockLayout {
-	var l dyDockLayout
-	seen := make(map[string]bool, len(dyDockDefaultOrder))
+func parseDyDockLayout(order, hidden []string) dockLayout {
+	return dyDockCatalog.parse(order, hidden)
+}
+
+func (c *dockCatalog) parse(order, hidden []string) dockLayout {
+	l := dockLayout{catalog: c}
+	seen := make(map[string]bool, len(c.order))
 	for _, raw := range order {
 		id := strings.TrimSpace(raw)
-		if _, ok := dyDockByID[id]; ok && !seen[id] {
+		if _, ok := c.byID[id]; ok && !seen[id] {
 			seen[id] = true
 			l.order = append(l.order, id)
 		}
 	}
-	if slices.Equal(l.ordered(), dyDockDefaultOrder) {
+	for _, id := range c.order {
+		if !seen[id] {
+			l.order = append(l.order, id)
+		}
+	}
+	if slices.Equal(l.order, c.order) {
 		l.order = nil
 	}
 	for _, raw := range hidden {
 		id := strings.TrimSpace(raw)
-		if _, ok := dyDockByID[id]; ok {
+		if _, ok := c.byID[id]; ok {
 			if l.hidden == nil {
 				l.hidden = map[string]bool{}
 			}
@@ -308,7 +322,7 @@ func (a *app) dyDockEntryAvailable(id string) bool {
 func (a *app) dyDockAvailablePages() []string {
 	var pages []string
 	for _, id := range a.dyDock.ordered() {
-		sp, ok := dyDockByID[id]
+		sp, ok := dyDockCatalog.byID[id]
 		if ok && sp.isPage && a.dyDockEntryAvailable(id) {
 			pages = append(pages, id)
 		}
@@ -352,7 +366,7 @@ func (a *app) openDyMineFromDock(tab, signedOutToast string) {
 }
 
 type dyDockRenderItem struct {
-	spec        dyDockSpec
+	spec        dockSpec
 	accessLabel string
 	active      bool
 	badge       int
@@ -366,7 +380,7 @@ func (a *app) dyDockRenderItems() (items []dyDockRenderItem, divs int) {
 		if a.dyDock.isHidden(id, availPages) || !a.dyDockEntryAvailable(id) {
 			continue
 		}
-		sp := dyDockByID[id]
+		sp := dyDockCatalog.byID[id]
 		it := dyDockRenderItem{
 			spec:        sp,
 			accessLabel: sp.label,
@@ -435,7 +449,7 @@ func (a *app) renderDouyinDock(c *ui.Context, h float32) {
 	})
 }
 
-func dyDockMoveButton(c *ui.Context, key string, icon *ui.SVG, label string, disabled bool) bool {
+func dockMoveButton(c *ui.Context, key string, icon *ui.SVG, label string, disabled bool) bool {
 	b := ui.ButtonBase(c.Key(key)).Size(26, 26).Radius(6).Center().FocusRing(false).
 		Disabled(disabled).Label(tl(label)).Border(1, pal.hairline)
 	if disabled {
@@ -452,36 +466,43 @@ func dyDockMoveButton(c *ui.Context, key string, icon *ui.SVG, label string, dis
 }
 
 func (a *app) dyDockSettings(c *ui.Context, group func(string, func()), row func(string, string, func())) {
-	group("抖音侧栏", func() {
-		ord := a.dyDock.ordered()
-		availPages := a.dyDockAvailablePages()
-		lastPageShown := a.dyDock.visiblePageCount(availPages) <= 1
+	a.dyDock.settings(c, group, row, "dy-dock", "抖音侧栏", "恢复抖音左侧栏默认顺序与显示状态，至少保留一个页面入口", a.dyDockAvailablePages(), a.leaveHiddenDockPage)
+}
+
+func (l *dockLayout) settings(c *ui.Context, group func(string, func()), row func(string, string, func()), key, title, note string, availPages []string, leaveHidden func(string)) {
+	group(title, func() {
+		ord := l.ordered()
+		lastPageShown := l.visiblePageCount(availPages) <= 1
 		for i, id := range ord {
-			sp := dyDockByID[id]
+			sp := l.defaults().byID[id]
 			row(sp.label, sp.note, func() {
 				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					if dyDockMoveButton(c, "dy-dock-up:"+id, iconChevronUp, sp.label+" 上移", i == 0) {
-						a.dyDock.move(id, -1)
+					if dockMoveButton(c, key+"-up:"+id, iconChevronUp, sp.label+" 上移", i == 0) {
+						l.move(id, -1)
 					}
-					if dyDockMoveButton(c, "dy-dock-down:"+id, iconChevronDown, sp.label+" 下移", i == len(ord)-1) {
-						a.dyDock.move(id, 1)
+					if dockMoveButton(c, key+"-down:"+id, iconChevronDown, sp.label+" 下移", i == len(ord)-1) {
+						l.move(id, 1)
 					}
-					shown := !a.dyDock.isHidden(id, availPages)
-					disabled := shown && sp.isPage && lastPageShown && slices.Contains(availPages, id)
-					sw := ui.Switch(c.Key("dy-dock-shown:"+id), &shown).Label(tl("显示 " + sp.label)).Disabled(disabled)
+					shown := !l.isHidden(id, availPages)
+					disabled := shown && sp.isPage && lastPageShown && (availPages == nil || slices.Contains(availPages, id))
+					sw := ui.Switch(c.Key(key+"-shown:"+id), &shown).Label(tl("显示 " + sp.label)).Disabled(disabled)
 					if sw.Changed() {
-						a.dyDock.hide(id, !shown, availPages)
+						l.hide(id, !shown, availPages)
 						if !shown {
-							a.leaveHiddenDockPage(id)
+							leaveHidden(id)
 						}
 					}
 				})
 			})
 		}
-		if order, hidden := a.dyDock.names(); order != nil || hidden != nil {
-			row("重置侧栏", "恢复抖音左侧栏默认顺序与显示状态，至少保留一个页面入口", func() {
-				if ui.Button(c.Key("dy-dock-reset"), tl("恢复默认")).Label(tl("恢复默认侧栏")).Clicked() {
-					a.dyDock.reset()
+		if order, hidden := l.names(); order != nil || hidden != nil {
+			row("重置侧栏", note, func() {
+				btn := ui.Button(c.Key(key+"-reset"), tl("恢复默认"))
+				if key == "dy-dock" {
+					btn.Label(tl("恢复默认侧栏"))
+				}
+				if btn.Clicked() {
+					l.reset()
 				}
 			})
 		}

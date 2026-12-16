@@ -670,6 +670,9 @@ func (a *app) ensureBili() *biliApp {
 	cfg := a.biliConfig()
 	b := newBiliApp(cfg)
 	b.root = parseBiliStartPageRoot(a.biliStartPage)
+	if a.biliSidebar.hidden[a.biliRootID(b.root)] {
+		b.root = a.firstBiliRoot()
+	}
 	newSvc := a.newBiliService
 	if newSvc == nil {
 		newSvc = newDesktopBili
@@ -776,6 +779,7 @@ func (a *app) neteaseSuspend() {
 	a.netease.qualityOpen = false
 	a.netease.volumeOpen = false
 	a.neteasePauseForSuspend()
+	a.syncNowPlaying()
 	if a.netease.img != nil {
 		a.netease.img.clear()
 	}
@@ -797,6 +801,17 @@ func (a *app) neteaseClose() {
 // releasing active media from the outgoing mode and lazily initializing the
 // target mode.
 func (a *app) switchMode(next appMode) {
+	returningToBili := next == modeBili && a.mode != modeBili
+	a.switchMainMode(next)
+	if returningToBili && a.biliMultiWindow() && !a.settingsSave.biliFocusMainOnReturn && a.bili != nil {
+		if bw := a.bili.recentWindow(); bw != nil {
+			focusBiliOSWindow(bw)
+		}
+	}
+}
+
+// Explicit navigation (browse, search, downloads) keeps the main window in front.
+func (a *app) switchMainMode(next appMode) {
 	a.brandMenuOpen = false
 	if next == a.mode || !a.isModeEnabled(next) {
 		return
@@ -850,6 +865,7 @@ func (a *app) switchMode(next appMode) {
 	a.saveSettings()
 	a.releaseIdleWebViews()
 	a.scheduleHeapTrim()
+	a.syncNowPlaying() // the media keys go to what the new mode plays (#786)
 	a.redraw()
 }
 

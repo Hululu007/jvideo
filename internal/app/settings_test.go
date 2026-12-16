@@ -531,6 +531,33 @@ func tvClickScrolled(t *testing.T, a *app, tt *ui.Tester, label string) {
 	t.Fatalf("could not scroll %q into view", label)
 }
 
+func clickScrolled(t *testing.T, tt *ui.Tester, label string) {
+	t.Helper()
+	for range 160 {
+		err := tt.Click(label)
+		if err == nil {
+			return
+		}
+		if msg := err.Error(); !strings.Contains(msg, "outside the window") && !strings.Contains(msg, "no visible area") {
+			t.Fatal(err)
+		}
+		scrollX, scrollY, scrollTop := float32(550), float32(260), float32(150)
+		if closeRect, ok := tt.Find(tl("关闭设置")); ok {
+			scrollX = closeRect.X - 120
+			scrollTop = closeRect.Y + 45
+			scrollY = scrollTop + 120
+		}
+		dy := float32(80)
+		if r, ok := tt.Find(label); ok && r.Y < scrollTop {
+			dy = -80
+		}
+		tt.Scroll(scrollX, scrollY, 0, dy)
+		tt.Advance(100 * time.Millisecond)
+		tt.Frame()
+	}
+	t.Fatalf("could not scroll %q into view", label)
+}
+
 // tvClickSelectScrolled scrolls label (a select) into the window's upper half
 // before clicking it, so the menu it opens has room below it whatever the
 // platform's font metrics put the row at (Windows CI's fonts run taller).
@@ -1410,6 +1437,33 @@ func TestSettingsHGWheelAction(t *testing.T) {
 		next.loadSettings(file)
 		if next.hgWheelEpisode != (step.action == "episode") {
 			t.Fatalf("lost %s on restart", step.label)
+		}
+	}
+}
+
+func TestSettingsTrayHints(t *testing.T) {
+	defer setUILang("")
+	for _, lang := range []string{"", langEnglish} {
+		setUILang(lang)
+		a := withRoots(&app{pages: []*page{stub("推荐", 1)}, c: &dy.Client{}})
+		a.openSettings(settingsLook)
+		tt := newTester(a)
+		tt.Frame()
+		for _, note := range []string{
+			"切到其他程序或最小化窗口时的播放行为（小窗支持抖音、红果和 B 站，网易云音乐不弹小窗）",
+			"最小化时可按设置暂停或打开小窗。缩到托盘后，任务栏图标会隐藏，第三方 Dock 也可能不再显示窗口",
+			"适合听音乐。关闭或最小化到托盘后继续在后台播放，不会自动暂停或打开小窗",
+		} {
+			want := note
+			if lang == langEnglish {
+				want = enText[note]
+				if want == "" || hasHan(want) {
+					t.Fatalf("missing English translation for %q", note)
+				}
+			}
+			if !tt.HasText(want) {
+				t.Errorf("language %q missing tray hint %q in %q", lang, want, tt.Texts())
+			}
 		}
 	}
 }

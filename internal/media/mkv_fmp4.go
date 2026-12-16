@@ -30,43 +30,43 @@ const (
 	ebmlIDTimestampScale uint32 = 0x2AD7B1
 	ebmlIDDuration       uint32 = 0x4489
 
-	ebmlIDTracks                uint32 = 0x1654AE6B
-	ebmlIDTrackEntry            uint32 = 0xAE
-	ebmlIDTrackNumber           uint32 = 0xD7
-	ebmlIDTrackType             uint32 = 0x83
-	ebmlIDFlagEnabled           uint32 = 0xB9
-	ebmlIDFlagDefault           uint32 = 0x88
-	ebmlIDDefaultDuration       uint32 = 0x23E383
-	ebmlIDCodecID               uint32 = 0x86
-	ebmlIDCodecPrivate          uint32 = 0x63A2
-	ebmlIDVideo                 uint32 = 0xE0
-	ebmlIDPixelWidth            uint32 = 0xB0
-	ebmlIDPixelHeight           uint32 = 0xBA
-	ebmlIDDisplayWidth          uint32 = 0x54B0
-	ebmlIDDisplayHeight         uint32 = 0x54BA
-	ebmlIDColour                uint32 = 0x55B0
-	ebmlIDMatrixCoefficients    uint32 = 0x55B1
-	ebmlIDColourRange           uint32 = 0x55B9
-	ebmlIDTransferChar          uint32 = 0x55BA
-	ebmlIDColourPrimaries       uint32 = 0x55BB
-	ebmlIDMaxCLL                uint32 = 0x55BC
-	ebmlIDMaxFALL               uint32 = 0x55BD
-	ebmlIDMasteringMetadata     uint32 = 0x55D0
-	ebmlIDPrimaryRChromaX       uint32 = 0x55D1 // ..0x55D8: R, G, B, white point x/y
-	ebmlIDLuminanceMax          uint32 = 0x55D9
-	ebmlIDLuminanceMin          uint32 = 0x55DA
-	ebmlIDBlockAdditionMapping  uint32 = 0x41E4
-	ebmlIDBlockAddIDType        uint32 = 0x41E7
-	ebmlIDBlockAddIDExtraData   uint32 = 0x41ED
-	ebmlIDAudio                 uint32 = 0xE1
-	ebmlIDSamplingFreq          uint32 = 0xB5
-	ebmlIDOutputSamplingFreq    uint32 = 0x78B5
-	ebmlIDChannels              uint32 = 0x9F
-	ebmlIDContentEncodings      uint32 = 0x6D80
-	ebmlIDContentEncoding       uint32 = 0x6240
-	ebmlIDContentCompression    uint32 = 0x5034
-	ebmlIDContentCompAlgo       uint32 = 0x4254
-	ebmlIDContentCompSettings   uint32 = 0x4255
+	ebmlIDTracks               uint32 = 0x1654AE6B
+	ebmlIDTrackEntry           uint32 = 0xAE
+	ebmlIDTrackNumber          uint32 = 0xD7
+	ebmlIDTrackType            uint32 = 0x83
+	ebmlIDFlagEnabled          uint32 = 0xB9
+	ebmlIDFlagDefault          uint32 = 0x88
+	ebmlIDDefaultDuration      uint32 = 0x23E383
+	ebmlIDCodecID              uint32 = 0x86
+	ebmlIDCodecPrivate         uint32 = 0x63A2
+	ebmlIDVideo                uint32 = 0xE0
+	ebmlIDPixelWidth           uint32 = 0xB0
+	ebmlIDPixelHeight          uint32 = 0xBA
+	ebmlIDDisplayWidth         uint32 = 0x54B0
+	ebmlIDDisplayHeight        uint32 = 0x54BA
+	ebmlIDColour               uint32 = 0x55B0
+	ebmlIDMatrixCoefficients   uint32 = 0x55B1
+	ebmlIDColourRange          uint32 = 0x55B9
+	ebmlIDTransferChar         uint32 = 0x55BA
+	ebmlIDColourPrimaries      uint32 = 0x55BB
+	ebmlIDMaxCLL               uint32 = 0x55BC
+	ebmlIDMaxFALL              uint32 = 0x55BD
+	ebmlIDMasteringMetadata    uint32 = 0x55D0
+	ebmlIDPrimaryRChromaX      uint32 = 0x55D1 // ..0x55D8: R, G, B, white point x/y
+	ebmlIDLuminanceMax         uint32 = 0x55D9
+	ebmlIDLuminanceMin         uint32 = 0x55DA
+	ebmlIDBlockAdditionMapping uint32 = 0x41E4
+	ebmlIDBlockAddIDType       uint32 = 0x41E7
+	ebmlIDBlockAddIDExtraData  uint32 = 0x41ED
+	ebmlIDAudio                uint32 = 0xE1
+	ebmlIDSamplingFreq         uint32 = 0xB5
+	ebmlIDOutputSamplingFreq   uint32 = 0x78B5
+	ebmlIDChannels             uint32 = 0x9F
+	ebmlIDContentEncodings     uint32 = 0x6D80
+	ebmlIDContentEncoding      uint32 = 0x6240
+	ebmlIDContentCompression   uint32 = 0x5034
+	ebmlIDContentCompAlgo      uint32 = 0x4254
+	ebmlIDContentCompSettings  uint32 = 0x4255
 
 	ebmlIDCues              uint32 = 0x1C53BB6B
 	ebmlIDCuePoint          uint32 = 0xBB
@@ -179,8 +179,8 @@ type mkvCue struct {
 }
 
 type mkvSegment struct {
-	start    int64   // inclusive file byte offset
-	end      int64   // exclusive file byte offset
+	start    int64 // inclusive file byte offset
+	end      int64 // exclusive file byte offset
 	startSec float64
 	duration float64
 }
@@ -569,7 +569,7 @@ func (p *mkvPlan) remuxSegment(ctx context.Context, idx int) ([]byte, error) {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
-	}
+}
 
 func (p *mkvPlan) runRemux(idx int, job *mkvRemux) {
 	seg := p.segments[idx]
@@ -584,7 +584,7 @@ func (p *mkvPlan) runRemux(idx int, job *mkvRemux) {
 	defer close(job.done)
 	if err != nil {
 		return
-		}
+	}
 	p.cache = append(p.cache, mkvFragment{idx: idx, data: job.data})
 	size := 0
 	for _, f := range p.cache {
@@ -1840,9 +1840,9 @@ func buildMKVVideoTrak(trackID, timescale uint32, v mkvTrack) ([]byte, error) {
 
 func buildMKVAudioTrak(trackID uint32, a mkvTrack) []byte {
 	var entry bytes.Buffer
-	entry.Write(make([]byte, 6))                         // reserved
+	entry.Write(make([]byte, 6))                          // reserved
 	_ = binary.Write(&entry, binary.BigEndian, uint16(1)) // data_reference_index
-	entry.Write(make([]byte, 8))                         // reserved
+	entry.Write(make([]byte, 8))                          // reserved
 	_ = binary.Write(&entry, binary.BigEndian, a.channels)
 	_ = binary.Write(&entry, binary.BigEndian, uint16(16)) // samplesize
 	entry.Write(make([]byte, 4))                           // pre_defined + reserved

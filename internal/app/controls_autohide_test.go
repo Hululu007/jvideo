@@ -139,7 +139,7 @@ func TestControlsAutoHideAndHoverReveal(t *testing.T) {
 		if _, ok := tt.Find("@作者"); ok {
 			t.Fatalf("%s: author caption should be hidden", ctx)
 		}
-		if tt.HasText(desc) {
+		if tt.HasText(desc) || tt.HasText("@作者  "+desc) {
 			t.Fatalf("%s: description %q should be hidden", ctx, desc)
 		}
 		if _, ok := tt.Find("听抖音"); ok {

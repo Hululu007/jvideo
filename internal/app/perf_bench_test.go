@@ -246,4 +246,3 @@ func TestImageRetentionInGridAndComments(t *testing.T) {
 		t.Fatalf("grid retained %.1f MiB pixels, exceeds budget %.1f MiB", float64(a.img.bytes)/(1<<20), float64(pictureBudget)/(1<<20))
 	}
 }
-

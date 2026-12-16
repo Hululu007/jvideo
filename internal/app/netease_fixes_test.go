@@ -444,9 +444,9 @@ func TestNeteaseVIPFailureAutoSkipsWithStreakCap(t *testing.T) {
 			},
 		}
 		a := withRoots(&app{
-			pages:  []*page{stub("推荐", 1)},
-			posted: make(chan func(), 128),
-			volume: 0.8,
+			pages:             []*page{stub("推荐", 1)},
+			posted:            make(chan func(), 128),
+			volume:            0.8,
 			newNeteaseService: func(netease.Config) netease.Service { return svc },
 			openNeteaseTrack: func(context.Context, string, media.StreamOptions) (neteaseAudioPlayer, error) {
 				return &fakeNeteaseAudio{dur: 3 * time.Minute}, nil
@@ -479,9 +479,9 @@ func TestNeteaseVIPFailureAutoSkipsWithStreakCap(t *testing.T) {
 			},
 		}
 		a := withRoots(&app{
-			pages:  []*page{stub("推荐", 1)},
-			posted: make(chan func(), 128),
-			volume: 0.8,
+			pages:             []*page{stub("推荐", 1)},
+			posted:            make(chan func(), 128),
+			volume:            0.8,
 			newNeteaseService: func(netease.Config) netease.Service { return svc },
 		})
 		a.switchMode(modeNetease)
@@ -509,9 +509,9 @@ func TestNeteaseVIPFailureAutoSkipsWithStreakCap(t *testing.T) {
 			},
 		}
 		a := withRoots(&app{
-			pages:  []*page{stub("推荐", 1)},
-			posted: make(chan func(), 128),
-			volume: 0.8,
+			pages:             []*page{stub("推荐", 1)},
+			posted:            make(chan func(), 128),
+			volume:            0.8,
 			newNeteaseService: func(netease.Config) netease.Service { return svc },
 		})
 		a.switchMode(modeNetease)
@@ -541,9 +541,9 @@ func TestNeteaseVIPFailureAutoSkipsWithStreakCap(t *testing.T) {
 			},
 		}
 		a := withRoots(&app{
-			pages:  []*page{stub("推荐", 1)},
-			posted: make(chan func(), 128),
-			volume: 0.8,
+			pages:             []*page{stub("推荐", 1)},
+			posted:            make(chan func(), 128),
+			volume:            0.8,
 			newNeteaseService: func(netease.Config) netease.Service { return svc },
 		})
 		a.switchMode(modeNetease)

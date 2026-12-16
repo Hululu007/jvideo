@@ -289,6 +289,7 @@ func (h *stageHUD) want(now time.Time, px, py float32, over, pinned, clear bool)
 func (a *app) setClear(on bool) {
 	a.clear = on
 	if on {
+		a.barMoreOpen = false
 		a.chaptersOpen = false
 		a.scaleOpen = false
 		a.stageHUD.activeAt = time.Time{}
@@ -414,8 +415,10 @@ type app struct {
 	mine                         map[string]*page // 我的's tabs, by name, once the account is known
 	mineTab                      string
 
-	tab      int           // 精选's tab shown, a dy.Tabs ID
-	tabPages map[int]*page // 精选's tabs opened, kept as they were scrolled
+	tab                  int           // 精选's tab shown, a dy.Tabs ID
+	tabPages             map[int]*page // 精选's tabs opened, kept as they were scrolled
+	hiddenPickTabs       []int
+	settingsPickTabsOpen bool
 
 	notes           *notes // the notifications open beside the page, or nil
 	unread          int
@@ -466,6 +469,7 @@ type app struct {
 	blurAction          string             // 切走窗口时, one of blurActions (#220)
 	biliRight           [2]biliRightAction // a right click and a right double click on Bilibili's picture (#361)
 	biliRightGen        int                // a right click waiting to see whether a second follows
+	blurAutoPause       bool               // streams opening while away must also start paused
 	blurResume          func()             // plays on what leaving the app paused, as it comes back
 	blurClick           blurResumeClick    // absorbs the window-activating click after cameBack auto-resumes (#510)
 	blurPip             bool               // 小窗 opened as the app was left, closed as it comes back
@@ -475,6 +479,7 @@ type app struct {
 	quietLikes          bool               // 点赞不计入通知红点: the bell counts no likes (#766)
 	autoHideHUD         bool               // 自动隐藏界面: auto-hide Douyin stage controls/caption/rail when pointer is idle
 	revealOnSwitch      bool               // 切换视频时显示文案: in 自动隐藏界面 a switch shows the caption and bar until they idle out again (#765)
+	keepIdleCaption     bool               // 空闲时保留标题: in 自动隐藏界面 keep a single unshaded author + title line after controls hide (#795)
 	loudnessNorm        bool               // 音量均衡: level every stream's loudness
 	dmOff               bool               // bullet comments hidden in a mode whose 弹 was never toggled: the one 弹 of before #771
 	dmOffBy             map[string]bool    // each mode's own 弹, by appMode.String (#771)
@@ -519,7 +524,8 @@ type app struct {
 	wasSmall            bool           // the window was smaller than the regular layout needs, as last laid out
 	regularSize         [2]int         // the window's size as the regular layout last had it
 	minSize             [2]int         // the least size last given the window
-	qualityOpen         bool           // the bar's menus
+	barMoreOpen         bool           // the bar's menus
+	qualityOpen         bool
 	speedOpen           bool
 	volumeOpen          bool
 	chaptersOpen        bool
@@ -541,6 +547,7 @@ type app struct {
 	globalPlayErr       string
 	globalPausedSide    bool
 	globalPausedBoth    bool
+	nowPlaying          nowPlayingShown                       // what the system's media controls show (#786)
 	biliAutoPipActive   bool                                  // true when the active 小窗 was opened automatically by Bilibili navigation
 	alwaysOnTop         bool                                  // 窗口置顶: session-only, resets to false on restart
 	seeThrough          float64                               // how see-through the pinned window and 小窗 are, 0 (opaque) to maxSeeThrough (#15)
@@ -558,6 +565,7 @@ type app struct {
 	quitConfirmOpen                  bool // 确定退出 Jvideo？ for the single-mode top bar's 退出 (#523)
 	closePromptRemember              bool
 	inTray                           bool
+	bossHidden                       bool
 	inTrayAtom                       atomic.Bool
 	trayHibernated                   bool
 	awayStop                         chan struct{} // ends following the video while no frame does (followAway)
@@ -709,19 +717,20 @@ type app struct {
 	hubUI          hubUIState // its 历史 / 全部来源搜索 panel
 	hubRev         int        // counts what was recorded, so the panel reloads after one
 
-	mode          appMode
-	enabledModes  []appMode    // empty means all four modes enabled (backward compatible default)
-	modes         modeLayout   // their order and the ones hidden from the lists (#197)
-	dyDock        dyDockLayout // Douyin's left sidebar order and hidden entries (#449)
-	edge          modeDock     // the mode switcher out of the window's left edge
-	dockOff       bool         // 边缘浮窗 off: the left edge brings no dock out
-	brandMenuOpen bool
-	hg            *hgApp
-	bili          *biliApp
+	mode             appMode
+	enabledModes     []appMode  // empty means all four modes enabled (backward compatible default)
+	modes            modeLayout // their order and the ones hidden from the lists (#197)
+	dyDock           dockLayout // Douyin's left sidebar order and hidden entries (#449)
+	biliSidebar      dockLayout
+	edge             modeDock // the mode switcher out of the window's left edge
+	dockOff          bool     // 边缘浮窗 off: the left edge brings no dock out
+	brandMenuOpen    bool
+	hg               *hgApp
+	bili             *biliApp
 	biliAudioQuality string
 	pgcQuery         bili.PGCIndexQuery
 	pgcFilterOpen    bool
-	netease       *neteaseApp
+	netease          *neteaseApp
 
 	neteaseStartPage    string // "", "playlists", "toplists", "mine"
 	neteaseQuality      netease.Quality
@@ -760,50 +769,50 @@ type app struct {
 	hgNextSeasonOff bool   // a season's last episode ends there, not on the next season's first (#189)
 	hgQuality       string // "" or 智能 for Hongguo's pick
 
-	subSize              float32 // 字幕大小, a scale of subSizes; 0 for 标准
-	subtitleOpen         bool
-	aiSub                aiSubState
-	hgDirect             bool
-	hgSignerURL          string
-	hgSignerToken        string
-	hgSourceReader       bool // Media Engine here rejected 红果's HEVC: open episodes with Source Reader (#52)
-	hgDenseGrid          bool // 红果's series grids show smaller cards, more to a screen (#199)
-	hgSignerURLBox       ui.Handle
-	hgSignerTokenBox     ui.Handle
-	hgSignerURLFocused   bool
-	hgSignerTokenFocused bool
-	settingsWasOpen      bool // as of the last frame, so the dialog knows it opened or closed
-	biliSavedAcct        savedAccountHint
-	neteaseSavedAcct     savedAccountHint
-	hgResetBusy          bool
-	hevc                 hevcFix                                              // the one-click HEVC Video Extension install, Windows only
-	installHEVCExt       func(context.Context, bool, func(int)) (bool, error) // test hook; nil means media.InstallHEVC
-	hasHEVCFn            func() bool                                          // test hook; nil means media.HasHEVCDecoder
-	hasWebView2Fn        func() bool                                          // test hook; nil means wv2.HasRuntime
-	installWebView2Mod   func(context.Context, func(string, float64)) error   // test hook; nil means installWebView2Fn
-	wv2ModInstalling     bool
-	wv2ModStatus         string
-	wv2ModErr            string
-	douyinStarted        bool
-	newDouyinClient      func() (*dy.Client, error)          // lazy Douyin client constructor (dy.New in Run)
-	newHGService         func(hg.Config) (hg.Service, error) // test hook for lazy Hongguo service creation
-	newHGAccount         func(hg.Service) hgAccountAPI       // test hook for the Hongguo account service
-	openHGStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
-	newBiliService       func(bili.Config) bili.Service // desktop client or injected test service
-	openBiliStream       func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
+	subSize                float32 // 字幕大小, a scale of subSizes; 0 for 标准
+	subtitleOpen           bool
+	aiSub                  aiSubState
+	hgDirect               bool
+	hgSignerURL            string
+	hgSignerToken          string
+	hgSourceReader         bool // Media Engine here rejected 红果's HEVC: open episodes with Source Reader (#52)
+	hgDenseGrid            bool // 红果's series grids show smaller cards, more to a screen (#199)
+	hgSignerURLBox         ui.Handle
+	hgSignerTokenBox       ui.Handle
+	hgSignerURLFocused     bool
+	hgSignerTokenFocused   bool
+	settingsWasOpen        bool // as of the last frame, so the dialog knows it opened or closed
+	biliSavedAcct          savedAccountHint
+	neteaseSavedAcct       savedAccountHint
+	hgResetBusy            bool
+	hevc                   hevcFix                                              // the one-click HEVC Video Extension install, Windows only
+	installHEVCExt         func(context.Context, bool, func(int)) (bool, error) // test hook; nil means media.InstallHEVC
+	hasHEVCFn              func() bool                                          // test hook; nil means media.HasHEVCDecoder
+	hasWebView2Fn          func() bool                                          // test hook; nil means wv2.HasRuntime
+	installWebView2Mod     func(context.Context, func(string, float64)) error   // test hook; nil means installWebView2Fn
+	wv2ModInstalling       bool
+	wv2ModStatus           string
+	wv2ModErr              string
+	douyinStarted          bool
+	newDouyinClient        func() (*dy.Client, error)          // lazy Douyin client constructor (dy.New in Run)
+	newHGService           func(hg.Config) (hg.Service, error) // test hook for lazy Hongguo service creation
+	newHGAccount           func(hg.Service) hgAccountAPI       // test hook for the Hongguo account service
+	openHGStream           func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
+	newBiliService         func(bili.Config) bili.Service // desktop client or injected test service
+	openBiliStream         func(ctx context.Context, rawURL string, opts media.StreamOptions, native bool) (players, error)
 	biliGridDensity        string          // "" (large), "medium", or "compact" (Bilibili wide feed grid density)
 	biliDynamicGridDensity string          // "large", "medium" (default), or "compact"
 	biliWatchLayout        string          // "" (classic wide) or "immersive" (full-height player + integrated sidebar)
-	settingsSponsorOpen  bool            // collapsible B 站空降助手 panel (#278)
-	sponsor              sponsorSettings // B 站空降助手 settings (#278)
-	guestSigner          guestLiveSigner
-	newNeteaseService    func(netease.Config) netease.Service // test hook for lazy NetEase service creation
-	newFQService         func(fq.Config) (*fq.Service, error) // test hook for lazy Fanqie novel service creation
-	openNeteaseTrack     func(ctx context.Context, rawURL string, opts media.StreamOptions) (neteaseAudioPlayer, error)
-	openExternalURL      func(rawURL string) error                                                                            // test hook for external browser launches
-	launchExternalPlayer func(p externalPlayer, url, title string, headers map[string]string) error                           // defaults to launchExternalPlayer
-	exposeStream         func(ctx context.Context, source string, opts media.StreamOptions, vod bool) (string, func(), error) // defaults to media.ExposeProxy
-	ext                  extPlayback                                                                                          // 外部播放器 (ext_player.go)
+	settingsSponsorOpen    bool            // collapsible B 站空降助手 panel (#278)
+	sponsor                sponsorSettings // B 站空降助手 settings (#278)
+	guestSigner            guestLiveSigner
+	newNeteaseService      func(netease.Config) netease.Service // test hook for lazy NetEase service creation
+	newFQService           func(fq.Config) (*fq.Service, error) // test hook for lazy Fanqie novel service creation
+	openNeteaseTrack       func(ctx context.Context, rawURL string, opts media.StreamOptions) (neteaseAudioPlayer, error)
+	openExternalURL        func(rawURL string) error                                                                            // test hook for external browser launches
+	launchExternalPlayer   func(p externalPlayer, url, title string, headers map[string]string) error                           // defaults to launchExternalPlayer
+	exposeStream           func(ctx context.Context, source string, opts media.StreamOptions, vod bool) (string, func(), error) // defaults to media.ExposeProxy
+	ext                    extPlayback                                                                                          // 外部播放器 (ext_player.go)
 
 	downloadDir        string // custom Douyin download folder; "" for system Downloads
 	downloadConfirmOff bool   // false (default): ask for confirmation before starting a download
@@ -1262,13 +1271,31 @@ func historyMatches(src dy.Pager[dy.Video], words []string, scanned func(int)) d
 
 // showTab shows 精选's tab id, as it was left if it was open before.
 func (a *app) showTab(id int) {
+	a.selectPickTab(id)
+	a.root(a.picks)
+}
+
+func (a *app) selectPickTab(id int) {
+	if a.tabPages == nil {
+		a.tabPages = make(map[int]*page)
+	}
 	p := a.tabPages[id]
 	if p == nil {
 		p = picksPage(a.c, "精选", id)
 		a.tabPages[id] = p
 	}
 	a.tab, a.picks = id, p
-	a.root(p)
+}
+
+func (a *app) setHiddenPickTabs(ids []int) {
+	a.hiddenPickTabs, _ = dy.NormalizeHiddenTabs(ids)
+	if slices.Contains(a.hiddenPickTabs, a.tab) {
+		active := len(a.pages) > 0 && a.pages[0] == a.picks
+		a.selectPickTab(dy.VisibleTabs(a.hiddenPickTabs)[0].ID)
+		if active {
+			a.root(a.picks)
+		}
+	}
 }
 
 // like likes s's video, or takes the like back: at once on screen, then on
@@ -1784,6 +1811,13 @@ func (a *app) openShare(v dy.Video) {
 			log.Printf("douyin: share page not loaded ahead: %v", err)
 		}
 	}()
+}
+
+// nameMatches reports whether a search for query finds one of names, as the
+// share panels search a friend by their remark or their own nickname (#830).
+func nameMatches(query string, names ...string) bool {
+	q := strings.ToLower(strings.TrimSpace(query))
+	return q == "" || slices.ContainsFunc(names, func(n string) bool { return strings.Contains(strings.ToLower(n), q) })
 }
 
 func shareKey(v dy.Video, u dy.Sharee) string {
@@ -2512,6 +2546,7 @@ type sheet struct {
 	verified  bool // Douyin's verification passed for comments once: not asked again
 	list      ui.ListState
 	rows      []commentRow
+	focus     *commentFocus
 
 	threads map[string]*thread // the replies of comments, by comment ID, once asked for
 	liking  map[string]bool    // the comments, by ID, whose like is on its way
@@ -3455,7 +3490,8 @@ func (a *app) escape() {
 		a.fqEscape()
 		return
 	}
-	if a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen {
+	if a.barMoreOpen || a.dmSettingsOpen || a.subtitleOpen || a.qualityOpen || a.speedOpen || a.volumeOpen || a.chaptersOpen || a.scaleOpen || a.moreOpen || a.shareOpen {
+		a.barMoreOpen = false
 		a.dmSettingsOpen, a.subtitleOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen, a.moreOpen, a.shareOpen = false, false, false, false, false, false, false, false, false
 		return
 	}
@@ -3945,6 +3981,7 @@ func (a *app) open(p *page) {
 	}
 	a.pages = append(a.pages, p)
 	a.sheet = nil
+	a.barMoreOpen = false
 	a.chaptersOpen = false
 	a.scaleOpen = false
 	a.paused = false
@@ -4241,6 +4278,7 @@ func (a *app) applyAccountLoad(gen uint64, me dy.User, us []dy.User, later []dy.
 // A grid page playing goes back to its covers first.
 func (a *app) back() {
 	a.mentionSeq++
+	a.barMoreOpen = false
 	a.chaptersOpen = false
 	a.scaleOpen = false
 	if p := a.cur(); p.grid && p.playing {
@@ -5101,6 +5139,7 @@ func (a *app) moveVideo(p *page, i, d int, now time.Time) {
 		p.worksFeed.stepUp, p.worksFeed.stepUpPage, p.worksFeed.stepUpFrom = false, nil, ""
 	}
 	a.lastNav = now
+	a.barMoreOpen = false
 	a.chaptersOpen = false
 	a.scaleOpen = false
 	prev := a.sheet
@@ -5154,6 +5193,9 @@ func (a *app) followWhileMinimized(w *mygo.Window) {
 	w.OnRestore(func() {
 		a.awayMainMin = false
 		a.syncFollowAway()
+		if w == a.win {
+			a.restoreExternalTray()
+		}
 	})
 	w.OnBlur(func() {
 		a.awayMainOff = true
@@ -5286,6 +5328,7 @@ func (a *app) followVideo() {
 			a.advanceAfterFrame(p, s)
 		}
 	}
+	a.syncNowPlaying()
 }
 
 // advanceAfterFrame lets a manual selection made after this frame take precedence.
@@ -5304,6 +5347,7 @@ func (a *app) advanceAfterFrame(p *page, s *slot) {
 		}
 		a.lastNav = time.Time{}
 		a.step(d)
+		a.syncNowPlaying()
 	})
 }
 
@@ -5809,7 +5853,8 @@ func (a *app) shutdownBeforeDestroy() {
 	a.stopStealth()
 	a.stopMainWatch()
 	a.cancelTrayMemoryTrim()
-	a.destroyTray() // Windows leaves a dead icon in the tray otherwise (#503)
+	a.destroyTray()    // Windows leaves a dead icon in the tray otherwise (#503)
+	a.syncNowPlaying() // quitting: the media keys go back to other apps
 	a.followAway(false)
 	if a.stopReleases != nil {
 		a.stopReleases()
@@ -5893,6 +5938,7 @@ func Run() error {
 		}
 	})
 	startLog(logDir()) // after the lock: a second instance would rotate the first's log
+	media.SyncLoopbackProxy()
 	cache, err := appUserCacheDir()
 	if err != nil {
 		return err
@@ -6029,7 +6075,13 @@ func Run() error {
 		})
 		a.win.OnFocus(a.cameBack)
 		a.followWhileMinimized(a.win)
-		a.win.OnMinimize(func() { a.post(a.minimizedToTray) }) // out of the minimize's own messages
+		a.win.OnMinimize(func() {
+			a.post(func() {
+				if a.awayMainMin { // a Dock may already have restored the window
+					a.minimizedToTray()
+				}
+			})
+		})
 		a.win.OnClosed(a.shutdownBeforeDestroy)
 		a.win.OnLeaveFullScreen(func() {
 			a.syncAlwaysOnTop()

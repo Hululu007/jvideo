@@ -120,7 +120,7 @@ func openProxiedVideo(ctx context.Context, original string, release func(), vod 
 	}
 	if err := ctx.Err(); err != nil {
 		release()
-		vp.Close()
+		closeWindowsPlayer(vp)
 		return nil, err
 	}
 	l := newLive(vp, release, vod, opts)
@@ -152,7 +152,7 @@ func openMP4Split(original, base string, release func(), opts StreamOptions, s *
 			d.Close()
 		}
 		if vp != nil {
-			vp.Close()
+			closeWindowsPlayer(vp)
 		}
 		return nil
 	}

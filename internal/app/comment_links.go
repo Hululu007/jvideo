@@ -64,6 +64,10 @@ func (a *app) openDouyinLink(raw string) bool {
 
 // openDouyinVideo opens a Douyin video by ID using fetchVideo (test hook) or a.c.Video.
 func (a *app) openDouyinVideo(id string) {
+	a.openDouyinVideoAt(id, nil)
+}
+
+func (a *app) openDouyinVideoAt(id string, focus *commentFocus) {
 	fetch := a.fetchVideo
 	if fetch == nil && a.c != nil {
 		fetch = a.c.Video
@@ -71,21 +75,36 @@ func (a *app) openDouyinVideo(id string) {
 	if fetch == nil || id == "" {
 		return
 	}
-	a.openVideoByID(id, fetch)
+	a.openVideoAt(id, fetch, focus)
 }
 
 // openVideoByID opens the video id on a page of its own once fetch (Douyin's
 // or TikTok's Video) has read it: an id from a link or the history carries no
 // play address.
 func (a *app) openVideoByID(id string, fetch func(string) (dy.Video, error)) {
+	a.openVideoAt(id, fetch, nil)
+}
+
+func (a *app) openVideoAt(id string, fetch func(string) (dy.Video, error), focus *commentFocus) {
+	notes := a.notes
 	go func() {
 		v, err := fetch(id)
 		a.post(func() {
+			if focus != nil && a.notes != notes {
+				return
+			}
 			if err != nil {
 				a.toast = "打不开这个视频：" + err.Error()
 				return
 			}
-			a.open(&page{title: "视频", done: true, list: []*slot{{v: v}}})
+			s := &slot{v: v}
+			a.open(&page{title: "视频", done: true, list: []*slot{s}})
+			if focus != nil {
+				sh := a.videoSheet(s)
+				sh.focus = focus
+				sh.next = a.c.CommentsAt(v.ID, focus.root)
+				a.comments(s)
+			}
 		})
 	}()
 }

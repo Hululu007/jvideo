@@ -309,12 +309,13 @@ func (a *app) modeSettings(c *ui.Context, group func(string, func()), row func(s
 				})
 			})
 		}
-		row("恢复默认", "顺序和显示同时用于左上角的模式菜单、左边缘浮窗和「循环切换模式」快捷键，至少留一个", func() {
-			order, hidden := a.modes.names()
-			if ui.Button(c.Key("modes-reset"), tl("恢复默认")).Disabled(order == nil && hidden == nil).Clicked() {
-				a.modes = modeLayout{}
-			}
-		})
+		if order, hidden := a.modes.names(); order != nil || hidden != nil {
+			row("恢复默认", "顺序和显示同时用于左上角的模式菜单、左边缘浮窗和「循环切换模式」快捷键，至少留一个", func() {
+				if ui.Button(c.Key("modes-reset"), tl("恢复默认")).Clicked() {
+					a.modes = modeLayout{}
+				}
+			})
+		}
 	})
 	group("快捷切换", func() {
 		row("左边缘呼出频道浮窗", "播放时把鼠标停在窗口最左边，弹出上面显示的模式，点一下直接切过去", func() {

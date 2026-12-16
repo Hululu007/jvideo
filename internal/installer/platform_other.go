@@ -55,9 +55,9 @@ func (otherPlatform) DeleteUninstallRegistry() error                            
 func (otherPlatform) DeleteLoginEntry() error                                     { return nil }
 func (otherPlatform) RemoveUserDataDirs() error                                   { return nil }
 func (otherPlatform) LaunchApp(string) error                                      { return nil }
-func (otherPlatform) ScheduleSelfDeleteDir(string) error { return nil }
-func (otherPlatform) RefreshShellIcons(...string)        {}
-func (otherPlatform) CheckResource(string) bool          { return true }
+func (otherPlatform) ScheduleSelfDeleteDir(string) error                          { return nil }
+func (otherPlatform) RefreshShellIcons(...string)                                 {}
+func (otherPlatform) CheckResource(string) bool                                   { return true }
 func (otherPlatform) EnsureResource(context.Context, string, func(string)) (bool, error) {
 	return true, nil
 }

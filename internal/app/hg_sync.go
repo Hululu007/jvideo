@@ -1905,6 +1905,8 @@ func (a *app) hgCloseAuthDialogs() bool {
 		return false
 	}
 	switch {
+	case a.hg.player != nil && a.hg.player.reservation != nil:
+		a.hg.player.reservation = nil
 	case a.hg.share != nil:
 		a.hg.share = nil
 	case a.hg.auth.loginOpen:
@@ -1918,5 +1920,7 @@ func (a *app) hgCloseAuthDialogs() bool {
 }
 
 func (a *app) hgModalOpen() bool {
-	return a.mode == modeHongguo && a.hg != nil && (a.hg.share != nil || a.hg.auth.loginOpen || a.hg.auth.accountOpen)
+	h := a.hg
+	return a.mode == modeHongguo && h != nil && (h.share != nil || h.auth.loginOpen || h.auth.accountOpen ||
+		h.player != nil && h.player.reservation != nil)
 }

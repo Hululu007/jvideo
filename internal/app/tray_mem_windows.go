@@ -5,8 +5,8 @@ package app
 import "golang.org/x/sys/windows"
 
 var (
-	modKernel32               = windows.NewLazySystemDLL("kernel32.dll")
-	procSetProcessWorkingSet  = modKernel32.NewProc("SetProcessWorkingSetSize")
+	modKernel32              = windows.NewLazySystemDLL("kernel32.dll")
+	procSetProcessWorkingSet = modKernel32.NewProc("SetProcessWorkingSetSize")
 )
 
 // trimProcessMemory asks Windows to trim unused pages from the process working

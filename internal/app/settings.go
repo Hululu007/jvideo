@@ -23,6 +23,7 @@ import (
 
 	"douyin/internal/aisub"
 	"douyin/internal/bili"
+	"douyin/internal/dy"
 	"douyin/internal/hub"
 	"douyin/internal/netease"
 	"douyin/internal/settingsfile"
@@ -76,6 +77,7 @@ func (s settings) equal(other settings) bool {
 		s.QuietLikes == other.QuietLikes &&
 		s.AutoHideHUD == other.AutoHideHUD &&
 		s.RevealOnSwitch == other.RevealOnSwitch &&
+		s.KeepIdleCaption == other.KeepIdleCaption &&
 		s.LoudnessNorm == other.LoudnessNorm &&
 		s.Danmaku == other.Danmaku &&
 		maps.Equal(s.DanmakuByMode, other.DanmakuByMode) &&
@@ -117,6 +119,9 @@ func (s settings) equal(other settings) bool {
 		slices.Equal(s.HiddenModes, other.HiddenModes) &&
 		slices.Equal(s.DockOrder, other.DockOrder) &&
 		slices.Equal(s.HiddenDock, other.HiddenDock) &&
+		slices.Equal(s.HiddenDouyinPickTabs, other.HiddenDouyinPickTabs) &&
+		slices.Equal(s.BiliDockOrder, other.BiliDockOrder) &&
+		slices.Equal(s.HiddenBiliDock, other.HiddenBiliDock) &&
 		s.EdgeDockOff == other.EdgeDockOff &&
 		s.ExtPlayer == other.ExtPlayer &&
 		s.ExtPlayerPath == other.ExtPlayerPath &&
@@ -136,6 +141,7 @@ func (s settings) equal(other settings) bool {
 		s.BiliDynamicGridDensity == other.BiliDynamicGridDensity &&
 		s.BiliWatchLayout == other.BiliWatchLayout &&
 		normalizeBiliWindowMode(s.BiliWindowMode) == normalizeBiliWindowMode(other.BiliWindowMode) &&
+		s.BiliFocusMainOnReturn == other.BiliFocusMainOnReturn &&
 		s.BiliWindowSize == other.BiliWindowSize &&
 		s.BiliRightClick == other.BiliRightClick &&
 		s.BiliRightDouble == other.BiliRightDouble &&
@@ -386,7 +392,7 @@ func (a *app) loadSettings(file string) {
 	if s.AutoCheckUpdate != nil {
 		autoCheckUpdate = *s.AutoCheckUpdate
 	}
-	a.autoNext, a.autoHideHUD, a.revealOnSwitch, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, s.RevealOnSwitch, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
+	a.autoNext, a.autoHideHUD, a.revealOnSwitch, a.keepIdleCaption, a.dmOff, a.quality, a.liveQuality, a.upd.auto = s.AutoNext, s.AutoHideHUD, s.RevealOnSwitch, s.KeepIdleCaption, !s.Danmaku, s.Quality, s.LiveQuality, autoCheckUpdate
 	a.reverseNext, a.followLatest, a.searchVideos = s.ReverseNext, s.FollowLatest, s.SearchVideos
 	a.isolatedSearch = maps.Clone(s.IsolatedSearch)
 	a.dmOffBy = negated(s.DanmakuByMode)
@@ -428,6 +434,8 @@ func (a *app) loadSettings(file string) {
 	a.enabledModes = parseEnabledModes(s.EnabledModes)
 	a.modes, a.dockOff = parseModeLayout(s.ModeOrder, s.HiddenModes), s.EdgeDockOff
 	a.dyDock = parseDyDockLayout(s.DockOrder, s.HiddenDock)
+	a.setHiddenPickTabs(s.HiddenDouyinPickTabs)
+	a.biliSidebar = biliDockCatalog.parse(s.BiliDockOrder, s.HiddenBiliDock)
 	a.ext.id, a.ext.path, a.ext.args = s.ExtPlayer, s.ExtPlayerPath, s.ExtPlayerArgs
 	a.ext.enhance = normalizeExtEnhance(s.ExtEnhance)
 	a.mode = parseAppMode(s.Mode)
@@ -448,6 +456,7 @@ func (a *app) loadSettings(file string) {
 	a.biliDynamicGridDensity = normalizeBiliDynamicGridDensity(s.BiliDynamicGridDensity)
 	a.biliWatchLayout = normalizeBiliWatchLayout(s.BiliWatchLayout)
 	a.settingsSave.biliWindowMode = normalizeBiliWindowMode(s.BiliWindowMode)
+	a.settingsSave.biliFocusMainOnReturn = s.BiliFocusMainOnReturn
 	a.settingsSave.biliWindowSize = s.BiliWindowSize
 	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
 	a.biliDrawerW = max(0, s.BiliDrawerWidth)
@@ -580,123 +589,129 @@ func (a *app) current() settings {
 	}
 	modeOrder, hiddenModes := a.modes.names()
 	dockOrder, hiddenDock := a.dyDock.names()
+	biliOrder, hiddenBili := a.biliSidebar.names()
 	dynamicDensity := normalizeBiliDynamicGridDensity(a.biliDynamicGridDensity)
 	s := settings{
-		AutoNext:           a.autoNext,
-		ReverseNext:        a.reverseNext,
-		FollowLatest:       a.followLatest,
-		SearchVideos:       a.searchVideos,
-		IsolatedSearch:     maps.Clone(a.isolatedSearch),
-		SkipLive:           a.skipLive,
-		SkipAds:            a.skipAds,
-		HideDouyinHot:      a.hideDouyinHot,
-		QuietLikes:         a.quietLikes,
-		AutoHideHUD:        a.autoHideHUD,
-		RevealOnSwitch:     a.revealOnSwitch,
-		LoudnessNorm:       a.loudnessNorm,
-		Danmaku:            !a.dmOff,
-		DanmakuByMode:      negated(a.dmOffBy),
-		DanmakuSpeed:       dm.Speed,
-		DanmakuSize:        dm.Size,
-		DanmakuWeight:      dm.Weight,
-		DanmakuStroke:      dm.Stroke,
-		DanmakuOpacity:     dm.Opacity,
-		DanmakuArea:        dm.Area,
-		DanmakuMerge:       dmMerge,
-		DanmakuMergeText:   a.dmMergeText,
-		DanmakuOverBars:    a.dmOverBars,
-		DanmakuHoverHold:   a.dmHoverHold,
-		DanmakuBlock:       a.dmBlock,
-		Quality:            a.quality,
-		LiveQuality:        a.liveQuality,
-		Volume:             a.volume,
-		PlaybackSpeed:      playbackSpeed,
-		DouyinDefaultSpeed: a.defaultSpeedOf(modeDouyin),
-		BiliDefaultSpeed:   a.defaultSpeedOf(modeBili),
-		ModeSpeeds:         a.modeSpeeds(),
-		VolumeStepPercent:  a.volumeStep(),
-		SpeedStep:          a.playSpeedStep(),
-		BoostRate:          onOff(a.boostRateValue() == defaultBoostRate, 0, a.boostRateValue()),
-		Muted:              a.muted && !a.startMuted,
-		StartMute:          boolFalse(a.startMuteOff),
-		AutoCheckUpdate:    autoCheckUpdate,
-		LastSeenVersion:    strings.TrimSpace(a.upd.lastSeenVersion),
-		Theme:              a.theme,
-		StartPage:          a.startPage,
-		DownloadDir:        strings.TrimSpace(a.downloadDir),
-		DownloadConfirm:    boolFalse(a.downloadConfirmOff),
-		DownloadCover:      a.dl.saveCover,
-		DownloadDanmakuSub: a.dl.saveDanmakuSub,
-		Mode:               a.mode.String(),
-		EnabledModes:       enabledModeStrings(a.enabledModes),
-		ModeOrder:          modeOrder,
-		HiddenModes:        hiddenModes,
-		DockOrder:          dockOrder,
-		HiddenDock:         hiddenDock,
-		EdgeDockOff:        a.dockOff,
-		ExtPlayer:          a.ext.id,
-		ExtPlayerPath:      a.ext.path,
-		ExtPlayerArgs:      a.ext.args,
-		ExtEnhance:         normalizeExtEnhance(a.ext.enhance),
-		HGStartPage:        a.hgStartPage,
-		HGAutoNext:         boolFalse(a.hgAutoNextOff),
-		HGWheelAction:      onOff(a.hgWheelEpisode, "episode", "volume"),
-		HGNextSeason:       boolFalse(a.hgNextSeasonOff),
-		HGQuality:          a.hgQuality,
-		BiliStartPage:      a.biliStartPage,
-		BiliAutoPip:        boolFalse(a.biliAutoPipOff),
-		BiliAutoNext:       boolFalse(a.biliAutoNextOff),
+		AutoNext:               a.autoNext,
+		ReverseNext:            a.reverseNext,
+		FollowLatest:           a.followLatest,
+		SearchVideos:           a.searchVideos,
+		IsolatedSearch:         maps.Clone(a.isolatedSearch),
+		SkipLive:               a.skipLive,
+		SkipAds:                a.skipAds,
+		HideDouyinHot:          a.hideDouyinHot,
+		QuietLikes:             a.quietLikes,
+		AutoHideHUD:            a.autoHideHUD,
+		RevealOnSwitch:         a.revealOnSwitch,
+		KeepIdleCaption:        a.keepIdleCaption,
+		LoudnessNorm:           a.loudnessNorm,
+		Danmaku:                !a.dmOff,
+		DanmakuByMode:          negated(a.dmOffBy),
+		DanmakuSpeed:           dm.Speed,
+		DanmakuSize:            dm.Size,
+		DanmakuWeight:          dm.Weight,
+		DanmakuStroke:          dm.Stroke,
+		DanmakuOpacity:         dm.Opacity,
+		DanmakuArea:            dm.Area,
+		DanmakuMerge:           dmMerge,
+		DanmakuMergeText:       a.dmMergeText,
+		DanmakuOverBars:        a.dmOverBars,
+		DanmakuHoverHold:       a.dmHoverHold,
+		DanmakuBlock:           a.dmBlock,
+		Quality:                a.quality,
+		LiveQuality:            a.liveQuality,
+		Volume:                 a.volume,
+		PlaybackSpeed:          playbackSpeed,
+		DouyinDefaultSpeed:     a.defaultSpeedOf(modeDouyin),
+		BiliDefaultSpeed:       a.defaultSpeedOf(modeBili),
+		ModeSpeeds:             a.modeSpeeds(),
+		VolumeStepPercent:      a.volumeStep(),
+		SpeedStep:              a.playSpeedStep(),
+		BoostRate:              onOff(a.boostRateValue() == defaultBoostRate, 0, a.boostRateValue()),
+		Muted:                  a.muted && !a.startMuted,
+		StartMute:              boolFalse(a.startMuteOff),
+		AutoCheckUpdate:        autoCheckUpdate,
+		LastSeenVersion:        strings.TrimSpace(a.upd.lastSeenVersion),
+		Theme:                  a.theme,
+		StartPage:              a.startPage,
+		DownloadDir:            strings.TrimSpace(a.downloadDir),
+		DownloadConfirm:        boolFalse(a.downloadConfirmOff),
+		DownloadCover:          a.dl.saveCover,
+		DownloadDanmakuSub:     a.dl.saveDanmakuSub,
+		Mode:                   a.mode.String(),
+		EnabledModes:           enabledModeStrings(a.enabledModes),
+		ModeOrder:              modeOrder,
+		HiddenModes:            hiddenModes,
+		DockOrder:              dockOrder,
+		HiddenDock:             hiddenDock,
+		HiddenDouyinPickTabs:   slices.Clone(a.hiddenPickTabs),
+		BiliDockOrder:          biliOrder,
+		HiddenBiliDock:         hiddenBili,
+		EdgeDockOff:            a.dockOff,
+		ExtPlayer:              a.ext.id,
+		ExtPlayerPath:          a.ext.path,
+		ExtPlayerArgs:          a.ext.args,
+		ExtEnhance:             normalizeExtEnhance(a.ext.enhance),
+		HGStartPage:            a.hgStartPage,
+		HGAutoNext:             boolFalse(a.hgAutoNextOff),
+		HGWheelAction:          onOff(a.hgWheelEpisode, "episode", "volume"),
+		HGNextSeason:           boolFalse(a.hgNextSeasonOff),
+		HGQuality:              a.hgQuality,
+		BiliStartPage:          a.biliStartPage,
+		BiliAutoPip:            boolFalse(a.biliAutoPipOff),
+		BiliAutoNext:           boolFalse(a.biliAutoNextOff),
 		BiliQuality:            a.biliQuality,
 		BiliAudioQuality:       bili.NormalizeAudioTier(a.biliAudioQuality),
 		BiliGridDensity:        normalizeBiliGridDensity(a.biliGridDensity),
 		BiliDynamicGridDensity: onOff(dynamicDensity == "medium", "", dynamicDensity),
-		BiliWatchLayout:    normalizeBiliWatchLayout(a.biliWatchLayout),
-		BiliWindowMode:     a.biliWindowModeValue(),
-		BiliWindowSize:     a.settingsSave.biliWindowSize,
-		BiliRightClick:     string(a.biliRight[0]),
-		BiliRightDouble:    string(a.biliRight[1]),
-		BiliDrawerWidth:    a.biliDrawerW,
-		BiliSponsor:        a.sponsor.on,
-		BiliSponsorServer:  strings.TrimSpace(a.sponsor.server),
-		BiliSponsorPolicy:  cloneSponsorPolicy(a.sponsor.policy),
-		NeteaseStartPage:   a.neteaseStartPage,
-		NeteaseQuality:     string(a.neteaseQuality),
-		NeteasePlayMode:    neteasePlayModeKey(a.neteasePlayMode),
-		NeteaseShowTrans:   boolFalse(a.neteaseShowTransOff),
-		HGDirect:           &hgDirect,
-		HGSignerURL:        strings.TrimSpace(a.hgSignerURL),
-		HGSignerToken:      strings.TrimSpace(a.hgSignerToken),
-		HGSourceReader:     a.hgSourceReader,
-		HGDenseGrid:        a.hgDenseGrid,
-		HGTrackWaterfall:   a.hgTrackWaterfallValue(),
-		SubtitleSize:       a.subSize,
-		AISub:              aiSubCfg,
-		AISubAuto:          a.aiSub.autoEnable,
-		Lang:               uiLang(),
-		SeeThrough:         a.seeThrough,
-		SeeThroughUnpinned: a.seeThroughUnpinned,
-		PipShape:           a.pipShape,
-		CloseAction:        onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
-		CloseToTray:        a.closeAction == closeActionTray,
-		MinimizeToTray:     a.minimizeToTray,
-		AlwaysShowTray:     a.alwaysShowTray,
-		TrayKeepsPlaying:   a.trayKeepsPlaying,
-		CommentsWidth:      a.commentsW,
-		CommentsBelow:      a.commentsBelow,
-		CommentsHeight:     a.commentsH,
-		BlurAction:         a.blurAction,
-		ClearScreen:        a.clear,
-		DockLabels:         a.dockLabels,
-		DockAway:           a.dockAwayMode != dockAwayOff,
-		DockAwayMode:       string(a.dockAwayMode),
-		SoftwareRender:      a.softwareRender,
-		FullScreenMaximized: a.fullScreenMaximized,
-		UIScale:             onOff(a.uiScale == 1, 0, a.uiScale),
-		UIFont:             strings.TrimSpace(a.uiFont),
-		KeyBindings:        a.keyOverrides,
-		HiddenDMs:          a.hiddenDMs,
-		DMNotifications:    settingsfile.DMNotifications(a.dmPrefs.withDefaults()),
-		BossKey:            bossKey,
+		BiliWatchLayout:        normalizeBiliWatchLayout(a.biliWatchLayout),
+		BiliWindowMode:         a.biliWindowModeValue(),
+		BiliFocusMainOnReturn:  a.settingsSave.biliFocusMainOnReturn,
+		BiliWindowSize:         a.settingsSave.biliWindowSize,
+		BiliRightClick:         string(a.biliRight[0]),
+		BiliRightDouble:        string(a.biliRight[1]),
+		BiliDrawerWidth:        a.biliDrawerW,
+		BiliSponsor:            a.sponsor.on,
+		BiliSponsorServer:      strings.TrimSpace(a.sponsor.server),
+		BiliSponsorPolicy:      cloneSponsorPolicy(a.sponsor.policy),
+		NeteaseStartPage:       a.neteaseStartPage,
+		NeteaseQuality:         string(a.neteaseQuality),
+		NeteasePlayMode:        neteasePlayModeKey(a.neteasePlayMode),
+		NeteaseShowTrans:       boolFalse(a.neteaseShowTransOff),
+		HGDirect:               &hgDirect,
+		HGSignerURL:            strings.TrimSpace(a.hgSignerURL),
+		HGSignerToken:          strings.TrimSpace(a.hgSignerToken),
+		HGSourceReader:         a.hgSourceReader,
+		HGDenseGrid:            a.hgDenseGrid,
+		HGTrackWaterfall:       a.hgTrackWaterfallValue(),
+		SubtitleSize:           a.subSize,
+		AISub:                  aiSubCfg,
+		AISubAuto:              a.aiSub.autoEnable,
+		Lang:                   uiLang(),
+		SeeThrough:             a.seeThrough,
+		SeeThroughUnpinned:     a.seeThroughUnpinned,
+		PipShape:               a.pipShape,
+		CloseAction:            onOff(a.closeAction == closeActionAsk, "", a.closeAction.String()),
+		CloseToTray:            a.closeAction == closeActionTray,
+		MinimizeToTray:         a.minimizeToTray,
+		AlwaysShowTray:         a.alwaysShowTray,
+		TrayKeepsPlaying:       a.trayKeepsPlaying,
+		CommentsWidth:          a.commentsW,
+		CommentsBelow:          a.commentsBelow,
+		CommentsHeight:         a.commentsH,
+		BlurAction:             a.blurAction,
+		ClearScreen:            a.clear,
+		DockLabels:             a.dockLabels,
+		DockAway:               a.dockAwayMode != dockAwayOff,
+		DockAwayMode:           string(a.dockAwayMode),
+		SoftwareRender:         a.softwareRender,
+		FullScreenMaximized:    a.fullScreenMaximized,
+		UIScale:                onOff(a.uiScale == 1, 0, a.uiScale),
+		UIFont:                 strings.TrimSpace(a.uiFont),
+		KeyBindings:            a.keyOverrides,
+		HiddenDMs:              a.hiddenDMs,
+		DMNotifications:        settingsfile.DMNotifications(a.dmPrefs.withDefaults()),
+		BossKey:                bossKey,
 	}
 	s.DownloadDanmakuFormat = a.dl.danmakuFormat
 	a.fqPutSettings(&s)
@@ -712,6 +727,9 @@ func (s settings) clone() settings {
 	s.HiddenModes = slices.Clone(s.HiddenModes)
 	s.DockOrder = slices.Clone(s.DockOrder)
 	s.HiddenDock = slices.Clone(s.HiddenDock)
+	s.HiddenDouyinPickTabs = slices.Clone(s.HiddenDouyinPickTabs)
+	s.BiliDockOrder = slices.Clone(s.BiliDockOrder)
+	s.HiddenBiliDock = slices.Clone(s.HiddenBiliDock)
 	s.KeyBindings = maps.Clone(s.KeyBindings)
 	if s.HiddenDMs != nil {
 		cp := make(hiddenDMs, len(s.HiddenDMs))
@@ -1778,6 +1796,9 @@ func (a *app) settingsBody(c *ui.Context) {
 				row("切换视频时显示文案", "自动隐藏界面时切到新视频，先显示文案与控制栏，鼠标不动 2.5 秒后再隐藏", func() {
 					ui.Switch(c.Key("revealOnSwitch"), &a.revealOnSwitch).Label(tl("切换视频时显示文案开关"))
 				})
+				row("空闲时保留标题", "控制栏隐藏后，在底部保留单行作者与标题，不显示简介和遮罩", func() {
+					ui.Switch(c.Key("keepIdleCaption"), &a.keepIdleCaption).Label(tl("空闲时保留标题开关"))
+				})
 			}
 			row("互动面板位置", "评论区、直播聊天和红果选集在视频右侧还是下方展开；下方展开时拖动分隔条调高度，适合竖屏", func() {
 				cur := onOff(a.commentsBelow, "下方", "右侧")
@@ -1926,11 +1947,11 @@ func (a *app) settingsBody(c *ui.Context) {
 			})
 			fontDesc := "优化文字显示清晰度，支持选择常用字体或输入系统已安装的自定义字体"
 			if res := a.resolveCurrentUIFont(); res.missing {
-				fontDesc = "当前系统未安装所选字体，已回退到系统默认字体；安装字体并重启后即可生效"
+				fontDesc = "未安装所选字体，暂用系统字体。安装后重启应用即可使用"
 			} else if a.uiFont == "" && res.matched != "" {
-				fontDesc = fmt.Sprintf(tl("默认自动优先已安装的优选字体（当前：%s）；如需使用系统字体请选「跟随系统」"), res.matched)
+				fontDesc = fmt.Sprintf(tl("已自动选择 %s。想用系统字体，请选「跟随系统」"), res.matched)
 			} else if res.matched != "" {
-				fontDesc = fmt.Sprintf(tl("优化文字显示清晰度，当前已匹配系统字体：%s"), res.matched)
+				fontDesc = fmt.Sprintf(tl("当前使用的字体：%s"), res.matched)
 			}
 			row("界面字体", fontDesc, func() {
 				labels := make([]string, 0, len(uiFontPresets)+1)
@@ -1961,7 +1982,7 @@ func (a *app) settingsBody(c *ui.Context) {
 				}
 			})
 			if a.uiFontCustom {
-				row("自定义字体", "输入系统已安装的字体族名称，支持逗号分隔多个回退字体，留空恢复默认", func() {
+				row("自定义字体", "输入已安装的字体名称，多个字体用逗号分隔，按顺序尝试。留空恢复默认", func() {
 					ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
 						in := ui.TextInput(c.Key("uiFontCustom"), &a.uiFontDraft).Bind(&a.uiFontBox).Width(176).Height(28).
 							Placeholder(tl("例如 Sarasa Gothic SC")).Label(tl("自定义字体名称"))
@@ -1988,7 +2009,7 @@ func (a *app) settingsBody(c *ui.Context) {
 		})
 
 		group("窗口行为", func() {
-			row("切走窗口时", "切换到其他程序时的播放行为（小窗支持抖音、红果和 B 站，网易云音乐不弹小窗）", func() {
+			row("切走窗口时", "切到其他程序或最小化窗口时的播放行为（小窗支持抖音、红果和 B 站，网易云音乐不弹小窗）", func() {
 				labels, cur := make([]string, len(blurActions)), ""
 				for i, b := range blurActions {
 					labels[i] = b.label
@@ -2006,7 +2027,7 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.setCloseAction(closeActionForLabel(v))
 				})
 			})
-			row("最小化窗口时缩到托盘", "最小化时也收进托盘；在托盘里不再按「切走窗口时」处理", func() {
+			row("最小化窗口时缩到托盘", "最小化时可按设置暂停或打开小窗。缩到托盘后，任务栏图标会隐藏，第三方 Dock 也可能不再显示窗口", func() {
 				ui.Switch(c.Key("minimizeToTray"), &a.minimizeToTray).Label(tl("最小化窗口时缩到托盘"))
 			})
 			row("托盘图标常驻", "启动后始终在系统托盘显示图标，关闭或恢复窗口后仍保持常驻", func() {
@@ -2015,7 +2036,7 @@ func (a *app) settingsBody(c *ui.Context) {
 					a.setAlwaysShowTray(on)
 				}
 			})
-			row("缩到托盘时继续播放", "关闭或最小化到托盘后不暂停，适合听音乐", func() {
+			row("缩到托盘时继续播放", "适合听音乐。关闭或最小化到托盘后继续在后台播放，不会自动暂停或打开小窗", func() {
 				ui.Switch(c.Key("trayKeepsPlaying"), &a.trayKeepsPlaying).Label(tl("缩到托盘时继续播放"))
 			})
 			row("小窗方向", "自动跟随视频横竖；固定后换视频不再翻转窗口，画面加黑边完整显示，小窗底栏也能切换", func() {
@@ -2054,7 +2075,7 @@ func (a *app) settingsBody(c *ui.Context) {
 						a.toast = tl(onOff(a.softwareRender, "已开启兼容渲染模式，重启 Jvideo 后生效", "已恢复 GPU 加速渲染，重启 Jvideo 后生效"))
 					}
 				})
-				row("全屏时使用最大化窗口形态", "全屏画面不变，但窗口按系统最大化处理，灵动岛、顶部状态栏等工具仍可从屏幕顶边呼出；下次进入全屏时生效", func() {
+				row("全屏时使用最大化窗口形态", "下次进入全屏时，仍可从屏幕顶边呼出灵动岛、顶部状态栏等工具", func() {
 					ui.Switch(c.Key("fullScreenMaximized"), &a.fullScreenMaximized).Label(tl("全屏时使用最大化窗口形态"))
 				})
 			}
@@ -2268,6 +2289,9 @@ func (a *app) settingsBody(c *ui.Context) {
 		if a.isModeEnabled(modeDouyin) {
 			a.dyDockSettings(c, group, row)
 		}
+		if a.isModeEnabled(modeBili) {
+			a.biliLayout().settings(c, group, row, "bili-dock", "B 站侧栏", "恢复 B 站侧栏的默认顺序并显示所有入口", nil, a.leaveHiddenBiliPage)
+		}
 
 		// Downloads work in 抖音, 红果短剧 and 哔哩哔哩, so their options show
 		// whenever any of them is on, not only with 抖音 (#473, #479).
@@ -2358,6 +2382,28 @@ func (a *app) settingsBody(c *ui.Context) {
 					dyCol.ScrollIntoView()
 				}
 				dyCol.Children(func() {
+					disclosure("pick-tabs", "精选分类管理", "选择精选页顶部显示的分类，至少保留一个", "", false, &a.settingsPickTabsOpen, func() {
+						for _, tab := range dy.Tabs {
+							row(tab.Name, "", func() {
+								shown := !slices.Contains(a.hiddenPickTabs, tab.ID)
+								last := shown && len(a.hiddenPickTabs) == len(dy.Tabs)-1
+								if ui.Switch(c.Key(fmt.Sprintf("pick-tab-%d", tab.ID)), &shown).Label(tl("显示 " + tab.Name)).Disabled(last).Changed() {
+									if shown {
+										a.setHiddenPickTabs(slices.DeleteFunc(slices.Clone(a.hiddenPickTabs), func(id int) bool { return id == tab.ID }))
+									} else {
+										a.setHiddenPickTabs(append(a.hiddenPickTabs, tab.ID))
+									}
+								}
+							})
+						}
+						if len(a.hiddenPickTabs) > 0 {
+							row("显示全部精选分类", "", func() {
+								if ui.Button(c.Key("pick-tabs-reset"), tl("恢复默认")).Clicked() {
+									a.setHiddenPickTabs(nil)
+								}
+							})
+						}
+					})
 					a.dmNotificationRows(c, row)
 					row("点赞不计入通知红点", "通知铃铛的未读数只算评论、回复与关注，下次启动生效", func() {
 						ui.Switch(c.Key("quietLikes"), &a.quietLikes).Label(tl("点赞不计入通知红点开关"))
@@ -2413,83 +2459,98 @@ func (a *app) settingsBody(c *ui.Context) {
 			}
 
 			if a.isModeEnabled(modeBili) {
-				startPageRow("biliStartPage", "B站启动默认页", "打开哔哩哔哩时默认进入的页面", "B站启动默认页选择", biliStartPages, &a.biliStartPage)
-				row("窗口模式", "多窗口模式下，点击 B 站视频会独立弹出播放窗口，可同时观看多个视频", func() {
-					cur := onOff(a.biliMultiWindow(), "多窗口", "单窗口")
-					seg("biliWindowMode", "窗口模式选择", cur, []string{"单窗口", "多窗口"}, func(v string) {
-						a.setBiliWindowMode(onOff(v == "多窗口", biliWindowModeMulti, biliWindowModeSingle))
-					})
-				})
-				autoPip := !a.biliAutoPipOff
-				row("离开播放页自动小窗", "视频、番剧或直播播放时，返回或切换页面自动弹出小窗继续播放", func() {
-					if ui.Switch(c.Key("biliAutoPip"), &autoPip).Label(tl("B站自动小窗开关")).Changed() {
-						a.biliAutoPipOff = !autoPip
-					}
-				})
-				biliAutoNext := !a.biliAutoNextOff
-				row("分 P / 番剧自动连播", "播完当前分 P 或剧集后自动播放下一集", func() {
-					if ui.Switch(c.Key("biliAutoNext"), &biliAutoNext).Label(tl("B站自动连播开关")).Changed() {
-						a.biliAutoNextOff = !biliAutoNext
-					}
-				})
-				row("B站默认清晰度", "智能：按账号权限自动选择最高画质", func() {
-					labels := make([]string, len(biliQualitySpecs))
-					for i, spec := range biliQualitySpecs {
-						labels[i] = spec.label
-					}
-					label := biliQualitySettingLabel(a.biliQuality)
-					if trSelect(c.Key("biliQuality"), &label, labels).Width(120).Label(tl("B站清晰度")).Changed() {
-						a.setBiliDefaultQuality(biliQualitySpecs[slices.Index(labels, label)].qn)
-					}
-				})
-				row("默认最高音质", "不支持杜比解码的设备可选「无损」或「192K」，也可在每个视频播放栏单独切换音质", func() {
-					labels := []string{"最高（含杜比）", "无损", "192K", "132K", "64K"}
-					tiers := []string{bili.AudioTierHighest, bili.AudioTierFLAC, bili.AudioTier192K, bili.AudioTier132K, bili.AudioTier64K}
-					cur := labels[slices.Index(tiers, bili.NormalizeAudioTier(a.biliAudioQuality))]
-					seg("biliAudioQuality", "默认最高音质", cur, labels, func(v string) {
-						a.biliAudioQuality = tiers[slices.Index(labels, v)]
-					})
-				})
-				density := func(scope, key, label string) {
-					labels := make([]string, len(biliGridSpecs))
-					cur := ""
-					norm := normalizeBiliGridDensity(a.biliDensity(scope))
-					for i, spec := range biliGridSpecs {
-						labels[i] = spec.label
-						if spec.key == norm {
-							cur = spec.label
-						}
-					}
-					seg(key, label, cur, labels, func(v string) {
-						a.setBiliDensity(scope, biliGridSpecs[slices.Index(labels, v)].key)
-					})
+				biliCol := ui.Column(c.Key("settings-mode-bili")).FillWidth()
+				if a.settingsScrollMode == modeBili.String() {
+					a.settingsScrollMode = ""
+					biliCol.ScrollIntoView()
 				}
-				row("首页卡片密度", "控制 B 站首页与热门页每行视频卡片列数", func() {
-					density("home", "biliGridDensity", "首页卡片密度选择")
-				})
-				row("动态卡片密度", "控制 B 站关注动态页每行卡片列数（默认 4 列）", func() {
-					density("dynamic", "biliDynamicGridDensity", "动态卡片密度选择")
-				})
-				for i, what := range [2]struct{ key, title, note string }{
-					{"biliRightClick", "B 站画面右键单击", "在 B 站视频画面上按一下鼠标右键"},
-					{"biliRightDouble", "B 站画面右键双击", "设了双击时，单击会稍等片刻确认不是双击"},
-				} {
-					row(what.title, what.note, func() {
-						labels, cur := make([]string, len(biliRightActions)), ""
-						for j, r := range biliRightActions {
-							labels[j] = r.label
-							if r.value == a.biliRight[i] {
-								cur = r.label
+				biliCol.Children(func() {
+					startPageRow("biliStartPage", "B站启动默认页", "打开哔哩哔哩时默认进入的页面", "B站启动默认页选择", biliStartPages, &a.biliStartPage)
+					row("窗口模式", "多窗口模式下，点击 B 站视频会独立弹出播放窗口，可同时观看多个视频", func() {
+						cur := onOff(a.biliMultiWindow(), "多窗口", "单窗口")
+						seg("biliWindowMode", "窗口模式选择", cur, []string{"单窗口", "多窗口"}, func(v string) {
+							a.setBiliWindowMode(onOff(v == "多窗口", biliWindowModeMulti, biliWindowModeSingle))
+						})
+					})
+					if a.biliMultiWindow() {
+						row("自动聚焦播放窗口", "多窗口模式下，切回 B 站时聚焦最近活跃的播放窗口，关闭后聚焦主窗口", func() {
+							cur := onOff(a.settingsSave.biliFocusMainOnReturn, "关", "开")
+							seg("biliFocusPlayerOnReturn", "自动聚焦播放窗口", cur, []string{"关", "开"}, func(v string) {
+								a.settingsSave.biliFocusMainOnReturn = v == "关"
+							})
+						})
+					}
+					autoPip := !a.biliAutoPipOff
+					row("离开播放页自动小窗", "视频、番剧或直播播放时，返回或切换页面自动弹出小窗继续播放", func() {
+						if ui.Switch(c.Key("biliAutoPip"), &autoPip).Label(tl("B站自动小窗开关")).Changed() {
+							a.biliAutoPipOff = !autoPip
+						}
+					})
+					biliAutoNext := !a.biliAutoNextOff
+					row("分 P / 番剧自动连播", "播完当前分 P 或剧集后自动播放下一集", func() {
+						if ui.Switch(c.Key("biliAutoNext"), &biliAutoNext).Label(tl("B站自动连播开关")).Changed() {
+							a.biliAutoNextOff = !biliAutoNext
+						}
+					})
+					row("B站默认清晰度", "智能：按账号权限自动选择最高画质", func() {
+						labels := make([]string, len(biliQualitySpecs))
+						for i, spec := range biliQualitySpecs {
+							labels[i] = spec.label
+						}
+						label := biliQualitySettingLabel(a.biliQuality)
+						if trSelect(c.Key("biliQuality"), &label, labels).Width(120).Label(tl("B站清晰度")).Changed() {
+							a.setBiliDefaultQuality(biliQualitySpecs[slices.Index(labels, label)].qn)
+						}
+					})
+					row("默认最高音质", "不支持杜比解码的设备可选「无损」或「192K」，也可在每个视频播放栏单独切换音质", func() {
+						labels := []string{"最高（含杜比）", "无损", "192K", "132K", "64K"}
+						tiers := []string{bili.AudioTierHighest, bili.AudioTierFLAC, bili.AudioTier192K, bili.AudioTier132K, bili.AudioTier64K}
+						cur := labels[slices.Index(tiers, bili.NormalizeAudioTier(a.biliAudioQuality))]
+						seg("biliAudioQuality", "默认最高音质", cur, labels, func(v string) {
+							a.biliAudioQuality = tiers[slices.Index(labels, v)]
+						})
+					})
+					density := func(scope, key, label string) {
+						labels := make([]string, len(biliGridSpecs))
+						cur := ""
+						norm := normalizeBiliGridDensity(a.biliDensity(scope))
+						for i, spec := range biliGridSpecs {
+							labels[i] = spec.label
+							if spec.key == norm {
+								cur = spec.label
 							}
 						}
-						if trSelect(c.Key(what.key), &cur, labels).Width(120).Label(tl(what.title)).Changed() {
-							a.biliRight[i] = biliRightActions[slices.Index(labels, cur)].value
-						}
+						seg(key, label, cur, labels, func(v string) {
+							a.setBiliDensity(scope, biliGridSpecs[slices.Index(labels, v)].key)
+						})
+					}
+					row("首页卡片密度", "控制 B 站首页与热门页每行视频卡片列数", func() {
+						density("home", "biliGridDensity", "首页卡片密度选择")
 					})
-				}
-				sponsorActive := a.sponsor.on && strings.TrimSpace(a.sponsor.server) != ""
-				disclosure("bili-sponsor", "B 站空降助手", "按社区标注跳过广告、片头片尾（SponsorBlock 协议）", onOff(sponsorActive, "已开启", "未配置"), sponsorActive, &a.settingsSponsorOpen, func() {
-					a.sponsorRows(c, row)
+					row("动态卡片密度", "控制 B 站关注动态页每行卡片列数（默认 4 列）", func() {
+						density("dynamic", "biliDynamicGridDensity", "动态卡片密度选择")
+					})
+					for i, what := range [2]struct{ key, title, note string }{
+						{"biliRightClick", "B 站画面右键单击", "在 B 站视频画面上按一下鼠标右键"},
+						{"biliRightDouble", "B 站画面右键双击", "设了双击时，单击会稍等片刻确认不是双击"},
+					} {
+						row(what.title, what.note, func() {
+							labels, cur := make([]string, len(biliRightActions)), ""
+							for j, r := range biliRightActions {
+								labels[j] = r.label
+								if r.value == a.biliRight[i] {
+									cur = r.label
+								}
+							}
+							if trSelect(c.Key(what.key), &cur, labels).Width(120).Label(tl(what.title)).Changed() {
+								a.biliRight[i] = biliRightActions[slices.Index(labels, cur)].value
+							}
+						})
+					}
+					sponsorActive := a.sponsor.on && strings.TrimSpace(a.sponsor.server) != ""
+					disclosure("bili-sponsor", "B 站空降助手", "按社区标注跳过广告、片头片尾（SponsorBlock 协议）", onOff(sponsorActive, "已开启", "未配置"), sponsorActive, &a.settingsSponsorOpen, func() {
+						a.sponsorRows(c, row)
+					})
 				})
 			}
 
@@ -2529,12 +2590,12 @@ func (a *app) settingsBody(c *ui.Context) {
 
 			if a.isModeEnabled(modeHongguo) {
 				disclosure("channel-adv", "高级 · 红果签名与设备", "直连开关、自定义签名服务与匿名设备重置", "", false, &a.settingsChanAdvOpen, func() {
-					row("红果绕过系统代理", "红果接口与视频直连", func() {
+					row("红果绕过系统代理", "浏览和播放红果短剧时不使用系统代理", func() {
 						if ui.Switch(c.Key("hgDirect"), &a.hgDirect).Label(tl("红果直连开关")).Changed() {
 							a.reconfigureHG()
 						}
 					})
-					row("红果匿名设备", "拉取异常时可重置匿名设备标识", func() {
+					row("红果匿名设备", "短剧加载失败时，可尝试重置匿名设备标识", func() {
 						b := ui.Button(c.Key("hg-reset-device"), tl(onOff(a.hgResetBusy, "重置中…", "重置")))
 						if a.hgResetBusy {
 							b.Disabled(true)

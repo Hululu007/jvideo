@@ -82,7 +82,19 @@ func (d *biliDynamicState) filter(all bool, mid int64) bool {
 	}
 	d.all, d.mid = all, mid
 	d.resetFeed()
+	d.markViewed()
 	return true
+}
+
+// markViewed clears the update dot of the UP on show, as the web does on a
+// click (#780). A portal answer landing while the UP is shown, as after 刷新,
+// can predate the visit.
+func (d *biliDynamicState) markViewed() {
+	for i := range d.ups {
+		if d.ups[i].MID == d.mid {
+			d.ups[i].Updated = false
+		}
+	}
 }
 
 func (d *biliDynamicState) resetFeed() {
@@ -307,13 +319,14 @@ func (a *app) biliLoadDynamicUps(d *biliDynamicState) {
 			d.upsLoading, d.upsLoaded = false, true
 			if err == nil {
 				d.ups = ups
+				d.markViewed()
 			}
 		})
 	}()
 }
 
 func (a *app) biliLoginRequiredCard(c *ui.Context, key, title, subtitle string) {
-	ui.Column(c.Key("bili-need-login:"+key)).Grow(1).Center().Padding(32).Gap(12).Children(func() {
+	ui.Column(c.Key("bili-need-login:" + key)).Grow(1).Center().Padding(32).Gap(12).Children(func() {
 		if biliLogo != nil {
 			ui.Image(c, biliLogo).Size(44, 44).Radius(12).Fit(ui.Cover)
 		}

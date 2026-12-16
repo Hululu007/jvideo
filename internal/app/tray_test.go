@@ -356,3 +356,148 @@ func TestPlayToggleFallsThroughFromDouyinGridAndPausedMode(t *testing.T) {
 		t.Fatalf("pauseOnScreenLock on paused Douyin video did not pause background Fanqie TTS: %+v", eng.State())
 	}
 }
+
+// #785: minimized to the tray, 切走窗口时 still decides what plays. 自动暂停
+// pauses it and coming back plays it on, unless the user paused it first;
+// 自动小窗播放 opens 小窗 in place of the tray, closed as the window comes
+// back; 不处理 pauses as the tray did. 缩到托盘时继续播放 overrides each and
+// plays on in the tray, and closing to the tray pauses without 小窗 or resume.
+func TestMinimizeToTrayFollowsBlurAction(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name                 string
+		blur                 string
+		keepPlaying, paused  bool // as the window goes
+		inTray, pip, playing bool // after going
+		playsBack            bool // after coming back
+	}{
+		{name: "自动暂停", blur: blurPause, inTray: true, playsBack: true},
+		{name: "自动暂停, paused by the user", blur: blurPause, paused: true, inTray: true},
+		{name: "自动小窗播放", blur: blurPip, pip: true, playing: true, playsBack: true},
+		{name: "自动小窗播放, nothing playing", blur: blurPip, paused: true, inTray: true},
+		{name: "不处理", blur: blurKeep, inTray: true},
+		{name: "自动暂停, keep playing", blur: blurPause, keepPlaying: true, inTray: true, playing: true, playsBack: true},
+		{name: "自动小窗播放, keep playing", blur: blurPip, keepPlaying: true, inTray: true, playing: true, playsBack: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			factory, _ := fakeTrayFactory()
+			a := withRoots(&app{pages: []*page{stub("推荐", 2)}, newTray: factory})
+			newTester(a).Frame()
+			a.minimizeToTray, a.trayKeepsPlaying, a.blurAction = true, tc.keepPlaying, tc.blur
+			if tc.paused {
+				a.toggle()
+			}
+
+			a.minimizedToTray()
+			a.leftApp() // the minimize's blur, once settled
+			if a.inTray != tc.inTray || a.pipOn != tc.pip || a.paused == tc.playing {
+				t.Fatalf("minimized: in the tray %v, 小窗 %v, paused %v", a.inTray, a.pipOn, a.paused)
+			}
+
+			if a.inTray {
+				a.showFromTray()
+			}
+			a.cameBack() // the window's focus
+			if a.inTray || a.pipOn || a.paused == tc.playsBack {
+				t.Fatalf("came back: in the tray %v, 小窗 %v, paused %v", a.inTray, a.pipOn, a.paused)
+			}
+		})
+	}
+}
+
+func TestExternalTrayRestore(t *testing.T) {
+	factory, _ := fakeTrayFactory()
+	a := withRoots(&app{pages: []*page{stub("推荐", 2)}, newTray: factory})
+	newTester(a).Frame()
+	a.minimizeToTray, a.blurAction = true, blurPause
+	a.minimizedToTray()
+	a.cameBack() // Dock activated the window without a tray click
+	if a.inTray || a.paused {
+		t.Fatal("external restore left tray or pause active")
+	}
+	a.leftApp()
+	if !a.paused {
+		t.Fatal("switching away again did not pause")
+	}
+}
+
+func TestPauseOnOpenWhileAway(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		tray, keep, want bool
+	}{
+		{"blur", false, false, true}, {"tray", true, false, true}, {"keep playing", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			factory, _ := fakeTrayFactory()
+			hp := &hgPlayer{}
+			a := withRoots(&app{
+				pages: []*page{stub("推荐", 2)}, mode: modeHongguo, newTray: factory,
+				hg: &hgApp{player: hp, stack: []*hgPage{{kind: hgPagePlayer}}},
+			})
+			a.minimizeToTray, a.trayKeepsPlaying, a.blurAction = tc.tray, tc.keep, blurPause
+			pause := a.pauseOnOpen()
+			if tc.tray {
+				a.minimizedToTray()
+			}
+			a.leftApp()
+			vp := &fakeHGVideoPlayer{}
+			hp.pl.vp = vp
+			hp.paused = pause()
+			if hp.paused != tc.want {
+				t.Fatalf("opened paused=%v, want %v", hp.paused, tc.want)
+			}
+			a.cameBack()
+			if tc.want && !vp.Playing() {
+				t.Fatal("focus did not resume the newly opened episode")
+			}
+			if pause() {
+				t.Fatal("stream opening after return still paused")
+			}
+		})
+	}
+}
+
+// #785: closing to the tray is not leaving the app: it pauses, opens no
+// 小窗 and plays nothing on as the window comes back, whatever 切走窗口时.
+func TestCloseToTrayIgnoresBlurAction(t *testing.T) {
+	t.Parallel()
+	for _, blur := range []string{blurPause, blurPip} {
+		factory, _ := fakeTrayFactory()
+		a := withRoots(&app{pages: []*page{stub("推荐", 2)}, newTray: factory})
+		newTester(a).Frame()
+		a.closeToTray, a.blurAction = true, blur
+		if !a.hideToTray() || !a.paused || a.pipOn {
+			t.Fatalf("%s: closed: paused %v, 小窗 %v", blur, a.paused, a.pipOn)
+		}
+		a.showFromTray()
+		a.cameBack()
+		if !a.paused {
+			t.Fatalf("%s: came back from a close, the video plays", blur)
+		}
+	}
+}
+
+// #744 and #785: a search result playing in the single-column list is let
+// go as the window is minimized to the tray, so 自动暂停 has nothing to play
+// on as it comes back.
+func TestMinimizeToTraySearchInline(t *testing.T) {
+	a, p, tt := singleSearchFixture(t)
+	factory, _ := fakeTrayFactory()
+	a.newTray = factory
+	searchClick(t, tt, "单列")
+	one := p.list[0]
+	ready(t, one)
+	searchClick(t, tt, "在列表中播放")
+	a.minimizeToTray, a.blurAction = true, blurPause
+
+	a.minimizedToTray()
+	if !a.inTray || a.searchInline != nil || a.blurResume != nil {
+		t.Fatalf("minimized: in the tray %v, inline %v, resume set %v", a.inTray, a.searchInline != nil, a.blurResume != nil)
+	}
+	a.showFromTray()
+	a.cameBack()
+	if a.searchInline != nil || (one.vp != nil && one.vp.Playing()) {
+		t.Fatal("came back, the let-go result plays")
+	}
+}

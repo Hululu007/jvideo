@@ -1524,7 +1524,7 @@ func (a *app) neteaseQueueDrawer(c *ui.Context, n *neteaseApp) {
 			return false
 		})
 
-	ui.Column(c.Key("netease-queue-drawer")).Absolute().Top(topBarHeight + 6).Right(14).Bottom(neteasePlayerBarH + 10).Width(360).
+	ui.Column(c.Key("netease-queue-drawer")).Absolute().Top(topBarHeight+6).Right(14).Bottom(neteasePlayerBarH+10).Width(360).
 		Radius(16).Clip().Background(pal.popover).Border(1, pal.popoverBd).
 		Shadow(0, 18, 44, -10, pal.cardShadow).ZIndex(50).Children(func() {
 		ui.Row(c).Padding(14, 16).Gap(8).AlignItems(ui.Center).Children(func() {

@@ -855,6 +855,3 @@ func TestCancelAllActiveTransfersCancelsStandaloneAndListTasks(t *testing.T) {
 		t.Fatal("cancelAllActiveTransfers should not call cancel on finished tasks")
 	}
 }
-
-
-

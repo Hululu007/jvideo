@@ -394,6 +394,7 @@ func (a *app) globalPlayPause() {
 	default:
 		return
 	}
+	a.syncNowPlaying()
 	a.syncFollowAway()
 	a.syncAwake()
 	a.redraw()
@@ -586,12 +587,19 @@ func (b *blurResumeClick) consumeClick(now time.Time) bool {
 // there is one (抖音、红果和 B 站；网易云音乐为纯音频模式，不弹小窗).
 // 小窗 open already, 后台托盘/老板键隐藏, 锁屏 and a quit are left alone.
 func (a *app) leftApp() {
-	if a.pipOn || a.stealth.hidMain || a.inTray || a.quitting || a.screenLocked {
+	// The tray decided what plays there as the window went (minimizedToTray).
+	if a.pipOn || a.stealth.hidMain || a.bossHidden || a.inTray || a.quitting || a.screenLocked {
 		return
 	}
+	a.leaveAs(a.blurAction)
+}
+
+// leaveAs does one of 切走窗口时's choices to what plays as the app is left.
+func (a *app) leaveAs(action string) {
 	a.blurClick.reset()
-	switch a.blurAction {
+	switch action {
 	case blurPause:
+		a.blurAutoPause = true
 		if a.blurResume == nil {
 			a.blurResume = a.pausePlayback()
 		}
@@ -611,6 +619,7 @@ func (a *app) leftApp() {
 			a.blurPip = a.pipOn
 		}
 	}
+	a.syncNowPlaying()
 	a.syncFollowAway()
 }
 
@@ -618,6 +627,8 @@ func (a *app) leftApp() {
 // it paused plays on, unless it plays already, and the 小窗 it opened
 // closes, the video back in the main window. What the user paused stays.
 func (a *app) cameBack() {
+	a.restoreExternalTray()
+	a.blurAutoPause = false
 	if resume := a.blurResume; resume != nil {
 		a.blurResume = nil
 		if a.playToggle() == nil {
@@ -629,6 +640,7 @@ func (a *app) cameBack() {
 		a.blurPip = false
 		a.setPip(false)
 	}
+	a.syncNowPlaying()
 	a.syncFollowAway()
 }
 
@@ -637,13 +649,14 @@ func (a *app) cameBack() {
 func (a *app) pauseOnScreenLock() {
 	a.screenLocked = true
 	a.screenLocks++
-	a.blurResume = nil
+	a.blurAutoPause, a.blurResume = false, nil
 	a.stealth.resume, a.stealth.sideResume = nil, nil
 	if a.blurPip {
 		a.blurPip = false
 		a.setPip(false)
 	}
 	a.pausePlayback()
+	a.syncNowPlaying()
 	a.syncFollowAway()
 	a.syncAwake()
 	a.redraw()
@@ -653,7 +666,18 @@ func (a *app) pauseOnScreenLock() {
 // finishes opening, even if the screen has unlocked by then.
 func (a *app) pauseOnOpen() func() bool {
 	locked, locks := a.screenLocked, a.screenLocks
-	return func() bool { return locked || locks != a.screenLocks }
+	return func() bool {
+		if locked || locks != a.screenLocks || a.bossHidden {
+			return true
+		}
+		if a.blurAutoPause {
+			if a.blurResume == nil {
+				a.blurResume = a.playToggle()
+			}
+			return true
+		}
+		return a.inTray && !a.trayKeepsPlaying
+	}
 }
 
 // releaseAllDouyinSlots releases every open Douyin video/album/live slot while
@@ -753,6 +777,7 @@ func (a *app) hibernateForTray() {
 	}
 	a.brandMenuOpen = false
 	a.split.menu = sideMenuNone
+	a.barMoreOpen = false
 	a.shareOpen, a.moreOpen, a.qualityOpen, a.speedOpen, a.volumeOpen, a.dmSettingsOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false, false, false, false
 	a.cancelLogin()
 	a.dl.open = false
@@ -1069,21 +1094,41 @@ func (a *app) trayMenuItems() []*mygo.MenuItem {
 }
 
 // minimizedToTray runs as the main window is minimized: with 最小化窗口时缩
-// 到托盘 on (#362) the window goes on to the tray, as a close does with
-// 保留到后台. 小窗 minimizes the window itself, and a quit hides it its own
-// way. Without a tray the window stays minimized.
+// 到托盘 on (#362) the window goes on to the tray. Minimizing is leaving the
+// app, so 切走窗口时 still decides what plays (#785): 自动暂停 pauses it to
+// play on as the window comes back, 自动小窗播放 opens 小窗 instead of the
+// tray, the window left minimized for 小窗 to return to. 缩到托盘时继续播放
+// overrides both and plays on in the tray; with 不处理, or nothing for 小窗
+// to play, the tray pauses as a close does. 小窗 minimizes the window
+// itself, and 老板键 and a quit hide it their own way. Without a tray the
+// window stays minimized, and the blur that follows does 切走窗口时.
 func (a *app) minimizedToTray() {
-	if !a.minimizeToTray || a.pipOn || a.quitting || a.inTray {
+	if !a.minimizeToTray || a.pipOn || a.bossHidden || a.quitting || a.inTray {
 		return
 	}
+	follow := !a.trayKeepsPlaying
+	if follow && a.blurAction == blurPip {
+		if a.leaveAs(blurPip); a.pipOn {
+			return
+		}
+	}
+	if follow && a.blurAction == blurPause {
+		if !a.hideToTrayWithMode(true, true) {
+			return
+		}
+		a.leaveAs(blurPause)
+		return
+	}
+	a.blurAutoPause, a.blurResume = false, nil
 	a.hideToTrayWithMode(a.trayKeepsPlaying, true)
 }
 
 // hideToTray hides the window (and macOS Dock icon) behind a tray icon whose
 // click restores the app and whose menu quits. Unless 缩到托盘时继续播放 is on,
 // it hibernates all heavy resources to keep idle footprint minimal.
-func (a *app) hideToTray() {
-	a.hideToTrayWithMode(a.trayKeepsPlaying, false)
+func (a *app) hideToTray() bool {
+	a.blurAutoPause, a.blurResume = false, nil
+	return a.hideToTrayWithMode(a.trayKeepsPlaying, false)
 }
 
 func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
@@ -1123,10 +1168,12 @@ func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
 			a.win.Hide()
 			mygo.App.Dock.Hide()
 		}
+		a.syncNowPlaying()
 		a.syncFollowAway()
 		return true
 	}
 	a.hibernateForTray()
+	a.syncNowPlaying()
 	a.syncFollowAway()
 	if a.win != nil {
 		a.win.Hide()
@@ -1136,8 +1183,45 @@ func (a *app) hideToTrayWithMode(keepPlaying, requireTray bool) bool {
 	return true
 }
 
+// A Dock can restore or activate the window without a tray click.
+// Never call Show or Focus from inside those notifications.
+func (a *app) restoreExternalTray() {
+	if !a.inTray || a.bossHidden || a.quitting || (a.win != nil && (!a.win.IsVisible() || a.win.IsMinimized())) {
+		return
+	}
+	wasHibernated := a.inTray && a.trayHibernated
+	a.setInTray(false)
+	a.trayHibernated = false
+	a.cancelTrayMemoryTrim()
+	if a.win != nil {
+		mygo.App.Dock.Show()
+	}
+	a.awayMainOff = false
+	a.awayMainMin = a.win != nil && a.win.IsMinimized()
+	a.syncFollowAway()
+	if a.trayDropOnShow && !a.alwaysShowTray {
+		a.trayDropOnShow = false
+		if a.trayDMUnread() > 0 {
+			a.trayDMOnly = true
+			if a.tray != nil {
+				a.tray.SetToolTip(a.trayToolTip())
+			}
+		} else {
+			a.destroyTray()
+		}
+	} else if a.tray != nil {
+		a.tray.SetToolTip(a.trayToolTip())
+	}
+	if wasHibernated {
+		a.resumeFromTray()
+	} else {
+		a.syncNowPlaying()
+	}
+}
+
 func (a *app) showFromTray() {
 	wasHibernated := a.inTray && a.trayHibernated
+	a.bossHidden = false
 	a.setInTray(false)
 	a.trayHibernated = false
 	a.cancelTrayMemoryTrim()
@@ -1167,6 +1251,7 @@ func (a *app) showFromTray() {
 	if wasHibernated {
 		a.resumeFromTray()
 	} else {
+		a.syncNowPlaying()
 		a.redraw()
 	}
 }
@@ -1196,6 +1281,7 @@ func (a *app) resumeFromTray() {
 			a.fill()
 		}
 	}
+	a.syncNowPlaying()
 	a.redraw()
 }
 
@@ -1214,6 +1300,8 @@ func (a *app) toggleBossHide() {
 		a.showFromTray()
 		return
 	}
+	a.bossHidden = true
 	a.pausePlayback()
 	a.hideToTrayWithMode(false, false)
+	a.syncNowPlaying()
 }

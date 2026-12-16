@@ -1505,7 +1505,7 @@ func TestMFServerNotFoundLogIncludesURLAndListenAddr(t *testing.T) {
 		"MF server not found:",
 		"url=" + pu,
 		"listen=" + localProxy.listenAddr(),
-		"requests=0",
+		"requests=0 media_requests=0",
 		"system_proxy=(",
 		"locator_calls=",
 		"self_probe=(ok)",
@@ -1619,7 +1619,6 @@ func TestStreamProxyLoopbackSelfProbeFallback(t *testing.T) {
 		_ = ln6.Close()
 
 		var opened []net.Listener
-		var attempts int
 		p := &streamProxy{
 			routes: make(map[string]*proxyRoute),
 			client: upstream.Client(),
@@ -1631,8 +1630,7 @@ func TestStreamProxyLoopbackSelfProbeFallback(t *testing.T) {
 				return ln, err
 			},
 			probeFn: func(addr string) error {
-				attempts++
-				if attempts <= 2 {
+				if !strings.HasPrefix(addr, "[::1]:") {
 					return errors.New("ipv4 loopback blocked")
 				}
 				return probeLoopbackProxy(addr, time.Second)

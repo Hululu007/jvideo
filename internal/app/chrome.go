@@ -850,7 +850,7 @@ func dockActionRow(c *ui.Context, key string, icon *ui.SVG, text, accessLabel st
 	b.Children(func() {
 		ui.Icon(c, icon).Size(22, 22).TextColor(color).AnimatePose(ui.Pose{Scale: iconScale}, ui.Snappy)
 		if badge > 0 {
-			ui.Box(c.Key(key+"-badge")).Absolute().Top(onOff(look.stacked, float32(3), 4)).Left(22).MinWidth(15).Height(15).PaddingX(4).Radius(8).
+			ui.Box(c.Key(key + "-badge")).Absolute().Top(onOff(look.stacked, float32(3), 4)).Left(22).MinWidth(15).Height(15).PaddingX(4).Radius(8).
 				Background(pal.accent).Center().
 				HitTest(func(float32, float32, ui.Rect) bool { return false }).
 				Children(func() {

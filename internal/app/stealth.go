@@ -181,6 +181,7 @@ func (a *app) stealthApply(w stealthWindow, main stealthMain, p mygo.Point, hold
 		keepPaused := a.inTray || a.quitting || a.screenLocked || (w != nil && w.IsMinimized())
 		a.stealthRestorePlayback(keepPaused)
 	}
+	a.syncNowPlaying()
 	a.syncFollowAway()
 	a.redraw()
 }
