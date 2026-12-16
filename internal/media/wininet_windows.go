@@ -37,14 +37,17 @@ func SyncLoopbackProxy() {
 }
 
 const (
-	openPreconfig       = 0
-	optionRefresh       = 37
-	optionPerConnection = 75
-	perConnFlags        = 1
-	perConnProxyServer  = 2
-	perConnProxyBypass  = 3
-	proxyTypeDirect     = 1
-	proxyTypeProxy      = 2
+	openPreconfig         = 0
+	optionRefresh         = 37
+	optionPerConnection   = 75
+	perConnFlags          = 1
+	perConnProxyServer    = 2
+	perConnProxyBypass    = 3
+	perConnAutoConfigURL  = 4
+	proxyTypeDirect       = 1
+	proxyTypeProxy        = 2
+	proxyTypeAutoProxyURL = 4
+	proxyTypeAutoDetect   = 8
 )
 
 // INTERNET_PER_CONN_OPTIONW's union holds a DWORD, LPWSTR or FILETIME.
@@ -67,8 +70,22 @@ func (h *winINetSession) apply(c loopbackProxyConfig) error {
 		if *h == 0 {
 			return nil
 		}
-		// Reload the active connection on the original PRECONFIG handle.
-		// Closing alone would leave the process override in place.
+		// INTERNET_OPTION_REFRESH alone does not clear a process-wide
+		// INTERNET_OPTION_PER_CONNECTION_OPTION override on Windows; restore
+		// the current system proxy settings onto the handle first, then
+		// refresh and close it.
+		s, _ := readInternetProxySettings()
+		var pins runtime.Pinner
+		defer pins.Unpin()
+		options, err := restoreProxyOptions(s, &pins)
+		if err != nil {
+			return err
+		}
+		list := internetOptionList{count: uint32(len(options)), options: &options[0]}
+		list.size = uint32(unsafe.Sizeof(list))
+		if err := h.set(optionPerConnection, unsafe.Pointer(&list), uintptr(list.size)); err != nil {
+			return err
+		}
 		if err := h.set(optionRefresh, nil, 0); err != nil {
 			return err
 		}
@@ -109,6 +126,37 @@ func proxyOptions(c loopbackProxyConfig, pins *runtime.Pinner) ([3]internetOptio
 	opts := [3]internetOption{{perConnFlags, proxyTypeDirect | proxyTypeProxy}, {key: perConnProxyServer}, {key: perConnProxyBypass}}
 	for i, s := range []string{c.server, c.bypass} {
 		p, err := windows.UTF16PtrFromString(s)
+		if err != nil {
+			return opts, err
+		}
+		pins.Pin(p) // The union's integer representation hides the pointer from Go.
+		opts[i+1].value = uint64(uintptr(unsafe.Pointer(p)))
+	}
+	return opts, nil
+}
+
+func restoreProxyOptions(s internetProxySettings, pins *runtime.Pinner) ([4]internetOption, error) {
+	flags := uint64(proxyTypeDirect)
+	if s.server != "" {
+		flags |= proxyTypeProxy
+	}
+	if s.pac != "" {
+		flags |= proxyTypeAutoProxyURL
+	}
+	if s.detect {
+		flags |= proxyTypeAutoDetect
+	}
+	opts := [4]internetOption{
+		{perConnFlags, flags},
+		{key: perConnProxyServer},
+		{key: perConnProxyBypass},
+		{key: perConnAutoConfigURL},
+	}
+	for i, val := range []string{s.server, s.override, s.pac} {
+		if val == "" {
+			continue
+		}
+		p, err := windows.UTF16PtrFromString(val)
 		if err != nil {
 			return opts, err
 		}
