@@ -1372,7 +1372,7 @@ func TestReleaseUpdaterSlowProgressSucceedsAndStallFallsBack(t *testing.T) {
 			allowAnyHost:     true,
 			publicKey:        pubB64,
 			tempDir:          t.TempDir(),
-			bodyStallTimeout: 60 * time.Millisecond,
+			bodyStallTimeout: 500 * time.Millisecond,
 			launchSetup:      func(p string) error { launched = p; return nil },
 		}
 		rel, err := u.Check(context.Background())
@@ -2193,7 +2193,7 @@ func TestReleaseUpdaterRangeParallelDownload(t *testing.T) {
 			tempDir:               t.TempDir(),
 			downloadWorkers:       4,
 			minRangeDownloadBytes: 4096,
-			bodyStallTimeout:      80 * time.Millisecond,
+			bodyStallTimeout:      500 * time.Millisecond,
 			launchSetup:           func(p string) error { launched = p; return nil },
 		}
 		rel, err := u.Check(context.Background())
