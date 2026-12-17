@@ -7,7 +7,6 @@ import (
 	"github.com/egoist/mygo/ui"
 
 	"douyin/internal/fq"
-	"douyin/internal/fq/tts"
 )
 
 // Jvideo glue for MyFanqie: the pieces upstream (margbug01/MyDouyin) keeps in
@@ -89,19 +88,6 @@ func (a *app) fqClose() {
 	a.fq = nil
 }
 
-func (a *app) fqTTSEnsureEngine(f *fqApp) *tts.Engine {
-	opts := a.fqTTSEngineOptions(f)
-	if f.tts.engine == nil {
-		f.tts.engine = tts.NewEngine(opts)
-	} else {
-		f.tts.engine.Reconfigure(opts)
-	}
-	// NewEngine treats zero in its options as full volume.
-	vol, _ := a.sound(modeFanqie)
-	f.tts.engine.SetVolume(vol)
-	return f.tts.engine
-}
-
 // fqTTSPlaying reports whether MyFanqie's read-aloud TTS engine is actively
 // playing (or synthesizing) and not paused.
 func (a *app) fqTTSPlaying() bool {
@@ -160,9 +146,12 @@ func firstNonEmptyStr(xs ...string) string {
 type fqSavedPrefs struct {
 	fqCommentsLayout      string
 	fqParaBubblesOff      bool
+	hgNewKind             hgNewKindFilter
+	hgRankContent         string
 	hgTrackWaterfall      bool   // Hongguo track layout preference persisted across restarts (#509)
 	biliWindowMode        string // Bilibili video window mode persisted across restarts (#541)
 	biliFocusMainOnReturn bool
+	biliNoHoverPreview    bool
 	biliWindowSize        [2]int // last normal video window size in DIPs
 }
 

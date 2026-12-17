@@ -96,6 +96,7 @@ func (s settings) equal(other settings) bool {
 		s.LiveQuality == other.LiveQuality &&
 		s.Volume == other.Volume &&
 		s.PlaybackSpeed == other.PlaybackSpeed &&
+		s.DouyinDoubleClick == other.DouyinDoubleClick &&
 		maps.Equal(s.ModeSpeeds, other.ModeSpeeds) &&
 		s.VolumeStepPercent == other.VolumeStepPercent &&
 		s.SpeedStep == other.SpeedStep &&
@@ -142,6 +143,7 @@ func (s settings) equal(other settings) bool {
 		s.BiliWatchLayout == other.BiliWatchLayout &&
 		normalizeBiliWindowMode(s.BiliWindowMode) == normalizeBiliWindowMode(other.BiliWindowMode) &&
 		s.BiliFocusMainOnReturn == other.BiliFocusMainOnReturn &&
+		s.BiliNoHoverPreview == other.BiliNoHoverPreview &&
 		s.BiliWindowSize == other.BiliWindowSize &&
 		s.BiliRightClick == other.BiliRightClick &&
 		s.BiliRightDouble == other.BiliRightDouble &&
@@ -157,6 +159,8 @@ func (s settings) equal(other settings) bool {
 		d1 == d2 &&
 		s.HGSignerURL == other.HGSignerURL &&
 		s.HGSignerToken == other.HGSignerToken &&
+		s.HGNewKind == other.HGNewKind &&
+		s.HGRankContent == other.HGRankContent &&
 		s.HGSourceReader == other.HGSourceReader &&
 		s.HGDenseGrid == other.HGDenseGrid &&
 		s.HGTrackWaterfall == other.HGTrackWaterfall &&
@@ -457,6 +461,7 @@ func (a *app) loadSettings(file string) {
 	a.biliWatchLayout = normalizeBiliWatchLayout(s.BiliWatchLayout)
 	a.settingsSave.biliWindowMode = normalizeBiliWindowMode(s.BiliWindowMode)
 	a.settingsSave.biliFocusMainOnReturn = s.BiliFocusMainOnReturn
+	a.settingsSave.biliNoHoverPreview = s.BiliNoHoverPreview
 	a.settingsSave.biliWindowSize = s.BiliWindowSize
 	a.biliRight = [2]biliRightAction{parseBiliRightAction(s.BiliRightClick), parseBiliRightAction(s.BiliRightDouble)}
 	a.biliDrawerW = max(0, s.BiliDrawerWidth)
@@ -471,6 +476,17 @@ func (a *app) loadSettings(file string) {
 	a.hgSignerToken = strings.TrimSpace(s.HGSignerToken)
 	a.hgSourceReader = s.HGSourceReader
 	a.hgDenseGrid = s.HGDenseGrid
+	if s.HGNewKind < 0 || s.HGNewKind > int(hgNewKindComic) {
+		s.HGNewKind = 0
+	}
+	// Content IDs accepted by the Hongguo SDK's ShortRankQuery.
+	switch s.HGRankContent {
+	case "all", "human", "comic_series_rank", "ai_playlet", "series_album":
+	default:
+		s.HGRankContent = ""
+	}
+	a.settingsSave.hgNewKind = hgNewKindFilter(s.HGNewKind)
+	a.settingsSave.hgRankContent = s.HGRankContent
 	a.settingsSave.hgTrackWaterfall = s.HGTrackWaterfall
 	if a.hg != nil {
 		a.hg.trackWaterfall = s.HGTrackWaterfall
@@ -489,6 +505,10 @@ func (a *app) loadSettings(file string) {
 		a.speeds[m] = clampSpeed(sp)
 	}
 	a.defaultSpeeds = [modeCount]float64{}
+	a.douyinDoubleClick = dyDoubleClick(s.DouyinDoubleClick)
+	if a.douyinDoubleClick < doubleLike || a.douyinDoubleClick > doubleNone {
+		a.douyinDoubleClick = doubleLike
+	}
 	if s.DouyinDefaultSpeed > 0 && !math.IsNaN(s.DouyinDefaultSpeed) && !math.IsInf(s.DouyinDefaultSpeed, 0) {
 		a.defaultSpeeds[modeDouyin] = clampSpeed(s.DouyinDefaultSpeed)
 		a.speeds[modeDouyin] = a.defaultSpeeds[modeDouyin]
@@ -622,6 +642,7 @@ func (a *app) current() settings {
 		LiveQuality:            a.liveQuality,
 		Volume:                 a.volume,
 		PlaybackSpeed:          playbackSpeed,
+		DouyinDoubleClick:      int(a.douyinDoubleClick),
 		DouyinDefaultSpeed:     a.defaultSpeedOf(modeDouyin),
 		BiliDefaultSpeed:       a.defaultSpeedOf(modeBili),
 		ModeSpeeds:             a.modeSpeeds(),
@@ -667,6 +688,7 @@ func (a *app) current() settings {
 		BiliWatchLayout:        normalizeBiliWatchLayout(a.biliWatchLayout),
 		BiliWindowMode:         a.biliWindowModeValue(),
 		BiliFocusMainOnReturn:  a.settingsSave.biliFocusMainOnReturn,
+		BiliNoHoverPreview:     a.settingsSave.biliNoHoverPreview,
 		BiliWindowSize:         a.settingsSave.biliWindowSize,
 		BiliRightClick:         string(a.biliRight[0]),
 		BiliRightDouble:        string(a.biliRight[1]),
@@ -681,6 +703,8 @@ func (a *app) current() settings {
 		HGDirect:               &hgDirect,
 		HGSignerURL:            strings.TrimSpace(a.hgSignerURL),
 		HGSignerToken:          strings.TrimSpace(a.hgSignerToken),
+		HGNewKind:              int(a.settingsSave.hgNewKind),
+		HGRankContent:          a.settingsSave.hgRankContent,
 		HGSourceReader:         a.hgSourceReader,
 		HGDenseGrid:            a.hgDenseGrid,
 		HGTrackWaterfall:       a.hgTrackWaterfallValue(),
@@ -922,9 +946,6 @@ func (a *app) saveSettingsAt(now time.Time, force bool) time.Duration {
 	a.settingsPendingValid = false
 	return 0
 }
-
-// qualityChoices are the settings dialog's definitions, Douyin's pick first.
-var qualityChoices = []string{"智能", "4K", "2K", "1080P", "720P", "540P"}
 
 var hgQualityChoices = []string{"智能", "1080P", "720P", "540P"}
 
@@ -2415,14 +2436,23 @@ func (a *app) settingsBody(c *ui.Context) {
 						}
 					})
 					startPageRow("startPage", "抖音启动默认页", "打开抖音时默认进入的页面，选「推荐」直接播放第一个视频", "启动默认页选择", douyinStartPages, &a.startPage)
-					q := a.quality
-					if q == "" {
-						q = "智能"
+					qualityRow := func(key, title, label, cur string, choices []string, set func(string)) {
+						row(title, "所选档位不可用时优先选择较低档位，播放栏显示实际档位", func() {
+							if cur == "" {
+								cur = "智能"
+							}
+							if trSelect(c.Key(key), &cur, choices).Width(140).Label(tl(label)).Changed() {
+								set(cur)
+							}
+						})
 					}
-					row("抖音默认清晰度", "智能：按网速自动选择", func() {
-						if trSelect(c.Key("quality"), &q, qualityChoices).Width(120).Label(tl("清晰度")).Changed() {
-							a.setQuality(q)
-						}
+					qualityRow("douyinQuality", "视频清晰度", "视频清晰度选择", a.quality, qualityChoices, a.setQuality)
+					qualityRow("douyinLiveQuality", "直播清晰度", "直播清晰度选择", a.liveQuality, dyLiveQualityChoices, a.setLiveQuality)
+					row("双击视频画面", "仅影响鼠标左键，双击空格仍为点赞", func() {
+						labels := []string{doubleLike: "点赞", doubleFullscreen: "全屏", doublePlayPause: "播放/暂停", doubleNone: "无"}
+						seg("douyinDoubleClick", "双击视频画面", labels[a.douyinDoubleClick], labels, func(v string) {
+							a.douyinDoubleClick = dyDoubleClick(slices.Index(labels, v))
+						})
 					})
 				})
 			}
@@ -2529,6 +2559,15 @@ func (a *app) settingsBody(c *ui.Context) {
 					})
 					row("动态卡片密度", "控制 B 站关注动态页每行卡片列数（默认 4 列）", func() {
 						density("dynamic", "biliDynamicGridDensity", "动态卡片密度选择")
+					})
+					row("视频卡片悬停预览", "鼠标停在封面上时静音播放视频片段", func() {
+						on := !a.settingsSave.biliNoHoverPreview
+						if ui.Switch(c.Key("biliHoverPreview"), &on).Label(tl("视频卡片悬停预览开关")).Changed() {
+							a.settingsSave.biliNoHoverPreview = !on
+							if !on && a.bili != nil {
+								a.bili.stopPreview()
+							}
+						}
 					})
 					for i, what := range [2]struct{ key, title, note string }{
 						{"biliRightClick", "B 站画面右键单击", "在 B 站视频画面上按一下鼠标右键"},
@@ -2831,6 +2870,9 @@ func (a *app) settingsBody(c *ui.Context) {
 					}
 					if ui.Button(c.Key("diag-copy"), tl("复制")).Clicked() {
 						a.copyDiagnostics()
+					}
+					if ui.Button(c.Key("github-home"), tl("GitHub 主页")).Clicked() {
+						a.openInBrowser("https://github.com/deepfry666/jvideo")
 					}
 				})
 			})

@@ -1576,7 +1576,7 @@ func loadOnListEnd(list *ui.ListState, enabled bool, more func()) {
 }
 
 func (a *app) fqListFooter(c *ui.Context, key string, loading, loaded bool, count int, hasMore bool, errMsg, emptyText string, onMore, onRetry func()) {
-	ui.Column(c.Key("fq-foot:"+key)).Padding(16, 16, 32, 16).AlignItems(ui.Center).Gap(8).Children(func() {
+	foot := ui.Column(c.Key("fq-foot:"+key)).Padding(16, 16, 32, 16).AlignItems(ui.Center).Gap(8).Children(func() {
 		if errMsg != "" {
 			a.fqErrorBanner(c, key, errMsg, onRetry)
 			return
@@ -1594,6 +1594,9 @@ func (a *app) fqListFooter(c *ui.Context, key string, loading, loaded bool, coun
 			ui.Text(c, tl("没有更多了")).FontSize(12).TextColor(pal.faint)
 		}
 	})
+	if onMore != nil {
+		a.footPager("fq:"+key).load(c, foot, count, hasMore && !loading && errMsg == "", onMore)
+	}
 }
 
 func (a *app) fqErrorBanner(c *ui.Context, key, msg string, onRetry func()) {

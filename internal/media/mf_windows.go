@@ -276,6 +276,7 @@ type Live struct {
 	// split plays the sound of a stream the proxy split (SplitAudio); nil
 	// while Media Foundation plays it with the picture.
 	split         *splitAudio
+	restored      bool // native player took over from split audio
 	restore       *nativeRestore
 	restoreFailed bool
 	restoreErr    error
@@ -483,7 +484,8 @@ func (l *Live) StandbyPlayer() *ui.VideoPlayer {
 	if l.closed || l.restore == nil {
 		return nil
 	}
-	return l.restore.vp
+	vp, _ := l.restore.vp.(*ui.VideoPlayer)
+	return vp
 }
 
 // Restoring reports whether Live is currently warming up a fallback native
@@ -505,13 +507,18 @@ func (l *Live) RestoreErr() error {
 	return l.restoreErr
 }
 
-// Sync applies deferred seeks once Media Foundation has loaded metadata and
-// settles seeking state as the playhead reaches its target.
+// A split video (including its native replacement) can report a duration
+// before MF presents its opening picture at zero (#849). Other streams may
+// be audio only and never present a picture (#437).
+func (l *Live) seekOnMetadata() bool { return l.split == nil && !l.restored }
+
+// Sync applies deferred seeks and settles them as the playhead advances.
 func (l *Live) Sync() {
 	if !l.lockOpen() {
 		return
 	}
-	pending, hasSplit := l.hasPending, l.split != nil
+	hasSplit := l.split != nil
+	metadata := l.hasPending && l.seekOnMetadata()
 	needPos := l.seeking || hasSplit || l.heldCheck
 	wasParked := hasSplit && l.split.parked
 	vp := l.unlockPinned()
@@ -525,7 +532,8 @@ func (l *Live) Sync() {
 		unseen = video.Unseen(native)
 	}
 	vpReady := vp.Ready()
-	ready := pending && (vpReady || vp.Duration() > 0)
+	// Unseen requires MF's loaded-data event even without a window.
+	ready := vpReady || unseen || metadata && vp.Duration() > 0
 	var (
 		pos         time.Duration
 		dur         time.Duration
@@ -787,7 +795,7 @@ func (l *Live) Pause() {
 		return
 	}
 	l.paused = true
-	var rvp *ui.VideoPlayer
+	var rvp windowsPlayer
 	if l.restore != nil {
 		rvp = l.restore.vp
 	}
@@ -903,7 +911,7 @@ func (l *Live) Seek(at time.Duration) {
 	if !l.lockOpen() {
 		return
 	}
-	var rvp *ui.VideoPlayer
+	var rvp windowsPlayer
 	restoring := l.restore != nil
 	if restoring {
 		rvp = l.restore.vp
@@ -916,11 +924,11 @@ func (l *Live) Seek(at time.Duration) {
 		var rDur time.Duration
 		var pic uint64
 		if rvp != nil {
-			rReady, rDur = rvp.Ready(), rvp.Duration()
-			if rReady || rDur > 0 {
-				if rDur > 0 {
-					at = min(at, max(0, rDur-time.Millisecond))
-				}
+			rReady, rDur = restorePlayerReady(rvp), rvp.Duration()
+			if rDur > 0 {
+				at = min(at, max(0, rDur-time.Millisecond))
+			}
+			if rReady {
 				pic = rvp.PictureCount()
 			}
 		} else if dur := vp.Duration(); dur > 0 {
@@ -934,7 +942,7 @@ func (l *Live) Seek(at time.Duration) {
 		}
 		r := l.restore
 		r.target = at
-		doSeek := rvp != nil && r.vp == rvp && (rReady || rDur > 0)
+		doSeek := rvp != nil && r.vp == rvp && rReady
 		if doSeek {
 			r.sought = true
 			r.soughtAt = now
@@ -987,15 +995,15 @@ func (l *Live) Seek(at time.Duration) {
 			}
 		}
 	}
-	pending := !ready && dur == 0
-	if pending {
+	ready = ready || l.seekOnMetadata() && dur > 0
+	if !ready {
 		l.pendingSeek = at
 	}
-	l.hasPending = pending
+	l.hasPending = !ready
 	l.seeking, l.seekTarget, l.seekSince = true, at, now
-	l.heldCheck, l.seekPictures = !pending, pictures
+	l.heldCheck, l.seekPictures = ready, pictures
 	l.mu.Unlock()
-	if !pending {
+	if ready {
 		vp.Seek(at)
 	}
 }
@@ -1070,7 +1078,7 @@ func (l *Live) SetLoop(loop bool) {
 			l.split.p.Play()
 		}
 	}
-	var rvp *ui.VideoPlayer
+	var rvp windowsPlayer
 	if l.restore != nil {
 		rvp = l.restore.vp
 	}
@@ -1247,7 +1255,7 @@ func (l *Live) Close() error {
 	fallback := l.fallback
 	l.fallback = nil
 	l.vp, l.split, l.cancelRoute, l.route, l.diagRoute = nil, nil, nil, nil, nil
-	var restoreVP *ui.VideoPlayer
+	var restoreVP windowsPlayer
 	if l.restore != nil {
 		restoreVP = l.restore.vp
 		l.restore = nil

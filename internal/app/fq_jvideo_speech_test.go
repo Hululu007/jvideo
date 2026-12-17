@@ -14,7 +14,7 @@ func TestJvideoSpeechUpgrade(t *testing.T) {
 	for _, tc := range []struct{ name, profile, want string }{
 		{"default", `{}`, tts.ProviderSystem},
 		{"legacy-default", `{"fqTTS":{"fanqieTone":"51","speed":1.25,"openAIBaseURL":"https://unused.invalid"}}`, tts.ProviderSystem},
-		{"legacy-explicit", `{"fqTTS":{"provider":"fanqie","fanqieTone":"80","systemVoice":"Local"}}`, tts.ProviderSystem},
+		{"fanqie-official", `{"fqTTS":{"provider":"fanqie","fanqieTone":"80","systemVoice":"Local"}}`, tts.ProviderFanqie},
 		{"system", `{"fqTTS":{"provider":"system","systemVoice":"Local"}}`, tts.ProviderSystem},
 		{"custom", `{"fqTTS":{"provider":"openai","openAIBaseURL":"http://127.0.0.1:8880/v1","openAIModel":"chosen","openAIVoice":"reader","fallbackSystem":false}}`, tts.ProviderOpenAI},
 	} {
@@ -32,8 +32,13 @@ func TestJvideoSpeechUpgrade(t *testing.T) {
 				}
 				a.fqTTS.cacheDir = filepath.Join(dir, "cache")
 				opts := a.fqTTSEngineOptions(&fqApp{})
-				if got := opts.Primary.ID(); got != tc.want {
-					t.Fatalf("engine uses %q", got)
+				wantEngine := tc.want
+				if tc.want == tts.ProviderFanqie {
+					// Without an initialized fq.Service, options fall back to system primary.
+					wantEngine = tts.ProviderSystem
+				}
+				if got := opts.Primary.ID(); got != wantEngine {
+					t.Fatalf("engine uses %q, want %q", got, wantEngine)
 				}
 				switch tc.name {
 				case "custom":
@@ -44,7 +49,7 @@ func TestJvideoSpeechUpgrade(t *testing.T) {
 					if opts.Speed != 1.25 {
 						t.Fatal("lost speed")
 					}
-				case "system", "legacy-explicit":
+				case "system", "fanqie-official":
 					if opts.Voice != "Local" {
 						t.Fatal("lost system voice")
 					}
@@ -58,8 +63,8 @@ func TestJvideoSpeechUpgrade(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if bytes.Contains(b, []byte("fanqieTone")) || bytes.Contains(b, []byte(`"provider": "fanqie"`)) {
-						t.Fatal("obsolete provider exported")
+					if bytes.Contains(b, []byte(`"fanqieTone":`)) {
+						t.Fatal("obsolete fanqieTone field exported")
 					}
 				}
 			}
@@ -68,7 +73,10 @@ func TestJvideoSpeechUpgrade(t *testing.T) {
 }
 
 func TestJvideoSpeechSources(t *testing.T) {
-	if len(fqTTSProviderChoices) != 2 || fqTTSProviderChoices[0].value != tts.ProviderSystem || fqTTSProviderChoices[1].value != tts.ProviderOpenAI {
+	if len(fqTTSProviderChoices) != 3 ||
+		fqTTSProviderChoices[0].value != tts.ProviderFanqie ||
+		fqTTSProviderChoices[1].value != tts.ProviderSystem ||
+		fqTTSProviderChoices[2].value != tts.ProviderOpenAI {
 		t.Fatalf("unexpected speech sources: %v", fqTTSProviderChoices)
 	}
 }
@@ -119,7 +127,7 @@ func TestJvideoSpeechRestoreCancelsOldProvider(t *testing.T) {
 	}
 	a.fqTTSEngineOptions(a.fq).OnState(tts.State{ChapterDone: true, BookID: "book", ItemID: "chapter"})
 	chapterDone := <-a.posted
-	if _, err := a.restoreSettings([]byte(`{"format":"jvideo-settings","version":1,"appVersion":"0.7.0","settings":{"muted":true,"fqTTS":{"provider":"fanqie","fanqieTone":"51"}}}`)); err != nil {
+	if _, err := a.restoreSettings([]byte(`{"format":"jvideo-settings","version":1,"appVersion":"0.7.0","settings":{"muted":true,"fqTTS":{"provider":"system"}}}`)); err != nil {
 		t.Fatal(err)
 	}
 	// Even a delayed completion from the previous player must not prefetch.

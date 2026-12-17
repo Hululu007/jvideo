@@ -97,6 +97,7 @@ type biliReplyThread struct {
 	loading bool
 	err     string
 	gen     int
+	auto    autoPager
 }
 
 func (th *biliReplyThread) appendUnique(items []bili.Comment) {
@@ -799,6 +800,9 @@ func (a *app) biliApplyVolume(gain float64, muted bool) {
 	if a.bili.player != nil {
 		a.bili.player.applyVolume(gain, muted)
 	}
+	if pv := a.bili.preview; pv != nil {
+		pv.player.applyVolume(gain, muted || !pv.sound)
+	}
 	for _, w := range a.bili.windows {
 		if w != nil && w.player != nil {
 			w.player.applyVolume(w.sound())
@@ -880,17 +884,13 @@ func (a *app) biliNewVideoPlayer(b *biliApp, owner *biliWindow, v bili.Video, re
 		}
 	}
 
-	drawerTab := biliDrawerTabComments
-	if pl != nil {
-		drawerTab = biliDrawerTabPlaylist
-	}
 	bp := &biliPlayer{
 		owner:        owner,
 		video:        v,
 		detail:       bili.VideoDetail{Video: v},
 		playlist:     pl,
-		drawerTab:    drawerTab,
-		autoTab:      pl == nil && keepDrawerFrom == nil,
+		drawerTab:    biliDrawerTabComments,
+		autoTab:      keepDrawerFrom == nil,
 		activeSubIdx: -1,
 		wantQN:       cmp.Or(biliPreferredQN(b), a.biliQuality),
 		resume:       max(0, resume),
@@ -2660,7 +2660,7 @@ func (a *app) biliStage(c *ui.Context, b *biliApp, bp *biliPlayer, attachFooter 
 			top, height := a.danmakuBand(bp.pl.vp, bounds)
 			ui.Box(c.Key("bili-danmaku-band")).Absolute().Top(top).Left(0).Right(0).Height(height).PassThrough().Children(func() {
 				a.danmakuLayer(c, a.biliDanmakuLayerKey(bw), !bp.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-					if overBar || bp.hud.overlayHovered {
+					if overBar || bp.hud.overlayHovered || !wantControls { // a hidden cursor holds none (#889)
 						pt = dmPointer{}
 					}
 					return a.biliFly(bp, w, h, late, pt)

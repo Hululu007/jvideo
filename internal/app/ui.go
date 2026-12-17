@@ -543,6 +543,10 @@ func (a *app) view(c *ui.Context) {
 		onArrow(c, ui.KeyDown, false, func() { a.neteaseStepTrack(1) })
 		onArrow(c, ui.KeyUp, false, func() { a.neteaseStepTrack(-1) })
 	}
+	if a.autoScroll.on() {
+		// Before the page's Esc, which would go back too.
+		c.OnShortcut(0, ui.KeyEscape, a.autoScroll.stop)
+	}
 	c.OnShortcut(0, ui.KeyEscape, func() {
 		if a.biliCloseChaptersOnEscape() {
 			return
@@ -587,6 +591,7 @@ func (a *app) view(c *ui.Context) {
 	themed.Children(func() {
 		root := ui.Box(c).Fill().Font(t.Font)
 		a.dragTrack.watch(root)
+		root.ObserveInput(func(ev ui.InputEvent) { a.autoScrollInput(c, ev) })
 		shortVideoBlocked := modalOpen || textFocused
 		if toggle := a.playPause(modalOpen || textFocused, shortVideoBlocked); toggle != nil {
 			// 播放/暂停 works wherever the focus is, as in MySpotify: on the box
@@ -639,6 +644,8 @@ func (a *app) view(c *ui.Context) {
 				f.order.rank(p, nil, true)
 			}
 			if a.theater && p.plays() { // 网页全屏: the video filling the window, its comments beside it once opened
+				_, h := a.roomSize(c)
+				a.dock(c, h)
 				// sh, not a.sheet, goes under the video: the rail laid out
 				// before it may close a.sheet this frame (#299).
 				if sh := a.sheet; sh != nil && a.commentsBelow {
@@ -663,66 +670,26 @@ func (a *app) view(c *ui.Context) {
 			ui.Row(c.Key("main-row")).Fill().AlignItems(ui.Stretch).Children(func() {
 				ui.Column(c.Key("main")).Grow(1).Children(func() {
 					a.topBar(c, p)
-					ui.Column(c.Key("main-body")).Grow(1).PaddingStart(a.pageLeft()).Children(func() {
-						if !p.plays() {
-							if p.query != "" && a.mode == modeDouyin {
-								a.searchHeader(c, p)
-							}
-							switch {
-							case p == a.picks:
-								a.tabsRow(c)
-							case p == a.live:
-								a.liveCategoriesRow(c)
-							case p == a.lv.page:
-								a.localHeader(c)
-							case p == a.follow:
-								a.followsRow(c)
-							case a.isMine(p):
-								a.mineHeader(c)
-							case p.user != nil:
-								a.profileHeader(c, *p.user, false)
-								if p.authorID != "" {
-									a.creatorTabs(c, p)
-								}
-							case len(p.users) > 0:
-								a.usersRow(c.Key("users"), p.users, nil)
-							}
-						}
-						ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
-							if p.plays() && a.commentsBelow && a.notes == nil && a.dms == nil {
-								stage := func() { a.stage(c, p) }
-								if sh := a.sheet; sh != nil {
-									w, _ := a.roomSize(c)
-									a.belowSplit(c, "comments-below", 240, stage, func() { a.commentPanel(c, sh, w-a.pageLeft()-16) })
-									return
-								}
-								if chat := a.liveChat; chat != nil && !chat.hidden && !a.clear {
-									a.belowSplit(c, "live-below", 240, stage, func() { a.liveMessagePanel(c, chat) })
-									return
-								}
-							}
-							switch {
-							case p.plays():
-								a.stage(c, p)
-							case p == a.lv.page:
-								a.localGrid(c, p)
-							case p.replays:
-								a.replayList(c, p)
-							default:
-								a.grid(c, p)
-							}
-							switch {
-							case a.notes != nil:
-								a.notePanel(c, a.notes)
-							case a.dms != nil:
-								a.dmPanel(c, a.dms)
-							case a.sheet != nil && p.plays():
-								winW, _ := a.roomSize(c)
-								a.commentPanel(c, a.sheet, a.commentsSideW(winW, winW-a.pageLeft()-16))
-							case a.liveChat != nil && !a.liveChat.hidden && !a.clear:
-								a.liveMessagePanel(c, a.liveChat)
-							}
+					// Over a list, the notifications or the inbox stand beside the
+					// whole page, from under the top bar down: its own rows (搜索's
+					// 筛选 and accounts, 精选's tabs) stay over the list, not over
+					// them (#859). Beside a video, as every panel there, they share
+					// its row: the stage sizes itself to the window and would
+					// overflow under a panel beside the row.
+					beside := !p.plays() && (a.notes != nil || a.dms != nil)
+					ui.Row(c.Key("main-body")).Grow(1).PaddingStart(a.pageLeft()).AlignItems(ui.Stretch).Children(func() {
+						ui.Column(c.Key("page")).Grow(1).Basis(0).MinWidth(0).Children(func() {
+							a.pageBody(c, p, beside)
 						})
+						if beside {
+							ui.Row(c.Key("side")).Padding(0, 16, 16, 0).AlignItems(ui.Stretch).Children(func() {
+								if a.notes != nil {
+									a.notePanel(c, a.notes)
+								} else {
+									a.dmPanel(c, a.dms)
+								}
+							})
+						}
 					})
 				})
 			})
@@ -734,9 +701,13 @@ func (a *app) view(c *ui.Context) {
 			}
 			if a.split.on {
 				a.splitView(c, content)
-				return
+			} else {
+				content()
 			}
-			content()
+			if modalOpen && a.autoScroll.on() {
+				a.autoScroll.stop()
+			}
+			a.autoScrollFrame(c, root)
 		})
 		if a.split.search { // 副栏搜索 opened the side's picker
 			a.split.search = false
@@ -760,9 +731,8 @@ func (a *app) view(c *ui.Context) {
 		a.downloadProgressOverlay(c)
 		a.brandMenu(c, a.brandMenuLeft())
 		px, _, over := root.PointerPosition()
-		// The left edge brings back the page's dock while it is away (#331),
-		// which 网页全屏 and B站沉浸播放页 do not draw: the mode dock waits.
-		a.edgeDock(c, px, over, !modalOpen && !a.brandMenuOpen && (a.theater && a.showsPlayer() || a.biliImmersiveStage(nil) || !a.dockAway()))
+		// The left edge brings back the page's dock while it is away (#331, #548, #890).
+		a.edgeDock(c, px, over, a.leftEdge(modalOpen) == leftEdgeModeDock)
 		a.modeDropZone(c)
 		if a.dragTrack.settle() {
 			c.Invalidate()
@@ -804,6 +774,9 @@ func (a *app) view(c *ui.Context) {
 		a.indicatorElsewhere(c)
 		a.themeTransitionOverlay(c)
 	})
+	if !modalOpen {
+		a.searchKeys(c, textFocused || c.FocusTakesText())
+	}
 	if a.themeFx.capturePending {
 		themed.Effect(&a.themeFx)
 	}
@@ -817,6 +790,71 @@ func (a *app) view(c *ui.Context) {
 		a.pip.Invalidate()
 	}
 	a.biliInvalidateWindows()
+}
+
+// pageBody is the page under the top bar: its own rows, then what it
+// lists or plays and the panel beside it, unless that is beside the page.
+func (a *app) pageBody(c *ui.Context, p *page, beside bool) {
+	if !p.plays() {
+		if p.query != "" && a.mode == modeDouyin {
+			a.searchHeader(c, p)
+		}
+		switch {
+		case p == a.picks:
+			a.tabsRow(c)
+		case p == a.live:
+			a.liveCategoriesRow(c)
+		case p == a.lv.page:
+			a.localHeader(c)
+		case p == a.follow:
+			a.followsRow(c)
+		case a.isMine(p):
+			a.mineHeader(c)
+		case p.user != nil:
+			a.profileHeader(c, *p.user, false)
+			if p.authorID != "" {
+				a.creatorTabs(c, p)
+			}
+		case len(p.users) > 0:
+			a.usersRow(c.Key("users"), p.users, nil)
+		}
+	}
+	ui.Row(c).Grow(1).Padding(0, 16, 16, 0).Gap(16).AlignItems(ui.Stretch).Children(func() {
+		if p.plays() && a.commentsBelow && a.notes == nil && a.dms == nil {
+			stage := func() { a.stage(c, p) }
+			if sh := a.sheet; sh != nil {
+				w, _ := a.roomSize(c)
+				a.belowSplit(c, "comments-below", 240, stage, func() { a.commentPanel(c, sh, w-a.pageLeft()-16) })
+				return
+			}
+			if chat := a.liveChat; chat != nil && !chat.hidden && !a.clear {
+				a.belowSplit(c, "live-below", 240, stage, func() { a.liveMessagePanel(c, chat) })
+				return
+			}
+		}
+		switch {
+		case p.plays():
+			a.stage(c, p)
+		case p == a.lv.page:
+			a.localGrid(c, p)
+		case p.replays:
+			a.replayList(c, p)
+		default:
+			a.grid(c, p)
+		}
+		switch {
+		case beside:
+		case a.notes != nil:
+			a.notePanel(c, a.notes)
+		case a.dms != nil:
+			a.dmPanel(c, a.dms)
+		case a.sheet != nil && p.plays():
+			winW, _ := a.roomSize(c)
+			a.commentPanel(c, a.sheet, a.commentsSideW(winW, winW-a.pageLeft()-16))
+		case a.liveChat != nil && !a.liveChat.hidden && !a.clear:
+			a.liveMessagePanel(c, a.liveChat)
+		}
+	})
 }
 
 // The search field's room in the top bar, between what is at its left (back
@@ -1548,7 +1586,7 @@ func (a *app) card(c *ui.Context, p *page, i int, s *slot, viewport ui.Element) 
 			}
 			if previewing {
 				a.mainVideo.video(c, s.vp, true, viewport, 10).Absolute().Top(0).Left(0).Right(0).Bottom(0).Fit(ui.Cover)
-				a.previewControls(c)
+				previewControls(c, &a.pickPrev.paused, &a.pickPrev.sound, a.sync)
 				return
 			}
 			if b.Hovered() {
@@ -1621,7 +1659,7 @@ func (a *app) bigCard(c *ui.Context, p *page, s *slot, width, height float32, vi
 			ui.Text(c, tl(v.Desc)).FontSize(13.5).TextColor(ui.RGBA(255, 255, 255, 0.85)).MaxLines(2)
 		})
 		if previewing {
-			a.previewControls(c)
+			previewControls(c, &a.pickPrev.paused, &a.pickPrev.sound, a.sync)
 		}
 	})
 	if b.Hovered() {
@@ -1695,19 +1733,18 @@ func (a *app) settlePickPreview(c *ui.Context) {
 
 // previewControls are the playing card's 暂停/播放 at its bottom left and
 // 声音 at its bottom right (#210).
-func (a *app) previewControls(c *ui.Context) {
-	pv := &a.pickPrev
+func previewControls(c *ui.Context, paused, sound *bool, changed func()) {
 	ui.Row(c.Key("preview-controls")).Absolute().Left(6).Right(6).Bottom(6).AlignItems(ui.Center).Children(func() {
-		if iconButton(c.Key("preview-play"), onOff(pv.paused, iconPlay, iconPause), 14, white, onOff(pv.paused, "播放预览", "暂停预览")).
+		if iconButton(c.Key("preview-play"), onOff(*paused, iconPlay, iconPause), 14, white, onOff(*paused, "播放预览", "暂停预览")).
 			Background(ui.RGBA(0, 0, 0, 0.45)).Clicked() {
-			pv.paused = !pv.paused
-			a.sync()
+			*paused = !*paused
+			changed()
 		}
 		ui.Box(c).Grow(1)
-		if iconButton(c.Key("preview-sound"), onOff(pv.sound, iconVolume, iconMuted), 14, white, onOff(pv.sound, "预览静音", "预览打开声音")).
+		if iconButton(c.Key("preview-sound"), onOff(*sound, iconVolume, iconMuted), 14, white, onOff(*sound, "预览静音", "预览打开声音")).
 			Background(ui.RGBA(0, 0, 0, 0.45)).Clicked() {
-			pv.sound = !pv.sound
-			a.sync()
+			*sound = !*sound
+			changed()
 		}
 	})
 }
@@ -1997,7 +2034,13 @@ func (a *app) stage(c *ui.Context, p *page) {
 			if !wantControls {
 				subBottom = 72
 			}
-			a.syncAndDrawAISubtitle(c, "dy", a.slotAISubSource(s), subAt, a.paused, false, subBottom, bounds.H)
+			a.ensureSubtitle(s)
+			hasNative := a.nativeSubs(s)
+			if !a.syncAndDrawAISubtitle(c, "dy", a.slotAISubSource(s), subAt, a.paused, hasNative, subBottom, bounds.H) {
+				if s.v.Live == nil {
+					a.subtitleOverlay(c, s, subAt, subBottom, bounds.H)
+				}
+			}
 		}
 		if !a.clear && !a.pipOn && !a.dmHidden(a.shortMode()) && !s.v.IsAlbum() && (s.v.Live == nil || !a.paused) { // 小窗 flies them meanwhile
 			isLive := s.v.Live != nil && a.liveChat != nil
@@ -2015,7 +2058,7 @@ func (a *app) stage(c *ui.Context, p *page) {
 				clock = func(late time.Duration) time.Duration { return time.Since(started) - late }
 			}
 			a.danmakuLayer(c, "danmaku-layer", !a.paused, func(w, h float32, late time.Duration, pt dmPointer) ([]dmFlying, time.Duration) {
-				if overBar || a.stageHUD.overlayHovered || s.seeking { // the bar, the rail and the caption over the comments take the pointer
+				if overBar || a.stageHUD.overlayHovered || s.seeking || !wantControls { // the bar, the rail and the caption over the comments take the pointer; a hidden cursor holds none (#889)
 					pt = dmPointer{}
 				}
 				if isLive {
@@ -2077,7 +2120,11 @@ func (a *app) stage(c *ui.Context, p *page) {
 			}
 			if s.v.IsAlbum() {
 				if alpha > 0.01 || wantControls {
-					ui.Box(c).Height(62).PassThrough()
+					bar := ui.Box(c).Height(onOff[float32](len(s.photos()) > 1, 62, 44)).PassThrough()
+					if !a.clear && !s.descOpen {
+						// The album bar starts transparent. Fade the caption out behind it.
+						bar.Opacity(alpha).Translate(0, (1-alpha)*8).Gradient(captionShade, captionShade.Alpha(0), 180)
+					}
 					a.albumControls(c, s, bounds.W, alpha, wantControls)
 				}
 			} else {
@@ -2283,6 +2330,8 @@ func (a *app) briefCaption(s *slot, alpha float32, active bool) bool {
 		!active && alpha <= 0.01
 }
 
+var captionShade = ui.RGBA(0, 0, 0, 0.55)
+
 func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, active bool) bool {
 	if isLocalVideo(s.v) {
 		return a.localCaption(c, s, stageH, alpha, active)
@@ -2312,8 +2361,12 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 		bottom = 1
 	}
 	col := ui.Column(c.Key("caption")).Absolute().Left(0).Right(0).Bottom(0).Padding(padT, padR, bottom, left).Gap(4).
-		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(ui.RGBA(0, 0, 0, 0), ui.RGBA(0, 0, 0, 0.55), 180)
+		Opacity(alpha).Translate(0, (1-alpha)*8)
+	shadow := ui.RGBA(0, 0, 0, 0.9)
+	if !s.descOpen {
+		col.Gradient(captionShade.Alpha(0), captionShade, 180)
+		shadow = ui.RGBA(0, 0, 0, 0.4)
+	}
 	compact := stageH < 100
 	if compact {
 		col.Gap(0)
@@ -2333,7 +2386,7 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 				hovered = true
 			}
 			b.Children(func() {
-				t := ui.Text(c, tl(name)).SingleLine().Shrink(1).MinWidth(0).FontSize(authorFont).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4))
+				t := ui.Text(c, tl(name)).SingleLine().Shrink(1).MinWidth(0).FontSize(authorFont).FontWeight(700).TextColor(white).TextShadow(0, 1, 2, shadow)
 				if b.Hovered() {
 					t.Underline()
 				}
@@ -2357,7 +2410,7 @@ func (a *app) caption(c *ui.Context, p *page, s *slot, stageH, alpha float32, ac
 			if s.v.Live != nil {
 				when = "直播中"
 			}
-			ui.Text(c, tl("· "+when)).FontSize(onOff(a.portrait, float32(11.5), 12.5)).TextColor(ui.RGBA(255, 255, 255, 0.6)).SingleLine()
+			ui.Text(c, tl("· "+when)).FontSize(onOff(a.portrait, float32(11.5), 12.5)).TextColor(ui.RGBA(255, 255, 255, 0.6)).TextShadow(0, 1, 2, shadow).SingleLine()
 			if compact && s.v.Mix.ID != "" {
 				b := ui.ButtonBase(c.Key("mix")).Label(tl("合集：" + s.v.Mix.Name)).PaddingX(6).FocusRing(false)
 				b.Children(func() { ui.Icon(c, iconLayers).Size(16, 16).TextColor(white) })
@@ -2446,7 +2499,6 @@ func (a *app) captionDesc(c *ui.Context, p *page, s *slot, descText string, font
 	// Leave space for the author, the collapse button and the box padding.
 	maxH := max(float32(20), min(280, stageH*0.42, stageH-80))
 	box := ui.Column(c.Key("caption-unfolded:"+s.v.ID)).FillWidth().Gap(6).Padding(8, 10).Radius(10).
-		Background(ui.RGBA(0, 0, 0, 0.52)).
 		HandleInput(func(ev ui.InputEvent) bool {
 			if ev.Kind == ui.InputScroll {
 				a.descScrollHit = true
@@ -2469,7 +2521,7 @@ func (a *app) captionDesc(c *ui.Context, p *page, s *slot, descText string, font
 			scroll.FillWidth()
 		}
 		scroll.AlignItems(ui.Stretch).TrackScroll(&s.descScroll).Children(func() {
-			draw(paraKey+":open", 0)
+			draw(paraKey+":open", 0).TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.9))
 		})
 		if captionToggleButton(c, "caption-collapse:"+s.v.ID, "收起", hovered) {
 			s.descOpen = false
@@ -2487,7 +2539,7 @@ func captionToggleButton(c *ui.Context, key, label string, hovered *bool) bool {
 	}
 	btn.Background(ui.RGBA(255, 255, 255, onOff[float32](over, 0.24, 0.14))).Children(func() {
 		ui.Text(c, tl(label)).FontSize(12).FontWeight(600).TextColor(white).
-			TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.4)).SingleLine()
+			TextShadow(0, 1, 2, ui.RGBA(0, 0, 0, 0.9)).SingleLine()
 	})
 	return btn.Clicked()
 }
@@ -2520,13 +2572,13 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 	}
 	// The caption's scrim ends at 0.55 on the bar's top edge; carry it on so
 	// the two read as one. Without a caption the bar fades in by itself.
-	top := ui.RGBA(0, 0, 0, 0.55)
-	if a.clear || local {
-		top = ui.RGBA(0, 0, 0, 0)
+	top := captionShade
+	if a.clear || local || s.descOpen {
+		top = captionShade.Alpha(0)
 	}
 	col := ui.Column(c.Key("controls")).Bind(handle).Shrink(0).
 		Opacity(alpha).Translate(0, (1-alpha)*8).
-		Gradient(top, ui.RGBA(0, 0, 0, 0.55), 180)
+		Gradient(top, captionShade, 180)
 	if !active {
 		col.PassThrough()
 	}
@@ -2663,7 +2715,8 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 						}
 					}
 				} else {
-					if !local {
+					// A local video's are those saved beside it: shown, never sent.
+					if !local || s.sidecars != nil && len(s.sidecars.danmaku) > 0 {
 						place(danmaku, func() {
 							if chip(c.Key("danmaku"), "弹幕", !a.dmHidden(a.shortMode())).Clicked() {
 								a.toggleDanmaku(a.shortMode())
@@ -2672,7 +2725,7 @@ func (a *app) controls(c *ui.Context, s *slot, at time.Duration, w, alpha float3
 								a.qualityOpen, a.speedOpen, a.volumeOpen, a.chaptersOpen, a.scaleOpen = false, false, false, false, false
 							})
 						})
-						if !portrait {
+						if !local && !portrait {
 							place(input, func() {
 								danmakuField(c, "dm", &a.dmText, &a.dmBox, func() { a.sendBullet(s) }).
 									Width(fieldWidth)
@@ -3011,10 +3064,7 @@ func (a *app) pipView(c *ui.Context) {
 			}
 			title = "@" + s.v.Author
 			if shortVOD {
-				at, of := s.at(), s.v.Duration
-				if s.ap != nil && s.ap.Duration() > 0 {
-					of = s.ap.Duration()
-				}
+				at, of := s.at(), slotDuration(s)
 				progress = func() { a.progress(c, s, at, of, false) }
 				if s.vp == nil {
 					break
@@ -3897,12 +3947,17 @@ func (a *app) setFullScreen(on bool) {
 	a.theater = on
 }
 
-// slotDuration returns s's playable duration from its audio player or video metadata.
+// slotDuration is how long s's video runs: as its audio player or Douyin
+// says, else as its open stream does, the only one to know a local file's
+// (#860).
 func slotDuration(s *slot) time.Duration {
 	if s.ap != nil && s.ap.Duration() > 0 {
 		return s.ap.Duration()
 	}
-	return s.v.Duration
+	if s.v.Duration > 0 || s.live == nil || s.v.Live != nil {
+		return s.v.Duration
+	}
+	return s.live.Duration()
 }
 
 // progressFPS is how often the bar's fill moves on as the video plays: a few
@@ -4073,24 +4128,13 @@ func (a *app) qualityMenu(c *ui.Context, s *slot) {
 	if cur == "" {
 		cur = "智能"
 	}
-	shown := cur
-	if live && cur != "智能" && len(s.v.Qualities) > 0 {
-		found := false
-		for _, q := range s.v.Qualities {
-			if q.Name == cur {
-				found = true
-				break
-			}
+	shown := "智能"
+	if live {
+		if st := preferredLiveStream(s.v.Live, cur); st != nil {
+			shown = st.Name
 		}
-		if !found {
-			shown = "智能"
-		}
-	}
-	if !live { // what this video plays in, as 1080P with 4K chosen where it has none
-		shown = videoQuality(s.v, cur).Name
-		if shown == "" {
-			shown = "智能"
-		}
+	} else if q := videoQuality(s.v, cur); q.Name != "" {
+		shown = q.Name
 	}
 	b := chip(c.Key("quality"), shown, shown != "智能")
 	b.Label(tl("清晰度：" + shown))
@@ -4108,7 +4152,7 @@ func (a *app) qualityMenu(c *ui.Context, s *slot) {
 		for _, n := range names {
 			if choice(c, n, n == shown).Clicked() {
 				a.qualityOpen = false
-				if n != shown || (live && n != cur) {
+				if n != cur {
 					if live {
 						a.setLiveQuality(n)
 					} else {
@@ -4924,7 +4968,7 @@ func (a *app) commentList(c *ui.Context, sh *sheet) {
 					a.replyThreadActions(c, sh, cm)
 				})
 			case rowFooter:
-				ui.Row(c.Key("comment-foot")).Padding(12, 16, 12+listFade, 16).Justify(ui.Center).Children(func() {
+				foot := ui.Row(c.Key("comment-foot")).Padding(12, 16, 12+listFade, 16).Justify(ui.Center).Children(func() {
 					switch {
 					case sh.fetching:
 						ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint)
@@ -4945,6 +4989,8 @@ func (a *app) commentList(c *ui.Context, sh *sheet) {
 						ui.Text(c, tl("还没有评论")).FontSize(12).TextColor(pal.faint)
 					}
 				})
+				// A notice's comment being found and shown pages the list itself (locateNoticeComment).
+				sh.auto.load(c, foot, len(sh.items), sh.focus == nil && !sh.fetching && !sh.verifying && !sh.done && sh.msg == "", func() { a.moreComments(sh) })
 			}
 		}).Grow(1)
 	})
@@ -5236,7 +5282,13 @@ func (a *app) searchPromptBar(c *ui.Context, p dy.SearchPrompt) {
 func (a *app) mixHead(c *ui.Context, sh *sheet) {
 	m, f := sh.v.Mix, sh.feed(sheetTabMix)
 	ui.Column(c).Padding(12, 16, 6, 18).Gap(4).Children(func() {
-		ui.Text(c, tl(onOff(m.Name != "", "合集 · "+m.Name, "合集"))).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine()
+		title := onOff(m.Name != "", "合集 · "+m.Name, "合集")
+		ui.Row(c).FillWidth().Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, tl(title)).FontSize(15).FontWeight(700).TextColor(pal.strong).SingleLine().Grow(1).MinWidth(0)
+			if a.c != nil && m.ID != "" && ui.Link(c.Key("mix-download"), tl("缓存全部"), "").FontSize(13).TextColor(commentLinkInk()).Shrink(0).Clicked() {
+				a.startDownloadBatch(title, a.c.MixVideos(m.ID))
+			}
+		})
 		if m.Updated <= 0 && f.startCursor <= 0 {
 			return
 		}
@@ -5299,9 +5351,10 @@ func (a *app) sheetVideoList(c *ui.Context, sh *sheet, t sheetTab, panelW float3
 
 // feedFoot ends a tab's videos: loading, why they failed, the press for
 // more, or what the tab says with none. Scrolling near the end loads the
-// next page; 更多 is for a first page too short to scroll.
+// next page, and so does the end staying in view, as under a first page
+// too short to scroll (autoPager); 更多 is for when that stops.
 func (a *app) feedFoot(c *ui.Context, sh *sheet, t sheetTab, n int, busy, done bool, msg string) {
-	ui.Row(c).Padding(12, 0).Justify(ui.Center).Children(func() {
+	foot := ui.Row(c).Padding(12, 0).Justify(ui.Center).Children(func() {
 		switch {
 		case busy:
 			ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint)
@@ -5315,6 +5368,7 @@ func (a *app) feedFoot(c *ui.Context, sh *sheet, t sheetTab, n int, busy, done b
 			ui.Text(c, tl(sheetTabs[t].empty)).FontSize(12).TextColor(pal.faint)
 		}
 	})
+	sh.feed(t).auto.load(c, foot, n, !busy && !done && msg == "", func() { a.moreFeed(sh, t) })
 }
 
 // subLine is a side row's second line: lead (who posted it, or the
@@ -5822,7 +5876,8 @@ func noticeRows(ns []dy.Notice, kind dy.NoticeKind) []noticeRow {
 		}
 		last := len(rows) - 1
 		if n.Kind != dy.NoticeLike || last < 0 || rows[last].Kind != dy.NoticeLike ||
-			rows[last].VideoID != n.VideoID || rows[last].Action != n.Action || rows[last].Text != n.Text {
+			rows[last].VideoID != n.VideoID || rows[last].CommentID != n.CommentID ||
+			rows[last].Action != n.Action || rows[last].Text != n.Text {
 			rows, seen, last = append(rows, noticeRow{Notice: n}), map[string]bool{}, last+1
 		}
 		if n.Kind != dy.NoticeLike {
@@ -5891,7 +5946,7 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 							if it.VideoID == "" {
 								return
 							}
-							comment := it.Kind == dy.NoticeComment && it.CommentID != ""
+							comment := it.CommentID != ""
 							label := onOff(comment, "查看评论", "查看视频")
 							v := ui.ButtonBase(c.Key("video")).FocusRing(false).Cursor(ui.CursorPointer).Label(tl(label))
 							v.Children(func() {
@@ -5908,12 +5963,17 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 					})
 				})
 			}
-			ui.Row(c).Padding(12, 16).Justify(ui.Center).Children(func() {
+			foot := ui.Row(c.Key("note-foot")).Padding(12, 16).Justify(ui.Center).Children(func() {
 				switch {
 				case n.fetching:
 					ui.Text(c, tl("载入中…")).FontSize(12).TextColor(pal.faint)
 				case n.msg != "":
-					ui.Text(c, tl(n.msg)).FontSize(12).TextColor(pal.faint)
+					ui.Column(c).Gap(6).AlignItems(ui.Center).Children(func() {
+						ui.Text(c, tl(n.msg)).FontSize(12).TextColor(pal.faint)
+						if !n.done && ui.Button(c.Key("retry"), tl("重试")).Clicked() {
+							a.moreNotes()
+						}
+					})
 				case !n.done:
 					if ui.Button(c.Key("more"), tl("更多通知")).Clicked() {
 						a.moreNotes()
@@ -5922,6 +5982,7 @@ func (a *app) notePanel(c *ui.Context, n *notes) {
 					ui.Text(c, tl("没有通知")).FontSize(12).TextColor(pal.faint)
 				}
 			})
+			n.auto.load(c, foot, len(n.items), !n.fetching && !n.done && n.msg == "", a.moreNotes)
 		})
 	})
 }
